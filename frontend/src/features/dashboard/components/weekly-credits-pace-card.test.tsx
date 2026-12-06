@@ -1,6 +1,7 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
 
+import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { WeeklyCreditsPaceCard } from "@/features/dashboard/components/weekly-credits-pace-card";
 import type { WeeklyCreditPace } from "@/features/dashboard/utils";
 
@@ -35,6 +36,9 @@ const BASE_PACE: WeeklyCreditPace = {
 };
 
 describe("WeeklyCreditsPaceCard", () => {
+  afterEach(() => {
+    useAuthStore.setState({ role: "guest", permissions: [], user: null });
+  });
   it("renders weekly pace percentages and separates schedule gap from forecast shortfall", () => {
     render(<WeeklyCreditsPaceCard pace={BASE_PACE} />);
 
@@ -304,7 +308,8 @@ describe("WeeklyCreditsPaceCard runway layout", () => {
     expect(recommendations.textContent).toContain("Add 1 Pro account");
   });
 
-  it("renders the per-key attribution list when present", () => {
+  it("renders the per-key attribution list when present for api_keys:read:all sessions", () => {
+    useAuthStore.setState({ role: "admin", permissions: ["read", "accounts:read:all", "api_keys:read:all"] });
     render(
       <WeeklyCreditsPaceCard
         pace={{
@@ -339,13 +344,43 @@ describe("WeeklyCreditsPaceCard runway layout", () => {
     expect(screen.getByText("batch-eval")).toBeInTheDocument();
   });
 
+  it("hides the per-key attribution list when the session lacks api_keys:read:all", () => {
+    const paceWithKeys = {
+      ...RUNWAY_PACE,
+      topApiKeys: [
+        {
+          apiKeyId: "key_hermes_prod",
+          name: "hermes-prod",
+          requests: 12_400,
+          billableTokens: 9_800_000,
+          cachedTokens: 4_000_000,
+          dominantModel: "gpt-5.2-codex",
+        },
+      ],
+    };
+
+    useAuthStore.setState({ role: "guest", permissions: ["read", "accounts:read:all"] });
+    const { rerender } = render(<WeeklyCreditsPaceCard pace={paceWithKeys} />);
+    expect(screen.queryByTestId("runway-attribution")).not.toBeInTheDocument();
+    expect(screen.queryByText("hermes-prod")).not.toBeInTheDocument();
+
+    act(() => {
+      useAuthStore.setState({ role: "admin", permissions: ["read", "accounts:read:all", "api_keys:read:own"] });
+    });
+    rerender(<WeeklyCreditsPaceCard pace={paceWithKeys} />);
+    expect(screen.queryByTestId("runway-attribution")).not.toBeInTheDocument();
+    expect(screen.queryByText("hermes-prod")).not.toBeInTheDocument();
+  });
+
   it("hides the attribution list when no keys are reported", () => {
+    useAuthStore.setState({ role: "admin", permissions: ["read", "accounts:read:all", "api_keys:read:all"] });
     render(<WeeklyCreditsPaceCard pace={{ ...RUNWAY_PACE, topApiKeys: [] }} />);
 
     expect(screen.queryByTestId("runway-attribution")).not.toBeInTheDocument();
   });
 
   it("renders attribution rows with colliding key names", () => {
+    useAuthStore.setState({ role: "admin", permissions: ["read", "accounts:read:all", "api_keys:read:all"] });
     render(
       <WeeklyCreditsPaceCard
         pace={{

@@ -3,11 +3,13 @@ import { get } from "@/lib/api-client";
 import {
   ConversationDetailsSchema,
   ConversationsResponseSchema,
+  DEFAULT_API_KEY_USAGE_WINDOW,
   DEFAULT_OVERVIEW_TIMEFRAME,
   DashboardOverviewSchema,
   DashboardProjectionsSchema,
   RequestLogFilterOptionsSchema,
   RequestLogsResponseSchema,
+  type ApiKeyUsageWindow,
   type ConversationTimeframe,
   type OverviewTimeframe,
   type RequestLogTimeframe,
@@ -43,6 +45,7 @@ export type RequestLogFacetFilters = {
 export type DashboardOverviewParams = {
   timeframe?: OverviewTimeframe;
   weeklyPace?: boolean;
+  apiKeyWindow?: ApiKeyUsageWindow;
 };
 
 function appendMany(params: URLSearchParams, key: string, values?: string[]): void {
@@ -56,20 +59,37 @@ function appendMany(params: URLSearchParams, key: string, values?: string[]): vo
   }
 }
 
-export function getDashboardOverview(params: DashboardOverviewParams = {}) {
+export type DashboardRequestOptions = {
+  signal?: AbortSignal;
+};
+
+export function getDashboardOverview(
+  params: DashboardOverviewParams = {},
+  options?: DashboardRequestOptions,
+) {
   const query = new URLSearchParams();
   query.set("timeframe", params.timeframe ?? DEFAULT_OVERVIEW_TIMEFRAME);
   if (params.weeklyPace === false) {
     query.set("weeklyPace", "false");
   }
-  return get(`${DASHBOARD_PATH}/overview?${query.toString()}`, DashboardOverviewSchema);
+  if (params.apiKeyWindow && params.apiKeyWindow !== DEFAULT_API_KEY_USAGE_WINDOW) {
+    query.set("apiKeyWindow", params.apiKeyWindow);
+  }
+  return get(`${DASHBOARD_PATH}/overview?${query.toString()}`, DashboardOverviewSchema, {
+    signal: options?.signal,
+  });
 }
 
-export function getDashboardProjections() {
-  return get(`${DASHBOARD_PATH}/projections`, DashboardProjectionsSchema);
+export function getDashboardProjections(options?: DashboardRequestOptions) {
+  return get(`${DASHBOARD_PATH}/projections`, DashboardProjectionsSchema, {
+    signal: options?.signal,
+  });
 }
 
-export function getRequestLogs(params: RequestLogsListFilters = {}) {
+export function getRequestLogs(
+  params: RequestLogsListFilters = {},
+  options?: DashboardRequestOptions,
+) {
   const query = new URLSearchParams();
   if (typeof params.limit === "number") {
     query.set("limit", String(params.limit));
@@ -97,10 +117,15 @@ export function getRequestLogs(params: RequestLogsListFilters = {}) {
     query.set("until", params.until);
   }
   const suffix = query.size > 0 ? `?${query.toString()}` : "";
-  return get(`${REQUEST_LOGS_PATH}${suffix}`, RequestLogsResponseSchema);
+  return get(`${REQUEST_LOGS_PATH}${suffix}`, RequestLogsResponseSchema, {
+    signal: options?.signal,
+  });
 }
 
-export function getRequestLogOptions(params: RequestLogFacetFilters = {}) {
+export function getRequestLogOptions(
+  params: RequestLogFacetFilters = {},
+  options?: DashboardRequestOptions,
+) {
   const query = new URLSearchParams();
   if (params.timeframe) {
     query.set("timeframe", params.timeframe);
@@ -115,7 +140,9 @@ export function getRequestLogOptions(params: RequestLogFacetFilters = {}) {
   appendMany(query, "apiKeyId", params.apiKeyIds);
   appendMany(query, "modelOption", params.modelOptions);
   const suffix = query.size > 0 ? `?${query.toString()}` : "";
-  return get(`${REQUEST_LOGS_PATH}/options${suffix}`, RequestLogFilterOptionsSchema);
+  return get(`${REQUEST_LOGS_PATH}/options${suffix}`, RequestLogFilterOptionsSchema, {
+    signal: options?.signal,
+  });
 }
 
 export type ConversationListFilters = {

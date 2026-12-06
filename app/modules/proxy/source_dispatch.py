@@ -322,6 +322,7 @@ class SourceDispatch:
     claims: SourceAdmission
     admission_budget: ApiKeyRequestUsageBudget | None
     requested_service_tier: str | None
+    reasoning_effort: str | None = None
     cleanup_scheduler: CleanupScheduler | None = None
     scheduler: Scheduler = REAL_SCHEDULER
     clock: Clock = REAL_CLOCK
@@ -561,9 +562,11 @@ class SourceDispatch:
                     api_key_id=self.api_key.id if self.api_key is not None else None,
                     session_id=_owner_lookup_session_id_from_headers(headers),
                     model=self.model,
+                    reasoning_effort=self.reasoning_effort,
                     input_tokens=usage.input_tokens if usage is not None else None,
                     output_tokens=usage.output_tokens if usage is not None else None,
                     cached_input_tokens=usage.cached_input_tokens if usage is not None else None,
+                    reasoning_tokens=usage.reasoning_tokens if usage is not None else None,
                     cost_usd=source_usage_cost_usd(self.source, self.model, usage),
                     latency_ms=timings.latency_ms if timings is not None else None,
                     latency_first_token_ms=timings.latency_first_token_ms if timings is not None else None,

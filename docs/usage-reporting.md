@@ -13,13 +13,17 @@ For direct Codex traffic over HTTP or WebSocket, the reported buckets have these
 
 The **Request Logs** token cell shows total tokens, with reported cached-input and reasoning counts underneath. Open **Details** to see the exact reported reasoning count and its relationship to output tokens.
 
+On `/dashboard/overview`, principals with `api_keys:read:all` also see a compact **API keys in use** chip summary scoped to an independent short activity window (`30m`, `1h` default, `4h`, or `8h` via `apiKeyWindow`). It lists up to the top 25 existing API keys ordered by request count (then total tokens), displaying requests, total tokens, and error counts inline (with cached input counts and error rates on hover), together with the total active key count in the window and an inline expand/collapse toggle when more than 12 keys are active. Keyless traffic, warmup probes, soft-deleted logs, and deleted keys are excluded, so the sum of displayed keys can be lower than the top-level Activity totals. Callers without `api_keys:read:all` do not receive per-key attribution on Overview or weekly pace cards.
+
 The **Reports** page shows the reported reasoning total for the selected date range and filters. Its coverage count states how many requests supplied a reasoning value. The daily breakdown and CSV export include the same reasoning field.
 
 ## Missing Usage
 
 A reported zero remains `0`. A missing value remains unknown and appears as `—` in the daily report or is omitted from request details. codex-lb does not turn missing usage into zero.
 
-Reasoning usage may be missing when the upstream terminal event does not include it, when a stream ends before that event arrives, or for older request-log rows. The dashboard does not backfill those rows. Custom OpenAI-compatible model sources do not currently feed reasoning details into this reporting path.
+Reasoning usage may be missing when the upstream terminal event does not include it, when a stream ends before that event arrives, or for older request-log rows. The dashboard does not backfill those rows. OpenAI-compatible model sources feed the effective outbound `reasoning_effort` and provider-reported `reasoning_tokens` (`output_tokens_details.reasoning_tokens` on Responses and `completion_tokens_details.reasoning_tokens` on Chat Completions) into this same reporting path without estimating missing counts or double-counting them into output tokens or cost.
+
+*Spec: [model-source-routing](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/model-source-routing)*
 
 ## Pricing and Missing Costs
 

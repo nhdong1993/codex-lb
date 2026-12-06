@@ -250,6 +250,33 @@ def normalize_source_reasoning_aliases(payload: dict[str, JsonValue]) -> None:
         payload["thinking"] = preserved_thinking
 
 
+_SOURCE_REASONING_EFFORT_KEYS: tuple[str, ...] = (
+    "reasoning",
+    "reasoning_effort",
+    "reasoningEffort",
+    "thinking",
+    "enable_thinking",
+)
+
+
+def extract_source_reasoning_effort(payload: Mapping[str, JsonValue]) -> str | None:
+    """Return the normalized reasoning effort from a final outbound source payload without mutating it."""
+    probe: dict[str, JsonValue] = {}
+    for key in _SOURCE_REASONING_EFFORT_KEYS:
+        if key in payload:
+            probe[key] = payload[key]
+    if not probe:
+        return None
+    normalize_reasoning_aliases(probe)
+    reasoning = probe.get("reasoning")
+    if not is_json_mapping(reasoning):
+        return None
+    effort = reasoning.get("effort")
+    if isinstance(effort, str) and effort.strip():
+        return effort.strip().lower()
+    return None
+
+
 class ApiKeyEnforcementResult(NamedTuple):
     """What :func:`apply_api_key_enforcement` observed while mutating the payload.
 

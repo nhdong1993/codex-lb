@@ -353,6 +353,11 @@ export function createDashboardOverview(
 			projectedExhaustionAt: null,
 			secondsUntilExhaustion: null,
 		},
+		apiKeyUsage: {
+			window: "1h",
+			usedKeyCount: 0,
+			rows: [],
+		},
 		...overrides,
 	};
 	return DashboardOverviewSchema.parse(response);

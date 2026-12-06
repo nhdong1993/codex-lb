@@ -18,6 +18,7 @@ from app.db.models import (
     UsageHistory,
 )
 from app.modules.accounts.repository import AccountsRepository
+from app.modules.accounts.usage_time_rollup_read import ApiKeyUsageAggregateRow, aggregate_api_key_usage_window
 from app.modules.limit_warmup.repository import LimitWarmupRepository
 from app.modules.request_logs.repository import RequestLogsRepository
 from app.modules.settings.repository import SettingsRepository
@@ -176,6 +177,15 @@ class DashboardRepository:
 
     async def earliest_activity_at(self) -> datetime | None:
         return await self._logs_repo.earliest_activity_at()
+
+    async def aggregate_api_key_usage_between(
+        self,
+        since: datetime,
+        until: datetime,
+        *,
+        limit: int = 25,
+    ) -> tuple[int, list[ApiKeyUsageAggregateRow]]:
+        return await aggregate_api_key_usage_window(self._session, since, until, limit=limit)
 
     async def top_api_key_attribution_since(
         self,

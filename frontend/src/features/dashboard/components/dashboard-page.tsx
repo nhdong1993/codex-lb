@@ -33,7 +33,7 @@ import { RecentRequestsTable } from "@/features/dashboard/components/recent-requ
 import { StatsGrid } from "@/features/dashboard/components/stats-grid";
 import { UsageDonuts } from "@/features/dashboard/components/usage-donuts";
 import { WeeklyCreditsPaceCard } from "@/features/dashboard/components/weekly-credits-pace-card";
-import { useAuthStore, usePermission } from "@/features/auth/hooks/use-auth";
+import { dashboardAccessFingerprint, useAuthStore, usePermission } from "@/features/auth/hooks/use-auth";
 import { useDashboard, useDashboardProjections } from "@/features/dashboard/hooks/use-dashboard";
 import { useConversations } from "@/features/dashboard/hooks/use-conversations";
 import { useRequestLogTablePreferences } from "@/features/dashboard/hooks/use-request-log-table-preferences";
@@ -87,6 +87,7 @@ export function DashboardPage() {
   // account actions `accounts:write`, the API-key filter `api_keys:read`.
   const canWriteAccounts = usePermission("accounts:write");
   const canReadApiKeys = usePermission("api_keys:read");
+  const accessScopeKey = useAuthStore(dashboardAccessFingerprint);
   const initialized = useAuthStore((state) => state.initialized);
   const hasConversationsRead = usePermission("conversations:read");
   const canReadConversations = initialized && hasConversationsRead;
@@ -639,6 +640,7 @@ export function DashboardPage() {
                     ) : null}
                     <div className="transition-opacity duration-200">
                       <RecentRequestsTable
+                        key={accessScopeKey}
                         requests={view.requestLogs}
                         accounts={overview?.accounts ?? []}
                         total={logPage.total}

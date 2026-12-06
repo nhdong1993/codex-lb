@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { installAccessCacheEviction } from "@/features/auth/access-cache-eviction";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
@@ -87,5 +87,158 @@ describe("installAccessCacheEviction", () => {
     useAuthStore.setState({ canWrite: false });
 
     expect(client.getQueryData(["settings", "upstream-proxy"])).toEqual({ endpoints: [] });
+  });
+
+  it("cancels and removes dashboard queries when api_keys:read:all is lost, account changes, or role changes", async () => {
+    const client = new QueryClient();
+    const cancelSpy = vi.spyOn(client, "cancelQueries");
+    const removeSpy = vi.spyOn(client, "removeQueries");
+    useAuthStore.setState({
+      role: "admin",
+      permissions: ["read", "write", "accounts:read:all", "api_keys:read:all"],
+      canWrite: true,
+      user: {
+        id: "u-admin-1",
+        username: "admin1",
+        displayName: null,
+        role: { id: "r1", slug: "admin", name: "Admin", kind: "preset" },
+      },
+    });
+    const unsubscribe = installAccessCacheEviction(client);
+
+    // 1. In-flight abort + cache eviction when downgraded from :all to :own
+    let capturedSignal: AbortSignal | undefined;
+    const inflight = client
+      .fetchQuery({
+        queryKey: ["dashboard", "overview", "7d", "without-weekly-pace", "u-admin-1:admin:all"],
+        queryFn: ({ signal }) =>
+          new Promise((resolve) => {
+            capturedSignal = signal;
+            signal.addEventListener("abort", () => resolve("aborted"));
+          }),
+      })
+      .catch(() => undefined);
+    await Promise.resolve();
+    client.setQueryData(["dashboard", "projections", "u-admin-1:admin:all"], { weeklyCreditPace: { topApiKeys: [{ name: "k1" }] } });
+
+    useAuthStore.setState({
+      permissions: ["read", "accounts:read:all", "api_keys:read:own"],
+      canWrite: false,
+    });
+    await inflight;
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(cancelSpy).toHaveBeenCalledWith({ queryKey: ["dashboard"] });
+    expect(removeSpy).toHaveBeenCalledWith({ queryKey: ["dashboard"] });
+    expect(client.getQueryData(["dashboard", "projections", "u-admin-1:admin:all"])).toBeUndefined();
+
+    // 2. Account switch all(A) -> all(B) also cancels and removes dashboard cache
+    useAuthStore.setState({
+      permissions: ["read", "write", "accounts:read:all", "api_keys:read:all"],
+      canWrite: true,
+    });
+    client.setQueryData(["dashboard", "overview", "7d", "u-admin-1:admin:all"], { apiKeyUsage: { usedKeyCount: 1, rows: [] } });
+    cancelSpy.mockClear();
+    removeSpy.mockClear();
+
+    useAuthStore.setState({
+      user: {
+        id: "u-admin-2",
+        username: "admin2",
+        displayName: null,
+        role: { id: "r1", slug: "admin", name: "Admin", kind: "preset" },
+      },
+    });
+    expect(cancelSpy).toHaveBeenCalledWith({ queryKey: ["dashboard"] });
+    expect(removeSpy).toHaveBeenCalledWith({ queryKey: ["dashboard"] });
+    expect(client.getQueryData(["dashboard", "overview", "7d", "u-admin-1:admin:all"])).toBeUndefined();
+
+    // 3. Single-password admin (user: null) -> guest role downgrade evicts dashboard cache
+    useAuthStore.setState({
+      user: null,
+      role: "admin",
+      permissions: ["read", "write", "accounts:read:all", "api_keys:read:all"],
+      canWrite: true,
+    });
+    client.setQueryData(["dashboard", "overview", "7d", "anon:admin:all"], { apiKeyUsage: { usedKeyCount: 1, rows: [] } });
+    cancelSpy.mockClear();
+    removeSpy.mockClear();
+
+    useAuthStore.setState({
+      role: "guest",
+      permissions: ["read", "accounts:read:all"],
+      canWrite: false,
+    });
+    expect(cancelSpy).toHaveBeenCalledWith({ queryKey: ["dashboard"] });
+    expect(removeSpy).toHaveBeenCalledWith({ queryKey: ["dashboard"] });
+    expect(client.getQueryData(["dashboard", "overview", "7d", "anon:admin:all"])).toBeUndefined();
+
+    // 4. Same-user assigned-role change dropping accounts:write:all while keeping coarse role="admin" and api_keys:read:all
+    useAuthStore.setState({
+      authenticated: true,
+      role: "admin",
+      permissions: ["read", "write", "accounts:read:all", "accounts:write:all", "api_keys:read:all"],
+      canWrite: true,
+      user: {
+        id: "u-same",
+        username: "operator",
+        displayName: null,
+        role: { id: "r-admin", slug: "admin", name: "Admin", kind: "preset" },
+      },
+    });
+    let roleChangeSignal: AbortSignal | undefined;
+    const inflightRoleChange = client
+      .fetchQuery({
+        queryKey: ["dashboard", "overview", "7d", "without-weekly-pace", "role-before"],
+        queryFn: ({ signal }) =>
+          new Promise((resolve) => {
+            roleChangeSignal = signal;
+            signal.addEventListener("abort", () => resolve("aborted"));
+          }),
+      })
+      .catch(() => undefined);
+    await Promise.resolve();
+    client.setQueryData(["dashboard", "overview", "7d", "role-before"], {
+      accounts: [{ email: "private-owner@example.com" }],
+    });
+    cancelSpy.mockClear();
+    removeSpy.mockClear();
+
+    useAuthStore.setState({
+      role: "admin",
+      permissions: ["read", "accounts:read:all", "api_keys:read:all"],
+      canWrite: false,
+      user: {
+        id: "u-same",
+        username: "operator",
+        displayName: null,
+        role: { id: "r-auditor", slug: "auditor", name: "Auditor", kind: "custom" },
+      },
+    });
+    await inflightRoleChange;
+
+    expect(roleChangeSignal?.aborted).toBe(true);
+    expect(cancelSpy).toHaveBeenCalledWith({ queryKey: ["dashboard"] });
+    expect(removeSpy).toHaveBeenCalledWith({ queryKey: ["dashboard"] });
+    expect(client.getQueryData(["dashboard", "overview", "7d", "role-before"])).toBeUndefined();
+
+    // 5. Unchanged access fingerprint does NOT evict dashboard queries
+    client.setQueryData(["dashboard", "overview", "7d", "role-after"], { ok: true });
+    cancelSpy.mockClear();
+    removeSpy.mockClear();
+    useAuthStore.setState({ loading: true });
+    expect(cancelSpy).not.toHaveBeenCalled();
+    expect(removeSpy).not.toHaveBeenCalled();
+    expect(client.getQueryData(["dashboard", "overview", "7d", "role-after"])).toEqual({ ok: true });
+
+    unsubscribe();
+    useAuthStore.setState({
+      authenticated: true,
+      loading: false,
+      user: null,
+      role: "admin",
+      permissions: ["read", "write"],
+      canWrite: true,
+    });
   });
 });

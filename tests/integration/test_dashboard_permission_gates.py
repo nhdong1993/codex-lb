@@ -443,3 +443,162 @@ async def test_guest_cannot_read_inventory_and_topology_surfaces(
     for path in ("/api/usage/summary", "/api/reports", "/api/request-logs", "/api/models"):
         response = await async_client.get(path)
         assert response.status_code == 200, (path, response.text)
+
+
+@pytest.mark.asyncio
+async def test_dashboard_overview_and_projections_gate_api_key_usage_on_api_keys_read_all(
+    app_instance: FastAPI, async_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import timedelta
+
+    from app.core.utils.time import naive_utc_to_epoch, utcnow
+    from app.db.models import ApiKey, RequestLog
+    from app.db.session import SessionLocal
+    from app.modules.dashboard.repository import DashboardRepository
+    from app.modules.usage.repository import UsageRepository
+
+    account_id = await _seed_account()
+    now = utcnow().replace(microsecond=0)
+    secret_key_id = "key_rbac_secret"
+    secret_key_name = "secret-prod-api-key"
+    secret_key_hash = "hash_never_leak_rbac"
+    secret_key_prefix = "sk-never-leak"
+
+    async with SessionLocal() as session:
+        usage_repo = UsageRepository(session)
+        await usage_repo.add_entry(account_id, 20.0, window="primary", recorded_at=now - timedelta(minutes=5))
+        await usage_repo.add_entry(
+            account_id,
+            35.0,
+            window="secondary",
+            recorded_at=now - timedelta(minutes=30),
+            reset_at=naive_utc_to_epoch(now + timedelta(days=3)),
+            window_minutes=10080,
+        )
+        await usage_repo.add_entry(
+            account_id,
+            40.0,
+            window="secondary",
+            recorded_at=now - timedelta(minutes=2),
+            reset_at=naive_utc_to_epoch(now + timedelta(days=3)),
+            window_minutes=10080,
+        )
+        session.add(
+            ApiKey(
+                id=secret_key_id,
+                name=secret_key_name,
+                key_hash=secret_key_hash,
+                key_prefix=secret_key_prefix,
+                is_active=True,
+            )
+        )
+        await session.flush()
+        session.add(
+            RequestLog(
+                account_id=account_id,
+                api_key_id=secret_key_id,
+                request_id="req_rbac_2h",
+                model="gpt-5.2",
+                input_tokens=500,
+                output_tokens=200,
+                cached_input_tokens=50,
+                status="success",
+                requested_at=now - timedelta(minutes=10),
+            )
+        )
+        await session.commit()
+
+    # 1. Valid `:all` principals (Admin and custom accounts:read:all + api_keys:read:all)
+    for authorized_principal in (
+        admin_principal(auth_mode=DashboardAuthMode.STANDARD),
+        _principal_with_only(
+            dashboard__read=Scope.ALL,
+            accounts__read=Scope.ALL,
+            api_keys__read=Scope.ALL,
+        ),
+    ):
+        _use_principal(app_instance, monkeypatch, authorized_principal)
+
+        lite = await async_client.get("/api/dashboard/overview", params={"timeframe": "7d", "weeklyPace": "false"})
+        assert lite.status_code == 200, lite.text
+        lite_json = lite.json()
+        assert lite_json["weeklyCreditPace"] is None
+        assert lite_json["apiKeyUsage"]["usedKeyCount"] == 1
+        assert lite_json["apiKeyUsage"]["rows"][0]["apiKeyId"] == secret_key_id
+        assert lite_json["apiKeyUsage"]["rows"][0]["name"] == secret_key_name
+        assert secret_key_hash not in lite.text
+        assert secret_key_prefix not in lite.text
+
+        full = await async_client.get("/api/dashboard/overview", params={"timeframe": "7d", "weeklyPace": "true"})
+        assert full.status_code == 200, full.text
+        full_json = full.json()
+        assert full_json["apiKeyUsage"] == lite_json["apiKeyUsage"]
+        assert full_json["weeklyCreditPace"] is not None
+        assert len(full_json["weeklyCreditPace"]["topApiKeys"]) == 1
+        assert full_json["weeklyCreditPace"]["topApiKeys"][0]["apiKeyId"] == secret_key_id
+
+        proj = await async_client.get("/api/dashboard/projections")
+        assert proj.status_code == 200, proj.text
+        proj_json = proj.json()
+        assert "apiKeyUsage" not in proj_json
+        assert proj_json["weeklyCreditPace"] is not None
+        assert len(proj_json["weeklyCreditPace"]["topApiKeys"]) == 1
+        assert proj_json["weeklyCreditPace"]["topApiKeys"][0]["apiKeyId"] == secret_key_id
+
+    # 2. Missing `accounts:read` (e.g., Member with api_keys:read:own only) => 403 on all 3 variants
+    member_like = _principal_with_only(dashboard__read=Scope.ALL, api_keys__read=Scope.OWN)
+    _use_principal(app_instance, monkeypatch, member_like)
+    for path in (
+        "/api/dashboard/overview?timeframe=7d&weeklyPace=false",
+        "/api/dashboard/overview?timeframe=7d&weeklyPace=true",
+        "/api/dashboard/projections",
+    ):
+        _assert_permission_required(await async_client.get(path), Permission.ACCOUNTS_READ)
+
+    # 3. Has `accounts:read:all` but lacks `api_keys:read:all` => 200 redacted, zero key queries executed
+    async def _forbid_key_usage(*_args, **_kwargs):
+        raise AssertionError("aggregate_api_key_usage_between must not execute without api_keys:read:all")
+
+    async def _forbid_top_keys(*_args, **_kwargs):
+        raise AssertionError("top_api_key_attribution_since must not execute without api_keys:read:all")
+
+    monkeypatch.setattr(DashboardRepository, "aggregate_api_key_usage_between", _forbid_key_usage)
+    monkeypatch.setattr(DashboardRepository, "top_api_key_attribution_since", _forbid_top_keys)
+
+    for redacted_principal in (
+        guest_principal(),
+        _principal_with_only(dashboard__read=Scope.ALL, accounts__read=Scope.ALL),
+        _principal_with_only(
+            dashboard__read=Scope.ALL,
+            accounts__read=Scope.ALL,
+            api_keys__read=Scope.OWN,
+        ),
+    ):
+        _use_principal(app_instance, monkeypatch, redacted_principal)
+
+        lite = await async_client.get("/api/dashboard/overview", params={"timeframe": "7d", "weeklyPace": "false"})
+        assert lite.status_code == 200, lite.text
+        assert lite.json()["apiKeyUsage"] is None
+        assert lite.json()["weeklyCreditPace"] is None
+        assert secret_key_id not in lite.text
+        assert secret_key_name not in lite.text
+        assert secret_key_hash not in lite.text
+        assert secret_key_prefix not in lite.text
+
+        full = await async_client.get("/api/dashboard/overview", params={"timeframe": "7d", "weeklyPace": "true"})
+        assert full.status_code == 200, full.text
+        full_json = full.json()
+        assert full_json["apiKeyUsage"] is None
+        assert full_json["weeklyCreditPace"] is not None
+        assert full_json["weeklyCreditPace"]["topApiKeys"] == []
+        assert secret_key_id not in full.text
+        assert secret_key_name not in full.text
+
+        proj = await async_client.get("/api/dashboard/projections")
+        assert proj.status_code == 200, proj.text
+        proj_json = proj.json()
+        assert "apiKeyUsage" not in proj_json
+        assert proj_json["weeklyCreditPace"] is not None
+        assert proj_json["weeklyCreditPace"]["topApiKeys"] == []
+        assert secret_key_id not in proj.text
+        assert secret_key_name not in proj.text

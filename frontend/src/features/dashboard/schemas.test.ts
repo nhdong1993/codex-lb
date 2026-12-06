@@ -7,10 +7,12 @@ import {
   ConversationEntrySchema,
   ConversationFilterStateSchema,
   ConversationsResponseSchema,
+  DEFAULT_API_KEY_USAGE_WINDOW,
   DEFAULT_OVERVIEW_TIMEFRAME,
   DashboardOverviewSchema,
   DepletionSchema,
   FilterStateSchema,
+  parseApiKeyUsageWindow,
   parseDashboardView,
   parseOverviewTimeframe,
   RequestLogFilterOptionsSchema,
@@ -83,6 +85,125 @@ describe("DashboardOverviewSchema", () => {
     expect(parsed.accounts).toHaveLength(0);
     expect(parsed.summary.comparison?.previous.requests).toBe(250);
     expect(parsed.summary.metrics?.cancelledCount).toBe(3);
+    expect(parsed.apiKeyUsage).toBeUndefined();
+  });
+
+  it("parses apiKeyUsage summary and nullable fallback", () => {
+    const base = {
+      lastSyncAt: ISO,
+      timeframe: {
+        key: "7d" as const,
+        windowMinutes: 10080,
+        bucketSeconds: 21600,
+        bucketCount: 28,
+      },
+      accounts: [],
+      summary: {
+        primaryWindow: {
+          remainingPercent: 80,
+          capacityCredits: 100,
+          remainingCredits: 80,
+          resetAt: ISO,
+          windowMinutes: 300,
+        },
+        secondaryWindow: null,
+        cost: { currency: "USD", totalUsd: 0 },
+        metrics: null,
+      },
+      windows: {
+        primary: { windowKey: "primary", windowMinutes: 300, accounts: [] },
+        secondary: null,
+      },
+      trends: EMPTY_TRENDS,
+    };
+
+    const withUsage = DashboardOverviewSchema.parse({
+      ...base,
+      apiKeyUsage: {
+        window: "4h",
+        usedKeyCount: 26,
+        rows: [
+          {
+            apiKeyId: "key_1",
+            name: "prod-key",
+            requestCount: 42,
+            errorCount: 2,
+            totalTokens: 12_500,
+            cachedInputTokens: 1_200,
+          },
+        ],
+      },
+    });
+    expect(withUsage.apiKeyUsage).toEqual({
+      window: "4h",
+      usedKeyCount: 26,
+      rows: [
+        {
+          apiKeyId: "key_1",
+          name: "prod-key",
+          requestCount: 42,
+          errorCount: 2,
+          totalTokens: 12_500,
+          cachedInputTokens: 1_200,
+        },
+      ],
+    });
+    expect(parseApiKeyUsageWindow("30m")).toBe("30m");
+    expect(parseApiKeyUsageWindow("1h")).toBe("1h");
+    expect(parseApiKeyUsageWindow("4h")).toBe("4h");
+    expect(parseApiKeyUsageWindow("8h")).toBe("8h");
+    expect(parseApiKeyUsageWindow("99h")).toBe(DEFAULT_API_KEY_USAGE_WINDOW);
+    expect(parseApiKeyUsageWindow(null)).toBe(DEFAULT_API_KEY_USAGE_WINDOW);
+
+    const withNull = DashboardOverviewSchema.parse({
+      ...base,
+      apiKeyUsage: null,
+    });
+    expect(withNull.apiKeyUsage).toBeNull();
+
+    const withFlooredZero = DashboardOverviewSchema.parse({
+      ...base,
+      apiKeyUsage: {
+        usedKeyCount: 2,
+        rows: [
+          {
+            apiKeyId: "ctrl",
+            name: "Control",
+            requestCount: 1,
+            errorCount: 0,
+            totalTokens: 4,
+            cachedInputTokens: 0,
+          },
+          {
+            apiKeyId: "floored",
+            name: "Floored",
+            requestCount: 1,
+            errorCount: 0,
+            totalTokens: 0,
+            cachedInputTokens: 0,
+          },
+        ],
+      },
+    });
+    expect(withFlooredZero.apiKeyUsage?.rows.map((r) => r.totalTokens)).toEqual([4, 0]);
+    expect(() =>
+      DashboardOverviewSchema.parse({
+        ...base,
+        apiKeyUsage: {
+          usedKeyCount: 1,
+          rows: [
+            {
+              apiKeyId: "bad",
+              name: "Bad",
+              requestCount: 1,
+              errorCount: 0,
+              totalTokens: -2,
+              cachedInputTokens: 0,
+            },
+          ],
+        },
+      }),
+    ).toThrow();
   });
 
 

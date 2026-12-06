@@ -160,20 +160,29 @@ describe("dashboard overview error integration", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(container.querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThan(0);
 
-    const previousRetrySettled = new Promise<void>((resolve) => {
-      const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
-        const queryKey = event.query.queryKey;
-        if (
-          queryKey[0] === "dashboard" &&
-          queryKey[1] === "overview" &&
-          queryKey[2] === "7d" &&
-          event.query.state.fetchStatus === "idle"
-        ) {
-          unsubscribe();
-          resolve();
-        }
+    const isPreviousRetryIdle = () => {
+      const previousQuery = queryClient.getQueryCache().find({
+        queryKey: ["dashboard", "overview", "7d"],
+        exact: false,
       });
-    });
+      return previousQuery == null || previousQuery.state.fetchStatus === "idle";
+    };
+    const previousRetrySettled = isPreviousRetryIdle()
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => {
+          const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+            const queryKey = event.query.queryKey;
+            if (
+              queryKey[0] === "dashboard" &&
+              queryKey[1] === "overview" &&
+              queryKey[2] === "7d" &&
+              event.query.state.fetchStatus === "idle"
+            ) {
+              unsubscribe();
+              resolve();
+            }
+          });
+        });
     releasePreviousRetry();
     await previousRetrySettled;
     expect(screen.queryByText(OUTAGE)).not.toBeInTheDocument();

@@ -163,6 +163,30 @@ const WeeklyCreditPaceSchema = z.object({
   confidence: z.enum(["high", "medium", "low"]),
 });
 
+export const ApiKeyUsageWindowSchema = z.enum(["30m", "1h", "4h", "8h"]);
+export type ApiKeyUsageWindow = z.infer<typeof ApiKeyUsageWindowSchema>;
+export const DEFAULT_API_KEY_USAGE_WINDOW: ApiKeyUsageWindow = "1h";
+
+export function parseApiKeyUsageWindow(raw: string | null | undefined): ApiKeyUsageWindow {
+  const parsed = ApiKeyUsageWindowSchema.safeParse(raw);
+  return parsed.success ? parsed.data : DEFAULT_API_KEY_USAGE_WINDOW;
+}
+
+export const DashboardApiKeyUsageRowSchema = z.object({
+  apiKeyId: z.string(),
+  name: z.string(),
+  requestCount: z.number().int().nonnegative(),
+  errorCount: z.number().int().nonnegative(),
+  totalTokens: z.number().int().nonnegative(),
+  cachedInputTokens: z.number().int().nonnegative(),
+});
+
+export const DashboardApiKeyUsageSummarySchema = z.object({
+  window: ApiKeyUsageWindowSchema.optional(),
+  usedKeyCount: z.number().int().nonnegative(),
+  rows: z.array(DashboardApiKeyUsageRowSchema),
+});
+
 export const DashboardOverviewSchema = z.object({
   lastSyncAt: z.iso.datetime({ offset: true }).nullable(),
   timeframe: DashboardOverviewTimeframeSchema,
@@ -183,6 +207,7 @@ export const DashboardOverviewSchema = z.object({
   depletionPrimary: DepletionSchema.nullable().optional(),
   depletionSecondary: DepletionSchema.nullable().optional(),
   weeklyCreditPace: WeeklyCreditPaceSchema.nullable().optional(),
+  apiKeyUsage: DashboardApiKeyUsageSummarySchema.nullable().optional(),
 });
 
 export const DashboardProjectionsSchema = z.object({
@@ -374,6 +399,8 @@ export const ConversationFilterStateSchema = z.object({
   timeframe: ConversationTimeframeKeySchema,
 });
 
+export type DashboardApiKeyUsageRow = z.infer<typeof DashboardApiKeyUsageRowSchema>;
+export type DashboardApiKeyUsageSummary = z.infer<typeof DashboardApiKeyUsageSummarySchema>;
 export type ConversationModelEffort = z.infer<typeof ConversationModelEffortSchema>;
 export type ConversationModelStat = z.infer<typeof ConversationModelStatSchema>;
 export type ConversationEntry = z.infer<typeof ConversationEntrySchema>;

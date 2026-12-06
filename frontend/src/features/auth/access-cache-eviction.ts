@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import { hasPermission, useAuthStore } from "@/features/auth/hooks/use-auth";
+import { dashboardAccessFingerprint, hasPermission, useAuthStore } from "@/features/auth/hooks/use-auth";
+import { clearDeniedOverviewScopes } from "@/features/dashboard/hooks/use-dashboard";
 import { queryClient as defaultQueryClient } from "@/lib/query-client";
 
 /**
@@ -35,6 +36,17 @@ export function evictUsersManageQueries(client: QueryClient = defaultQueryClient
   }
 }
 
+/**
+ * Cancel in-flight dashboard fetches (aborting their AbortSignals) and drop
+ * cached dashboard payloads so a role downgrade, scope loss (`api_keys:read:all`),
+ * or principal swap cannot leak previous-session key attribution.
+ */
+export function evictDashboardQueries(client: QueryClient = defaultQueryClient): void {
+  clearDeniedOverviewScopes(client);
+  void client.cancelQueries({ queryKey: ["dashboard"] });
+  client.removeQueries({ queryKey: ["dashboard"] });
+}
+
 /** Installs the access watchers; returns the unsubscribe function. */
 export function installAccessCacheEviction(client: QueryClient = defaultQueryClient): () => void {
   return useAuthStore.subscribe((state, previous) => {
@@ -46,6 +58,9 @@ export function installAccessCacheEviction(client: QueryClient = defaultQueryCli
     const accountChanged = (previous.user?.id ?? null) !== (state.user?.id ?? null);
     if (lostUsersManage || accountChanged) {
       evictUsersManageQueries(client);
+    }
+    if (dashboardAccessFingerprint(previous) !== dashboardAccessFingerprint(state)) {
+      evictDashboardQueries(client);
     }
   });
 }
