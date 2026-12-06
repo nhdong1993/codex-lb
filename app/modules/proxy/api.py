@@ -295,6 +295,7 @@ from app.modules.proxy.request_policy import (
     apply_prohibit_fast_mode,
     enforce_strict_function_tools_format,
     enforce_strict_text_format,
+    extract_source_reasoning_effort,
     model_alias_requests_fast_mode,
     normalize_responses_request_payload,
     normalize_source_reasoning_aliases,
@@ -5194,6 +5195,7 @@ async def _source_responses_response(
         raise
     try:
         source_payload = _shape_source_responses_payload(payload, source, api_key=api_key)
+        owner.reasoning_effort = extract_source_reasoning_effort(source_payload)
         if payload.stream:
             await open_with_disconnect_watch(request, owner, _open_owned_source_stream(owner, source_payload))
             stream = owner.stream
@@ -5566,6 +5568,7 @@ async def _source_chat_completion_response(
         source_payload,
         allow_reasoning=source_model_supports_reasoning(source, model),
     )
+    reasoning_effort = extract_source_reasoning_effort(source_payload)
 
     if payload.stream:
         stream_options = source_payload.get("stream_options")
@@ -5583,6 +5586,7 @@ async def _source_chat_completion_response(
                 api_key=api_key,
                 model=model,
                 status="error",
+                reasoning_effort=reasoning_effort,
                 error_code=_source_error_code(exc.payload),
                 error_message=_source_error_message(exc.payload),
                 upstream_status_code=exc.upstream_status_code,
@@ -5604,6 +5608,7 @@ async def _source_chat_completion_response(
                     api_key=api_key,
                     model=model,
                     status="cancelled",
+                    reasoning_effort=reasoning_effort,
                     error_code="client_disconnected",
                     error_message="client disconnected during source stream setup",
                 )
@@ -5626,6 +5631,7 @@ async def _source_chat_completion_response(
                 source=source,
                 api_key=api_key,
                 model=model,
+                reasoning_effort=reasoning_effort,
                 reservation=reservation,
                 stream=stream.body,
                 usage_holder=stream.usage_holder,
@@ -5645,6 +5651,7 @@ async def _source_chat_completion_response(
                 source=source,
                 api_key=api_key,
                 model=model,
+                reasoning_effort=reasoning_effort,
                 reservation=reservation,
             ),
         )
@@ -5656,6 +5663,7 @@ async def _source_chat_completion_response(
             source=source,
             api_key=api_key,
             model=model,
+            reasoning_effort=reasoning_effort,
             reservation=reservation,
             owner=owner,
         )
@@ -5675,6 +5683,7 @@ async def _source_chat_completion_response(
             api_key=api_key,
             model=model,
             status="error",
+            reasoning_effort=reasoning_effort,
             error_code=_source_error_code(exc.payload),
             error_message=_source_error_message(exc.payload),
             upstream_status_code=exc.upstream_status_code,
@@ -5696,6 +5705,7 @@ async def _source_chat_completion_response(
                 api_key=api_key,
                 model=model,
                 status="cancelled",
+                reasoning_effort=reasoning_effort,
                 error_code="client_disconnected",
                 error_message="client disconnected during source request setup",
             )
@@ -5726,6 +5736,7 @@ async def _source_chat_completion_response(
             api_key=api_key,
             model=model,
             status="error",
+            reasoning_effort=reasoning_effort,
             error_code="usage_unavailable",
             error_message="source response missing usage",
             upstream_status_code=result.upstream_status_code,
@@ -5745,6 +5756,7 @@ async def _source_chat_completion_response(
                 status="cancelled",
                 usage=result.usage,
                 timings=result.timings,
+                reasoning_effort=reasoning_effort,
                 error_code="client_disconnected",
                 error_message="client disconnected during source usage settlement",
                 upstream_status_code=result.upstream_status_code,
@@ -5759,6 +5771,8 @@ async def _source_chat_completion_response(
                 api_key=api_key,
                 model=model,
                 status="error",
+                reasoning_effort=reasoning_effort,
+                reasoning_tokens=result.usage.reasoning_tokens if result.usage is not None else None,
                 error_code="usage_settlement_failed",
                 error_message="source usage settlement failed",
                 upstream_status_code=result.upstream_status_code,
@@ -5781,6 +5795,7 @@ async def _source_chat_completion_response(
             status="success",
             usage=result.usage,
             timings=result.timings,
+            reasoning_effort=reasoning_effort,
             upstream_status_code=result.upstream_status_code,
         )
     )
@@ -5795,6 +5810,7 @@ async def _buffered_limited_source_chat_stream_response(
     source: ModelSource,
     api_key: ApiKeyData | None,
     model: str,
+    reasoning_effort: str | None = None,
     reservation: ApiKeyUsageReservationData | None,
     stream: AsyncIterator[bytes],
     usage_holder: SourceUsageHolder,
@@ -5832,6 +5848,8 @@ async def _buffered_limited_source_chat_stream_response(
                 api_key=api_key,
                 model=model,
                 status="error",
+                reasoning_effort=reasoning_effort,
+                reasoning_tokens=usage_holder.usage.reasoning_tokens if usage_holder.usage is not None else None,
                 error_code="source_stream_buffer_limit_exceeded",
                 error_message="source stream buffer limit exceeded",
             )
@@ -5860,6 +5878,7 @@ async def _buffered_limited_source_chat_stream_response(
                 status="cancelled",
                 usage=usage_holder.usage,
                 timings=usage_holder.timings,
+                reasoning_effort=reasoning_effort,
                 error_code="client_disconnected",
                 error_message="client disconnected during source stream buffering",
             )
@@ -5887,6 +5906,8 @@ async def _buffered_limited_source_chat_stream_response(
             api_key=api_key,
             model=model,
             status="error",
+            reasoning_effort=reasoning_effort,
+            reasoning_tokens=usage_holder.usage.reasoning_tokens if usage_holder.usage is not None else None,
             error_code=_source_error_code(exc.payload),
             error_message=_source_error_message(exc.payload),
             upstream_status_code=exc.upstream_status_code,
@@ -5905,6 +5926,8 @@ async def _buffered_limited_source_chat_stream_response(
             api_key=api_key,
             model=model,
             status="error",
+            reasoning_effort=reasoning_effort,
+            reasoning_tokens=usage_holder.usage.reasoning_tokens if usage_holder.usage is not None else None,
             error_code="model_source_stream_error",
             error_message=exc.__class__.__name__,
         )
@@ -5923,6 +5946,7 @@ async def _buffered_limited_source_chat_stream_response(
             api_key=api_key,
             model=model,
             status="error",
+            reasoning_effort=reasoning_effort,
             error_code="usage_unavailable",
             error_message="source stream missing usage",
         )
@@ -5941,6 +5965,7 @@ async def _buffered_limited_source_chat_stream_response(
                 status="cancelled",
                 usage=usage_holder.usage,
                 timings=usage_holder.timings,
+                reasoning_effort=reasoning_effort,
                 error_code="client_disconnected",
                 error_message="client disconnected during source stream usage settlement",
             )
@@ -5954,6 +5979,8 @@ async def _buffered_limited_source_chat_stream_response(
                 api_key=api_key,
                 model=model,
                 status="error",
+                reasoning_effort=reasoning_effort,
+                reasoning_tokens=usage_holder.usage.reasoning_tokens,
                 error_code="usage_settlement_failed",
                 error_message="source usage settlement failed",
             )
@@ -5975,6 +6002,7 @@ async def _buffered_limited_source_chat_stream_response(
             status="success",
             usage=usage_holder.usage,
             timings=usage_holder.timings,
+            reasoning_effort=reasoning_effort,
         )
     )
     if log_deferred_cancellation:
@@ -6161,6 +6189,7 @@ async def _source_chat_stream_with_settlement(
     source: ModelSource,
     api_key: ApiKeyData | None,
     model: str,
+    reasoning_effort: str | None = None,
     reservation: ApiKeyUsageReservationData | None,
     owner: SourceChatStreamOwner | None = None,
 ) -> AsyncIterator[_SourceStreamChunkT]:
@@ -6250,6 +6279,7 @@ async def _source_chat_stream_with_settlement(
                 status=status,
                 usage=usage_holder.usage,
                 timings=usage_holder.timings,
+                reasoning_effort=reasoning_effort,
                 error_code=error_code,
                 error_message=error_message,
                 upstream_status_code=row_upstream_status_code,
@@ -6263,6 +6293,7 @@ async def _abandon_source_chat_stream_before_body(
     source: ModelSource,
     api_key: ApiKeyData | None,
     model: str,
+    reasoning_effort: str | None = None,
     reservation: ApiKeyUsageReservationData | None,
 ) -> None:
     """A chat stream body that never started: release the reservation and record the abandoned attempt.
@@ -6288,6 +6319,7 @@ async def _abandon_source_chat_stream_before_body(
         api_key=api_key,
         model=model,
         status="cancelled",
+        reasoning_effort=reasoning_effort,
         error_code=ABANDON_CLIENT_DISCONNECTED_BEFORE_BODY,
         error_message="client disconnected before the source stream body started",
     )
@@ -8786,12 +8818,17 @@ async def _log_source_chat_completion(
     status: str,
     usage: SourceUsage | None = None,
     timings: SourceTimings | None = None,
+    reasoning_effort: str | None = None,
+    reasoning_tokens: int | None = None,
     cost_usd_override: float | None = None,
     error_code: str | None = None,
     error_message: str | None = None,
     upstream_status_code: int | None = None,
 ) -> None:
     conversation_id = _request_log_client_fields(request.headers)[2]
+    resolved_reasoning_tokens = (
+        reasoning_tokens if reasoning_tokens is not None else (usage.reasoning_tokens if usage is not None else None)
+    )
     try:
         async with get_background_session() as session:
             await RequestLogsRepository(session).add_log(
@@ -8801,9 +8838,11 @@ async def _log_source_chat_completion(
                 api_key_id=api_key.id if api_key is not None else None,
                 request_id=ensure_request_id(),
                 model=model,
+                reasoning_effort=reasoning_effort,
                 input_tokens=usage.input_tokens if usage is not None else None,
                 output_tokens=usage.output_tokens if usage is not None else None,
                 cached_input_tokens=usage.cached_input_tokens if usage is not None else None,
+                reasoning_tokens=resolved_reasoning_tokens,
                 cost_usd=(
                     cost_usd_override if cost_usd_override is not None else _source_usage_cost_usd(source, model, usage)
                 ),

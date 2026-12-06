@@ -2344,3 +2344,167 @@ async def test_stream_responses_keeps_both_open_deadlines_by_default(monkeypatch
         task.result()
     assert excinfo.value.timeout_phase == "header"
     await scheduler.cancel_owned_tasks()
+
+
+def test_chat_usage_parses_reasoning_tokens_for_json_and_sse() -> None:
+    json_usage = forwarding_module._usage_from_chat_payload(
+        {
+            "usage": {
+                "prompt_tokens": 20,
+                "completion_tokens": 12,
+                "prompt_tokens_details": {"cached_tokens": 4},
+                "completion_tokens_details": {"reasoning_tokens": 7},
+            }
+        }
+    )
+    assert json_usage == SourceUsage(input_tokens=20, output_tokens=12, cached_input_tokens=4, reasoning_tokens=7)
+
+    zero_usage = forwarding_module._usage_from_chat_payload(
+        {
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "completion_tokens_details": {"reasoning_tokens": 0},
+            }
+        }
+    )
+    assert zero_usage == SourceUsage(input_tokens=10, output_tokens=5, cached_input_tokens=0, reasoning_tokens=0)
+
+    absent_usage = forwarding_module._usage_from_chat_payload({"usage": {"prompt_tokens": 10, "completion_tokens": 5}})
+    assert absent_usage == SourceUsage(input_tokens=10, output_tokens=5, cached_input_tokens=0, reasoning_tokens=None)
+
+    holder = SourceUsageHolder()
+    parser = SourceStreamUsageParser(holder, response_shape="chat")
+    parser.feed(
+        b'data: {"usage":{"prompt_tokens":15,"completion_tokens":9,'
+        b'"completion_tokens_details":{"reasoning_tokens":6}}}\n\n'
+    )
+    assert holder.usage == SourceUsage(input_tokens=15, output_tokens=9, cached_input_tokens=0, reasoning_tokens=6)
+
+
+def test_responses_usage_parses_reasoning_tokens_for_json_and_sse() -> None:
+    json_usage = forwarding_module._usage_from_responses_payload(
+        {
+            "usage": {
+                "input_tokens": 30,
+                "output_tokens": 18,
+                "input_tokens_details": {"cached_tokens": 5},
+                "output_tokens_details": {"reasoning_tokens": 11},
+            }
+        }
+    )
+    assert json_usage == SourceUsage(input_tokens=30, output_tokens=18, cached_input_tokens=5, reasoning_tokens=11)
+
+    zero_usage = forwarding_module._usage_from_responses_payload(
+        {
+            "usage": {
+                "input_tokens": 8,
+                "output_tokens": 4,
+                "output_tokens_details": {"reasoning_tokens": 0},
+            }
+        }
+    )
+    assert zero_usage == SourceUsage(input_tokens=8, output_tokens=4, cached_input_tokens=0, reasoning_tokens=0)
+
+    absent_usage = forwarding_module._usage_from_responses_payload({"usage": {"input_tokens": 8, "output_tokens": 4}})
+    assert absent_usage == SourceUsage(input_tokens=8, output_tokens=4, cached_input_tokens=0, reasoning_tokens=None)
+
+    holder = SourceUsageHolder()
+    parser = SourceStreamUsageParser(holder, response_shape="responses")
+    parser.feed(
+        b'data: {"type":"response.completed","response":{"id":"resp_r","usage":'
+        b'{"input_tokens":14,"output_tokens":10,"output_tokens_details":{"reasoning_tokens":4}}}}\n\n'
+    )
+    assert holder.usage == SourceUsage(input_tokens=14, output_tokens=10, cached_input_tokens=0, reasoning_tokens=4)
+
+
+@pytest.mark.parametrize("bad_value", [True, False, -1, 11, "5", 2.5, None])
+def test_reasoning_tokens_invalid_values_preserve_usage_and_clear_only_reasoning_tokens(bad_value: JsonValue) -> None:
+    chat_usage = forwarding_module._usage_from_chat_payload(
+        {
+            "usage": {
+                "prompt_tokens": 20,
+                "completion_tokens": 10,
+                "prompt_tokens_details": {"cached_tokens": 3},
+                "completion_tokens_details": {"reasoning_tokens": bad_value},
+            }
+        }
+    )
+    assert chat_usage == SourceUsage(input_tokens=20, output_tokens=10, cached_input_tokens=3, reasoning_tokens=None)
+
+    responses_usage = forwarding_module._usage_from_responses_payload(
+        {
+            "usage": {
+                "input_tokens": 20,
+                "output_tokens": 10,
+                "input_tokens_details": {"cached_tokens": 3},
+                "output_tokens_details": {"reasoning_tokens": bad_value},
+            }
+        }
+    )
+    assert responses_usage == SourceUsage(
+        input_tokens=20,
+        output_tokens=10,
+        cached_input_tokens=3,
+        reasoning_tokens=None,
+    )
+
+
+@pytest.mark.parametrize("reported_reasoning", [3, 0])
+def test_embeddings_and_audio_usage_parsers_never_extract_reasoning_tokens(reported_reasoning: int) -> None:
+    embeddings_usage = forwarding_module._usage_from_embeddings_payload(
+        {
+            "usage": {
+                "prompt_tokens": 14,
+                "completion_tokens": 5,
+                "prompt_tokens_details": {"cached_tokens": 2},
+                "completion_tokens_details": {"reasoning_tokens": reported_reasoning},
+            }
+        }
+    )
+    assert embeddings_usage == SourceUsage(
+        input_tokens=14,
+        output_tokens=5,
+        cached_input_tokens=2,
+        reasoning_tokens=None,
+    )
+
+    audio_chat_shape = forwarding_module._usage_from_audio_body(
+        json.dumps(
+            {
+                "text": "ok",
+                "usage": {
+                    "prompt_tokens": 14,
+                    "completion_tokens": 5,
+                    "completion_tokens_details": {"reasoning_tokens": reported_reasoning},
+                },
+            }
+        ).encode(),
+        "application/json",
+    )
+    assert audio_chat_shape == SourceUsage(
+        input_tokens=14,
+        output_tokens=5,
+        cached_input_tokens=0,
+        reasoning_tokens=None,
+    )
+
+    audio_responses_shape = forwarding_module._usage_from_audio_body(
+        json.dumps(
+            {
+                "text": "ok",
+                "usage": {
+                    "input_tokens": 14,
+                    "output_tokens": 5,
+                    "output_tokens_details": {"reasoning_tokens": reported_reasoning},
+                },
+            }
+        ).encode(),
+        "application/json",
+    )
+    assert audio_responses_shape == SourceUsage(
+        input_tokens=14,
+        output_tokens=5,
+        cached_input_tokens=0,
+        reasoning_tokens=None,
+    )

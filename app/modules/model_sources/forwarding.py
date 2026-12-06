@@ -85,6 +85,7 @@ class SourceUsage:
     input_tokens: int
     output_tokens: int
     cached_input_tokens: int = 0
+    reasoning_tokens: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1119,14 +1120,14 @@ def _usage_from_chat_payload(payload: Mapping[str, JsonValue]) -> SourceUsage | 
     usage = payload.get("usage")
     if not is_json_mapping(usage):
         return None
-    return _usage_from_mapping(usage)
+    return _usage_from_mapping(usage, include_reasoning=True)
 
 
 def _usage_from_responses_payload(payload: Mapping[str, JsonValue]) -> SourceUsage | None:
     usage = payload.get("usage")
     if not is_json_mapping(usage):
         return None
-    return _usage_from_responses_mapping(usage)
+    return _usage_from_responses_mapping(usage, include_reasoning=True)
 
 
 def _usage_from_embeddings_payload(payload: Mapping[str, JsonValue]) -> SourceUsage | None:
@@ -1228,7 +1229,22 @@ def _timings_from_metrics(metrics: Mapping[str, JsonValue]) -> SourceTimings | N
     )
 
 
-def _usage_from_mapping(usage: Mapping[str, JsonValue]) -> SourceUsage | None:
+def _parse_reasoning_tokens(details: JsonValue, *, output_tokens: int) -> int | None:
+    if not is_json_mapping(details):
+        return None
+    raw_reasoning = details.get("reasoning_tokens")
+    if isinstance(raw_reasoning, bool) or not isinstance(raw_reasoning, int):
+        return None
+    if raw_reasoning < 0 or raw_reasoning > output_tokens:
+        return None
+    return raw_reasoning
+
+
+def _usage_from_mapping(
+    usage: Mapping[str, JsonValue],
+    *,
+    include_reasoning: bool = False,
+) -> SourceUsage | None:
     prompt_tokens = usage.get("prompt_tokens")
     completion_tokens = usage.get("completion_tokens")
     if not isinstance(prompt_tokens, int) or not isinstance(completion_tokens, int):
@@ -1242,14 +1258,27 @@ def _usage_from_mapping(usage: Mapping[str, JsonValue]) -> SourceUsage | None:
     if is_json_mapping(details):
         raw_cached = details.get("cached_tokens")
         cached_tokens = raw_cached if isinstance(raw_cached, int) else 0
+    reasoning_tokens = (
+        _parse_reasoning_tokens(
+            usage.get("completion_tokens_details"),
+            output_tokens=completion_tokens,
+        )
+        if include_reasoning
+        else None
+    )
     return SourceUsage(
         input_tokens=prompt_tokens,
         output_tokens=completion_tokens,
         cached_input_tokens=max(0, min(cached_tokens, prompt_tokens)),
+        reasoning_tokens=reasoning_tokens,
     )
 
 
-def _usage_from_responses_mapping(usage: Mapping[str, JsonValue]) -> SourceUsage | None:
+def _usage_from_responses_mapping(
+    usage: Mapping[str, JsonValue],
+    *,
+    include_reasoning: bool = False,
+) -> SourceUsage | None:
     input_tokens = usage.get("input_tokens")
     output_tokens = usage.get("output_tokens")
     if not isinstance(input_tokens, int) or not isinstance(output_tokens, int):
@@ -1263,10 +1292,19 @@ def _usage_from_responses_mapping(usage: Mapping[str, JsonValue]) -> SourceUsage
     if is_json_mapping(details):
         raw_cached = details.get("cached_tokens")
         cached_tokens = raw_cached if isinstance(raw_cached, int) else 0
+    reasoning_tokens = (
+        _parse_reasoning_tokens(
+            usage.get("output_tokens_details"),
+            output_tokens=output_tokens,
+        )
+        if include_reasoning
+        else None
+    )
     return SourceUsage(
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         cached_input_tokens=max(0, min(cached_tokens, input_tokens)),
+        reasoning_tokens=reasoning_tokens,
     )
 
 

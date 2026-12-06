@@ -1844,3 +1844,54 @@ async def test_missing_usage_increments_usage_estimated_total_with_source_and_ca
 
     assert counter.calls == [{"source_id": owner.source.id, "cause": "missing_usage"}]
     assert counter.incs == 1
+
+
+@pytest.mark.asyncio
+async def test_source_dispatch_write_row_forwards_reasoning_effort_and_tokens(recorder: _Recorder) -> None:
+    owner = _owner(recorder, reservation=None)
+    owner.reasoning_effort = "high"
+    await owner.finish(
+        status="success",
+        usage=SourceUsage(input_tokens=20, output_tokens=12, cached_input_tokens=4, reasoning_tokens=7),
+    )
+
+    assert len(recorder.rows) == 1
+    assert recorder.rows[0]["reasoning_effort"] == "high"
+    assert recorder.rows[0]["reasoning_tokens"] == 7
+
+    zero_owner = _owner(recorder, reservation=None)
+    zero_owner.reasoning_effort = "low"
+    await zero_owner.finish(
+        status="success",
+        usage=SourceUsage(input_tokens=5, output_tokens=3, reasoning_tokens=0),
+    )
+    assert recorder.rows[1]["reasoning_effort"] == "low"
+    assert recorder.rows[1]["reasoning_tokens"] == 0
+
+    error_owner = _owner(recorder, reservation=None)
+    error_owner.reasoning_effort = "medium"
+    await error_owner.finish(status="error", error_code="model_source_unreachable", usage=None)
+    assert recorder.rows[2]["reasoning_effort"] == "medium"
+    assert recorder.rows[2]["reasoning_tokens"] is None
+
+
+def test_extract_source_reasoning_effort_reads_aliases_without_mutating_payload() -> None:
+    import copy
+
+    from app.modules.proxy.request_policy import extract_source_reasoning_effort
+
+    cases: list[tuple[dict[str, Any], str | None]] = [
+        ({"model": "m", "reasoning": {"effort": " HIGH ", "summary": "concise"}}, "high"),
+        ({"model": "m", "reasoning_effort": "Medium"}, "medium"),
+        ({"model": "m", "reasoningEffort": "low"}, "low"),
+        ({"model": "m", "thinking": {"type": "enabled", "budget_tokens": 1024}}, "medium"),
+        ({"model": "m", "thinking": {"effort": "XHIGH"}}, "xhigh"),
+        ({"model": "m", "enable_thinking": True}, "medium"),
+        ({"model": "m", "enable_thinking": False}, None),
+        ({"model": "m", "reasoning": {"effort": "   "}}, None),
+        ({"model": "m"}, None),
+    ]
+    for payload, expected in cases:
+        snapshot = copy.deepcopy(payload)
+        assert extract_source_reasoning_effort(payload) == expected
+        assert payload == snapshot

@@ -1432,3 +1432,50 @@ def test_direct_routing_claims_only_inside_the_source_route_helper() -> None:
     assert claim_sites, "the source route no longer claims through the bulkhead"
     assert set(claim_sites) == {"_source_responses_response"}
     assert "context: ProxyContext | None = None" in inspect.getsource(proxy_api._source_responses_response)
+
+
+@pytest.mark.asyncio
+async def test_stream_disconnect_before_usage_records_effort_and_null_reasoning_tokens(
+    async_client,
+    source_upstream,
+) -> None:
+    await _enable_api_key_auth(async_client)
+    state = _StubState()
+    hold = asyncio.Event()
+    base_url = await source_upstream(
+        _sse_handler(
+            state,
+            before_hold=[_created(), _ITEM_ADDED, _DELTA],
+            hold=hold,
+            after_hold=[_completed(_USAGE)],
+        )
+    )
+    model = "dispatch-cancel-reasoning"
+    source_id = await _create_model_source(
+        async_client,
+        name=model,
+        model=model,
+        base_url=base_url,
+        supports_responses=True,
+        raw_metadata_json='{"supports_reasoning": true}',
+    )
+    key, _key_id = await _create_unlimited_key(async_client, source_id, name=f"{model}-key")
+
+    stream = _AsgiStream(
+        app=_app(async_client),
+        path="/v1/responses",
+        headers={"authorization": f"Bearer {key}"},
+        body=json.dumps(_request_body(model, reasoning={"effort": "high"})).encode(),
+    )
+    runner = asyncio.create_task(stream.run())
+    await stream.wait_for_text("response.output_text.delta")
+    stream.disconnect()
+    await asyncio.wait_for(runner, timeout=10)
+    await _drain(async_client)
+    hold.set()
+
+    rows = await _source_rows(source_id)
+    assert len(rows) == 1
+    assert rows[0].status == "cancelled"
+    assert rows[0].reasoning_effort == "high"
+    assert rows[0].reasoning_tokens is None
