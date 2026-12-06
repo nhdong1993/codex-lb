@@ -13,6 +13,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useAuthStore, usePermission } from "@/features/auth/hooks/use-auth";
+import { runLogoutEverywhere } from "@/features/auth/logout-everywhere";
 import { ACCESS_HASH, ACCESS_PEOPLE_HASH } from "@/features/settings/advanced-settings-deeplink";
 import { PasswordChangeDialog } from "@/features/settings/components/password-change-dialog";
 import { cn } from "@/lib/utils";
@@ -38,7 +39,6 @@ function useAccountMenuItems(onOpenPasswordDialog: () => void): AccountMenuItem[
   const canManageTotp = useAuthStore((state) => state.passwordManagementEnabled && state.passwordSessionActive);
   const canManageUsers = usePermission("users:manage");
   const logout = useAuthStore((state) => state.logout);
-  const logoutEverywhere = useAuthStore((state) => state.logoutEverywhere);
 
   const items: AccountMenuItem[] = [
     { key: "password", label: t("nav.account.myPassword"), icon: KeyRound, onSelect: onOpenPasswordDialog },
@@ -64,7 +64,7 @@ function useAccountMenuItems(onOpenPasswordDialog: () => void): AccountMenuItem[
       key: "logout-everywhere",
       label: t("nav.account.logoutEverywhere"),
       icon: LogOut,
-      onSelect: () => void logoutEverywhere(),
+      onSelect: () => void runLogoutEverywhere(t),
       destructive: true,
     },
     { key: "logout", label: t("common.logout"), icon: LogOut, onSelect: () => void logout(), destructive: true },

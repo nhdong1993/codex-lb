@@ -1,5 +1,5 @@
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { RefreshCw, Users } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { KeyRound, RefreshCw, Users } from "lucide-react";
 import { lazy, Suspense, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -22,10 +22,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { OVERVIEW_STATUS_ORDER, summarizeAccountsByPlan, type WindowOverview } from "@/features/accounts/overview";
+import { dashboardAccessFingerprint, useAuthStore, usePermissionScope } from "@/features/auth/hooks/use-auth";
 import { getRequestLogs } from "@/features/dashboard/api";
 import { DashboardViewTabs } from "@/features/dashboard/components/dashboard-view-tabs";
 import { RecentRequestsTable } from "@/features/dashboard/components/recent-requests-table";
-import { useDashboard } from "@/features/dashboard/hooks/use-dashboard";
+import { isDashboardAuthDenial, useDashboard, useOverviewDenialGeneration } from "@/features/dashboard/hooks/use-dashboard";
 import { useRequestLogTablePreferences } from "@/features/dashboard/hooks/use-request-log-table-preferences";
 import {
   buildActivitySeries,
@@ -36,9 +37,14 @@ import {
   type RequestStatusFilter,
 } from "@/features/dashboard/overview";
 import {
+  DEFAULT_API_KEY_USAGE_WINDOW,
   DEFAULT_OVERVIEW_TIMEFRAME,
+  parseApiKeyUsageWindow,
   parseOverviewTimeframe,
   type AccountSummary,
+  type ApiKeyUsageWindow,
+  type DashboardApiKeyUsageSummary,
+  type DashboardOverview,
   type OverviewTimeframe,
 } from "@/features/dashboard/schemas";
 import { buildDashboardView, formatCompactElapsed, type DashboardStat } from "@/features/dashboard/utils";
@@ -67,8 +73,15 @@ const TIMEFRAMES: { value: OverviewTimeframe; label: string }[] = [
   { value: "7d", label: "7d" },
   { value: "30d", label: "30d" },
 ];
+const API_KEY_WINDOWS: { value: ApiKeyUsageWindow; label: string }[] = [
+  { value: "30m", label: "30m" },
+  { value: "1h", label: "1h" },
+  { value: "4h", label: "4h" },
+  { value: "8h", label: "8h" },
+];
 // Same first page as the Dashboard request log.
 const REQUEST_PAGE_SIZE = 25;
+const API_KEYS_COLLAPSED_LIMIT = 12;
 const LARGE_GROUP_SIZE = 100;
 const ALL_PLANS = "__all__";
 
@@ -97,13 +110,41 @@ export function DashboardOverviewPage() {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const timeframe = parseOverviewTimeframe(searchParams.get("overviewTimeframe"));
-  const dashboardQuery = useDashboard(timeframe, { weeklyPace: false });
+  const apiKeyWindow = parseApiKeyUsageWindow(searchParams.get("apiKeyWindow"));
+  const dashboardQuery = useDashboard(timeframe, { weeklyPace: false, apiKeyWindow });
+  const accessScopeKey = useAuthStore(dashboardAccessFingerprint);
+  const canReadAllApiKeys = usePermissionScope("api_keys:read") === "all";
   const isDark = useThemeStore((state) => state.theme === "dark");
-  const overview = dashboardQuery.data;
+  const denialGeneration = useOverviewDenialGeneration(queryClient, accessScopeKey);
+  const isAuthDenied =
+    isDashboardAuthDenial(dashboardQuery.error) ||
+    isDashboardAuthDenial(dashboardQuery.failureReason);
+  const error = getErrorMessageOrNull(dashboardQuery.error);
+  const overviewScopeKey = `${timeframe}|without-weekly-pace|${accessScopeKey}|gen:${denialGeneration}`;
+  const [lastLoadedOverview, setLastLoadedOverview] = useState<{
+    scopeKey: string;
+    data: DashboardOverview;
+  } | null>(null);
+  if (!isAuthDenied && dashboardQuery.data && !dashboardQuery.isPlaceholderData) {
+    if (lastLoadedOverview?.scopeKey !== overviewScopeKey || lastLoadedOverview.data !== dashboardQuery.data) {
+      setLastLoadedOverview({ scopeKey: overviewScopeKey, data: dashboardQuery.data });
+    }
+  } else if (lastLoadedOverview !== null && (isAuthDenied || lastLoadedOverview.scopeKey !== overviewScopeKey)) {
+    setLastLoadedOverview(null);
+  }
+
+  const retainedOverview =
+    !isAuthDenied &&
+    !dashboardQuery.data &&
+    error &&
+    lastLoadedOverview?.scopeKey === overviewScopeKey
+      ? lastLoadedOverview.data
+      : null;
+  const overview = isAuthDenied ? null : (dashboardQuery.data ?? retainedOverview);
+  const isRetainedErrorOverview = retainedOverview !== null;
   // The stat labels are translated inside the builder; the language is part of the input.
   void i18n.resolvedLanguage;
   const stats = overview ? buildDashboardView(overview, [], { isDark, showAccountBurnrate: false, weeklyPace: false }).stats : null;
-  const error = getErrorMessageOrNull(dashboardQuery.error);
 
   const handleTimeframeChange = (next: OverviewTimeframe) => {
     const params = new URLSearchParams(searchParams);
@@ -111,6 +152,16 @@ export function DashboardOverviewPage() {
       params.delete("overviewTimeframe");
     } else {
       params.set("overviewTimeframe", next);
+    }
+    setSearchParams(params);
+  };
+
+  const handleApiKeyWindowChange = (next: ApiKeyUsageWindow) => {
+    const params = new URLSearchParams(searchParams);
+    if (next === DEFAULT_API_KEY_USAGE_WINDOW) {
+      params.delete("apiKeyWindow");
+    } else {
+      params.set("apiKeyWindow", next);
     }
     setSearchParams(params);
   };
@@ -187,6 +238,16 @@ export function DashboardOverviewPage() {
           </section>
 
           <AccountsSection accounts={overview.accounts} />
+
+          {canReadAllApiKeys && overview.apiKeyUsage != null ? (
+            <ApiKeysUsageSection
+              summary={overview.apiKeyUsage}
+              apiKeyWindow={apiKeyWindow}
+              isUpdating={dashboardQuery.isPlaceholderData}
+              isStaleError={isRetainedErrorOverview}
+              onWindowChange={handleApiKeyWindowChange}
+            />
+          ) : null}
         </>
       )}
 
@@ -563,10 +624,244 @@ function UsedHistogram({ window, summary }: { window: WindowOverview; summary: s
   );
 }
 
+function formatKeyErrorRate(errorCount: number, requestCount: number): string {
+  if (errorCount <= 0 || requestCount <= 0) {
+    return formatRate(0);
+  }
+  const rate = errorCount / requestCount;
+  if (rate < 0.0005) {
+    return "<0.1%";
+  }
+  return formatRate(rate);
+}
+
+function ApiKeysUsageSection({
+  summary,
+  apiKeyWindow,
+  isUpdating,
+  isStaleError,
+  onWindowChange,
+}: {
+  summary: DashboardApiKeyUsageSummary;
+  apiKeyWindow: ApiKeyUsageWindow;
+  isUpdating: boolean;
+  isStaleError: boolean;
+  onWindowChange: (next: ApiKeyUsageWindow) => void;
+}) {
+  const { t } = useTranslation();
+  const rows = summary.rows;
+  // Never infer a missing summary.window from the newly selected apiKeyWindow during pending/stale transitions.
+  const knownDisplayedWindow = summary.window ?? null;
+  const isTransitionOrStale =
+    isUpdating || isStaleError || (knownDisplayedWindow !== null && knownDisplayedWindow !== apiKeyWindow);
+
+  const countLabel =
+    summary.usedKeyCount > rows.length
+      ? t("dashboard.overview.apiKeys.showingTop", { shown: rows.length, total: summary.usedKeyCount })
+      : t("dashboard.overview.apiKeys.keyCount", { count: summary.usedKeyCount });
+
+  return (
+    <section className="space-y-3" aria-labelledby="overview-api-keys">
+      <div className="flex flex-wrap items-center gap-3">
+        <SectionTitle id="overview-api-keys">{t("dashboard.overview.apiKeys.title")}</SectionTitle>
+        {!isTransitionOrStale ? (
+          <span className="text-xs font-medium tabular-nums text-muted-foreground">{countLabel}</span>
+        ) : null}
+        <div className="h-px min-w-8 flex-1 bg-border" />
+        <Segmented
+          label={t("dashboard.overview.apiKeys.window")}
+          value={apiKeyWindow}
+          options={API_KEY_WINDOWS}
+          onChange={onWindowChange}
+        />
+      </div>
+
+      {/* Key only the chip body so expansion resets on every window change (clicks and browser Back/Forward) while keeping Segmented focus intact. */}
+      <ApiKeysChipCard
+        key={apiKeyWindow}
+        summary={summary}
+        apiKeyWindow={apiKeyWindow}
+        knownDisplayedWindow={knownDisplayedWindow}
+        countLabel={countLabel}
+        isUpdating={isUpdating}
+        isStaleError={isStaleError}
+        isTransitionOrStale={isTransitionOrStale}
+      />
+    </section>
+  );
+}
+
+function ApiKeysChipCard({
+  summary,
+  apiKeyWindow,
+  knownDisplayedWindow,
+  countLabel,
+  isUpdating,
+  isStaleError,
+  isTransitionOrStale,
+}: {
+  summary: DashboardApiKeyUsageSummary;
+  apiKeyWindow: ApiKeyUsageWindow;
+  knownDisplayedWindow: ApiKeyUsageWindow | null;
+  countLabel: string;
+  isUpdating: boolean;
+  isStaleError: boolean;
+  isTransitionOrStale: boolean;
+}) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const rows = summary.rows;
+  const canExpand = rows.length > API_KEYS_COLLAPSED_LIMIT;
+  const visibleRows = canExpand && !expanded ? rows.slice(0, API_KEYS_COLLAPSED_LIMIT) : rows;
+  const hiddenCount = rows.length - visibleRows.length;
+
+  const transitionStatusText = isStaleError
+    ? knownDisplayedWindow
+      ? t("dashboard.overview.apiKeys.staleWindowError", {
+          shown: knownDisplayedWindow,
+          requested: apiKeyWindow,
+        })
+      : t("dashboard.overview.apiKeys.stalePreviousWindowError", {
+          requested: apiKeyWindow,
+        })
+    : knownDisplayedWindow
+      ? t("dashboard.overview.apiKeys.loadingWindow", {
+          shown: knownDisplayedWindow,
+          requested: apiKeyWindow,
+        })
+      : t("dashboard.overview.apiKeys.loadingPreviousWindow", {
+          requested: apiKeyWindow,
+        });
+
+  const emptyText = knownDisplayedWindow
+    ? t("dashboard.overview.apiKeys.emptyWindow", { window: knownDisplayedWindow })
+    : isTransitionOrStale
+      ? t("dashboard.overview.apiKeys.emptyPreviousWindow")
+      : t("dashboard.overview.apiKeys.emptyWindow", { window: apiKeyWindow });
+
+  return (
+    <div
+      aria-busy={isUpdating || undefined}
+      className={cn(
+        "rounded-2xl border bg-card p-3 transition-opacity",
+        (isUpdating || isStaleError) && "opacity-60",
+      )}
+    >
+      {isTransitionOrStale ? (
+        <div
+          role="status"
+          className={cn(
+            "mb-2 flex flex-wrap items-center justify-between gap-2 border-b pb-2 text-xs",
+            isStaleError ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground",
+          )}
+        >
+          <span>{transitionStatusText}</span>
+          <span className="font-medium tabular-nums">{countLabel}</span>
+        </div>
+      ) : null}
+      {rows.length === 0 ? (
+        <div className="flex items-center justify-center gap-2 py-2 text-xs text-muted-foreground">
+          <KeyRound className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{emptyText}</span>
+        </div>
+      ) : (
+        <>
+          <div
+            role="list"
+            aria-label={t("dashboard.overview.apiKeys.title")}
+            className={cn(
+              "flex flex-wrap gap-1.5",
+              expanded && "max-h-[min(14rem,35vh)] overflow-y-auto pr-0.5",
+            )}
+          >
+            {visibleRows.map((row) => {
+              const reqText = t("dashboard.overview.apiKeys.reqShort", {
+                count: formatCompactNumber(row.requestCount),
+              });
+              const tokText = t("dashboard.overview.apiKeys.tokShort", {
+                count: formatCompactNumber(row.totalTokens),
+              });
+              const cachedText = t("common.units.cachedShort", {
+                count: formatCompactNumber(row.cachedInputTokens),
+              });
+              const errTooltipText = t("dashboard.overview.apiKeys.errShort", {
+                count: formatCompactNumber(row.errorCount),
+              });
+              const errText = row.errorCount > 0 ? errTooltipText : null;
+              const errorRateText = formatKeyErrorRate(row.errorCount, row.requestCount);
+              const tooltipParts = [reqText, tokText, cachedText, `${errTooltipText} (${errorRateText})`];
+              return (
+                <div
+                  key={row.apiKeyId}
+                  role="listitem"
+                  title={`${row.name} — ${tooltipParts.join(" · ")}`}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-lg border bg-muted/35 px-2.5 py-1 text-xs"
+                >
+                  <span
+                    className={cn(
+                      "h-1.5 w-1.5 shrink-0 rounded-full",
+                      row.errorCount > 0 ? "bg-red-500" : "bg-emerald-500",
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span className="max-w-[9rem] truncate font-medium text-foreground sm:max-w-[13rem]">
+                    {row.name}
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                    {reqText}
+                  </span>
+                  <span className="shrink-0 text-muted-foreground/50" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                    {tokText}
+                  </span>
+                  {errText ? (
+                    <>
+                      <span className="shrink-0 text-muted-foreground/50" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-red-600 dark:text-red-400">
+                        {errText}
+                      </span>
+                    </>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+
+          {canExpand ? (
+            <div className="mt-2.5 flex items-center justify-between gap-2 border-t pt-2 text-xs text-muted-foreground">
+              <span className="tabular-nums">
+                {t("dashboard.overview.apiKeys.visibleRange", {
+                  shown: visibleRows.length,
+                  total: rows.length,
+                })}
+              </span>
+              <button
+                type="button"
+                aria-expanded={expanded}
+                onClick={() => setExpanded((prev) => !prev)}
+                className="font-medium text-primary hover:underline"
+              >
+                {expanded
+                  ? t("dashboard.overview.apiKeys.showLess")
+                  : t("dashboard.overview.apiKeys.showMore", { count: hiddenCount })}
+              </button>
+            </div>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+}
+
 function RequestsSection({ accounts }: { accounts: AccountSummary[] }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const switchId = useId();
+  const accessScopeKey = useAuthStore(dashboardAccessFingerprint);
   const refreshSeconds = useDashboardPreferencesStore((state) => state.refreshSeconds);
   const { visibleColumns, columnWidths, setColumnWidth } = useRequestLogTablePreferences();
   const [statusFilter, setStatusFilter] = useState<RequestStatusFilter>("all");
@@ -574,12 +869,24 @@ function RequestsSection({ accounts }: { accounts: AccountSummary[] }) {
   const [offset, setOffset] = useState(0);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const logsQuery = useQuery({
-    queryKey: ["dashboard", "overview-requests", statusFilter, limit, offset],
-    queryFn: () => getRequestLogs({ limit, offset, statuses: [...REQUEST_STATUS_FILTERS[statusFilter]] }),
+    queryKey: ["dashboard", "overview-requests", accessScopeKey, statusFilter, limit, offset],
+    queryFn: ({ signal }) =>
+      getRequestLogs({ limit, offset, statuses: [...REQUEST_STATUS_FILTERS[statusFilter]] }, { signal }),
     refetchInterval: autoRefresh ? refreshSeconds * 1_000 : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: autoRefresh,
-    placeholderData: keepPreviousData,
+    placeholderData: (previousData, previousQuery) => {
+      const prevKey = previousQuery?.queryKey;
+      if (
+        prevKey &&
+        prevKey[0] === "dashboard" &&
+        prevKey[1] === "overview-requests" &&
+        prevKey[2] === accessScopeKey
+      ) {
+        return previousData;
+      }
+      return undefined;
+    },
   });
   const page = logsQuery.data;
   const summary = summarizeRequestLogs(page?.requests ?? []);
@@ -639,6 +946,7 @@ function RequestsSection({ accounts }: { accounts: AccountSummary[] }) {
             <SummaryItem label={t("dashboard.overview.requests.cache")} value={summary.cacheShare === null ? "–" : formatRate(summary.cacheShare)} />
           </dl>
           <RecentRequestsTable
+            key={accessScopeKey}
             requests={page.requests}
             accounts={accounts}
             total={page.total}

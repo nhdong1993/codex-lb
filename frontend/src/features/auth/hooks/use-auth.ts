@@ -26,7 +26,17 @@ import {
   type StepUpState,
 } from "@/features/auth/schemas";
 
-let isAdminLoginInProgress = false;
+// Track in-flight password logins independently from session-read generations so
+// a superseded login always releases its own guard without clearing a newer login.
+let activeAdminLoginCount = 0;
+// Monotonic version of auth state transitions; `confirmedSessionVersion` records
+// the latest `authStateVersion` whose response actually applied a server session,
+// and `inFlightMutationGeneration` tracks only the *current* explicit mutation so
+// an older superseded login never blocks a newer logout's own post-logout refresh.
+let authStateVersion = 0;
+let confirmedSessionVersion = -1;
+let activeMutationGeneration = 0;
+let inFlightMutationGeneration: number | null = null;
 
 type AuthState = {
   passwordRequired: boolean;
@@ -128,7 +138,48 @@ export function usePermission(permission: Permission): boolean {
   return useAuthStore((state) => hasPermission(state.permissions, permission));
 }
 
-function applySession(set: (next: Partial<AuthState>) => void, session: AuthSession): AuthSession {
+/** Reactive form of `scope(permission)`: returns `"all"`, `"own"`, or `null`. */
+export function usePermissionScope(permission: Permission): PermissionScope | null {
+  return useAuthStore((state) => grantedScope(state.permissions, permission));
+}
+
+export type DashboardAccessState = Pick<AuthState, "authenticated" | "role" | "user" | "permissions">;
+
+/**
+ * Single authorization fingerprint shared by dashboard query keys and cache
+ * eviction. Uses the user's assigned role ID (falling back to coarse `role`
+ * when no user row exists) plus every grant that changes `/api/dashboard/*`
+ * or `/api/request-logs` responses (`api_keys:read`, `accounts:write`,
+ * `accounts:read`, `dashboard:read`, `conversations:read`), so a same-user
+ * role change or permission downgrade always isolates cache entries and
+ * aborts/evicts in-flight fetches.
+ */
+export function dashboardAccessFingerprint(state: DashboardAccessState): string {
+  const subject = state.user?.id ?? (state.authenticated ? `session:${state.role}` : "anon");
+  const assignedRole = state.user?.role.id ?? state.role;
+  const apiKeysRead = grantedScope(state.permissions, "api_keys:read") ?? "none";
+  const accountsWrite = grantedScope(state.permissions, "accounts:write") ?? "none";
+  const accountsRead = grantedScope(state.permissions, "accounts:read") ?? "none";
+  const dashboardRead = grantedScope(state.permissions, "dashboard:read") ?? "none";
+  const conversationsRead = grantedScope(state.permissions, "conversations:read") ?? "none";
+  return [
+    subject,
+    assignedRole,
+    state.role,
+    `api_keys_read=${apiKeysRead}`,
+    `accounts_write=${accountsWrite}`,
+    `accounts_read=${accountsRead}`,
+    `dashboard_read=${dashboardRead}`,
+    `conversations_read=${conversationsRead}`,
+  ].join("|");
+}
+
+function applySession(
+  set: (next: Partial<AuthState>) => void,
+  session: AuthSession,
+  confirmedVersion: number,
+): AuthSession {
+  confirmedSessionVersion = confirmedVersion;
   set({
     passwordRequired: session.passwordRequired,
     localPasswordConfigured: session.localPasswordConfigured,
@@ -161,6 +212,23 @@ function applySession(set: (next: Partial<AuthState>) => void, session: AuthSess
   return session;
 }
 
+/**
+ * Returns true only when the latest authoritative session read/mutation has
+ * completed (no newer read or mutation is pending, failed, or superseded) and
+ * confirmed an unauthenticated session on this device.
+ */
+export function isLocalSignOutConfirmed(): boolean {
+  const state = useAuthStore.getState();
+  return (
+    inFlightMutationGeneration === null &&
+    confirmedSessionVersion === authStateVersion &&
+    !state.loading &&
+    !state.authenticated &&
+    state.user === null &&
+    state.error === null
+  );
+}
+
 export const useAuthStore = create<AuthState>((set, get) => ({
   passwordRequired: false,
   localPasswordConfigured: false,
@@ -181,24 +249,43 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   initialized: false,
   error: null,
   refreshSession: async () => {
+    // A current session mutation (e.g. logout/login) in flight owns the next session
+    // state; passive reads started during it must not supersede it or apply stale reads.
+    if (inFlightMutationGeneration !== null) {
+      return getAuthSession();
+    }
+    const opGen = ++authStateVersion;
     set({ loading: true, error: null });
     try {
       const session = await getAuthSession();
-      return applySession(set, session);
+      if (opGen !== authStateVersion || inFlightMutationGeneration !== null) {
+        return session;
+      }
+      return applySession(set, session, opGen);
     } catch (error) {
-      set({
-        error: error instanceof Error ? error.message : "Failed to refresh session",
-      });
+      if (opGen === authStateVersion && inFlightMutationGeneration === null) {
+        set({
+          error: error instanceof Error ? error.message : "Failed to refresh session",
+        });
+      }
       throw error;
     } finally {
-      set({ loading: false, initialized: true });
+      if (opGen === authStateVersion && inFlightMutationGeneration === null) {
+        set({ loading: false, initialized: true });
+      }
     }
   },
   login: async (password, username) => {
+    const mutGen = ++authStateVersion;
+    activeMutationGeneration = mutGen;
+    inFlightMutationGeneration = mutGen;
+    activeAdminLoginCount += 1;
     set({ loading: true, error: null });
-    isAdminLoginInProgress = true;
     try {
       const session = await loginPassword(username ? { username, password } : { password });
+      if (mutGen !== activeMutationGeneration) {
+        return session;
+      }
       // Remember what was typed, not the resolved account: a single-account
       // install signs in without a username and must keep its password-only
       // form. An install that has come back to one account answers `hidden`,
@@ -207,42 +294,73 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       // pin a username box on an install that no longer needs one (P5).
       const hint = session.login ?? DEFAULT_LOGIN_HINT;
       rememberLastUsername(hint.usernameField === "hidden" ? undefined : username);
-      return applySession(set, session);
+      return applySession(set, session, mutGen);
     } catch (error) {
-      const shouldKeepAdminLogin =
-        useAuthStore.getState().adminLoginRequested ||
-        (error instanceof ApiError && error.status === 401);
-      set({
-        error: error instanceof Error ? error.message : "Login failed",
-        adminLoginRequested: shouldKeepAdminLogin,
-      });
+      if (mutGen === activeMutationGeneration) {
+        const shouldKeepAdminLogin =
+          useAuthStore.getState().adminLoginRequested ||
+          (error instanceof ApiError && error.status === 401);
+        set({
+          error: error instanceof Error ? error.message : "Login failed",
+          adminLoginRequested: shouldKeepAdminLogin,
+        });
+      }
       throw error;
     } finally {
-      isAdminLoginInProgress = false;
-      set({ loading: false, initialized: true });
+      activeAdminLoginCount = Math.max(0, activeAdminLoginCount - 1);
+      if (inFlightMutationGeneration === mutGen) {
+        inFlightMutationGeneration = null;
+      }
+      if (mutGen === activeMutationGeneration && mutGen === authStateVersion) {
+        set({ loading: false, initialized: true });
+      }
     }
   },
   loginGuest: async (password) => {
+    const mutGen = ++authStateVersion;
+    activeMutationGeneration = mutGen;
+    inFlightMutationGeneration = mutGen;
     set({ loading: true, error: null });
     try {
       const session = await loginGuestRequest(password ? { password } : {});
-      return applySession(set, session);
+      if (mutGen !== activeMutationGeneration) {
+        return session;
+      }
+      return applySession(set, session, mutGen);
     } catch (error) {
-      set({
-        error: error instanceof Error ? error.message : "Guest login failed",
-      });
+      if (mutGen === activeMutationGeneration) {
+        set({
+          error: error instanceof Error ? error.message : "Guest login failed",
+        });
+      }
       throw error;
     } finally {
-      set({ loading: false, initialized: true });
+      if (inFlightMutationGeneration === mutGen) {
+        inFlightMutationGeneration = null;
+      }
+      if (mutGen === activeMutationGeneration && mutGen === authStateVersion) {
+        set({ loading: false, initialized: true });
+      }
     }
   },
   acceptInvite: async (payload) => {
+    const mutGen = ++authStateVersion;
+    activeMutationGeneration = mutGen;
+    inFlightMutationGeneration = mutGen;
     set({ loading: true, error: null });
     try {
       const session = await acceptInviteRequest(payload);
-      return applySession(set, session);
+      if (mutGen !== activeMutationGeneration) {
+        return session;
+      }
+      return applySession(set, session, mutGen);
     } finally {
-      set({ loading: false, initialized: true });
+      if (inFlightMutationGeneration === mutGen) {
+        inFlightMutationGeneration = null;
+      }
+      if (mutGen === activeMutationGeneration && mutGen === authStateVersion) {
+        set({ loading: false, initialized: true });
+      }
     }
   },
   startAdminLogin: () => {
@@ -255,17 +373,30 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     await signOut(set, logoutAllRequest);
   },
   verifyTotp: async (code) => {
+    const mutGen = ++authStateVersion;
+    activeMutationGeneration = mutGen;
+    inFlightMutationGeneration = mutGen;
     set({ loading: true, error: null });
     try {
       const session = await verifyTotpRequest({ code });
-      return applySession(set, session);
+      if (mutGen !== activeMutationGeneration) {
+        return session;
+      }
+      return applySession(set, session, mutGen);
     } catch (error) {
-      set({
-        error: error instanceof Error ? error.message : "TOTP verification failed",
-      });
+      if (mutGen === activeMutationGeneration) {
+        set({
+          error: error instanceof Error ? error.message : "TOTP verification failed",
+        });
+      }
       throw error;
     } finally {
-      set({ loading: false, initialized: true });
+      if (inFlightMutationGeneration === mutGen) {
+        inFlightMutationGeneration = null;
+      }
+      if (mutGen === activeMutationGeneration && mutGen === authStateVersion) {
+        set({ loading: false, initialized: true });
+      }
     }
   },
   clearError: () => {
@@ -275,32 +406,71 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   scope: (permission) => grantedScope(get().permissions, permission),
 }));
 
+function resetToLeastPrivilege(set: (next: Partial<AuthState>) => void): void {
+  confirmedSessionVersion = -1;
+  set({
+    authenticated: false,
+    totpRequiredOnLogin: false,
+    bootstrapRequired: false,
+    bootstrapTokenConfigured: false,
+    authMode: "standard",
+    passwordManagementEnabled: true,
+    ...LEAST_PRIVILEGE_ACCESS,
+    adminLoginRequested: false,
+  });
+}
+
 async function signOut(set: (next: Partial<AuthState>) => void, request: () => Promise<unknown>): Promise<void> {
+  const mutGen = ++authStateVersion;
+  activeMutationGeneration = mutGen;
+  inFlightMutationGeneration = mutGen;
   set({ loading: true, error: null });
   try {
     await request();
-    set({
-      authenticated: false,
-      totpRequiredOnLogin: false,
-      bootstrapRequired: false,
-      bootstrapTokenConfigured: false,
-      authMode: "standard",
-      passwordManagementEnabled: true,
-      ...LEAST_PRIVILEGE_ACCESS,
-      adminLoginRequested: false,
-    });
+    if (mutGen !== activeMutationGeneration) {
+      return;
+    }
+    resetToLeastPrivilege(set);
+    if (inFlightMutationGeneration === mutGen) {
+      inFlightMutationGeneration = null;
+    }
     await useAuthStore.getState().refreshSession();
+  } catch (error) {
+    // An authoritative 401 from logout/logout-all means the current session is
+    // already expired: clear local access and resync with the server, while
+    // rethrowing so callers still report that other devices may not be signed out.
+    if (mutGen === activeMutationGeneration && error instanceof ApiError && error.status === 401) {
+      resetToLeastPrivilege(set);
+      if (inFlightMutationGeneration === mutGen) {
+        inFlightMutationGeneration = null;
+      }
+      await useAuthStore
+        .getState()
+        .refreshSession()
+        .catch(() => undefined);
+    }
+    throw error;
   } finally {
-    set({ loading: false });
+    if (inFlightMutationGeneration === mutGen) {
+      inFlightMutationGeneration = null;
+    }
+    if (mutGen === activeMutationGeneration && mutGen === authStateVersion) {
+      set({ loading: false });
+    }
   }
 }
 
 setUnauthorizedHandler(() => {
-  if (isAdminLoginInProgress || useAuthStore.getState().adminLoginRequested) {
+  if (activeAdminLoginCount > 0 || useAuthStore.getState().adminLoginRequested) {
     useAuthStore.setState({ initialized: true });
     return;
   }
+  if (inFlightMutationGeneration !== null) {
+    return;
+  }
 
+  activeMutationGeneration = ++authStateVersion;
+  confirmedSessionVersion = -1;
   // Least privilege until the follow-up refresh settles; `initialized: false`
   // keeps the gate on its spinner instead of flashing a frame nobody may see.
   useAuthStore.setState((state) => ({

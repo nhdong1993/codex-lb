@@ -35,7 +35,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { DashboardUserCreateRequestSchema, type DashboardRole, type DashboardUser } from "@/features/access/api";
 import type { useAccessMutations } from "@/features/access/hooks";
-import { useAuthStore } from "@/features/auth/hooks/use-auth";
+import { runLogoutEverywhere } from "@/features/auth/logout-everywhere";
 import type { IssuedLink } from "@/features/settings/components/access/invite-dialog";
 import { RoleSelectItems } from "@/features/settings/components/access/role-picker";
 
@@ -154,7 +154,7 @@ export function PeopleRowActions({ user, isSelf, roles, assignableRoleIds, mutat
       label: t("access.people.actions.logoutEverywhere"),
       onSelect: () =>
         isSelf
-          ? void useAuthStore.getState().logoutEverywhere()
+          ? void runLogoutEverywhere(t)
           : run(mutations.revokeSessions.mutateAsync(user.id), "access.people.toasts.sessionsRevoked"),
     });
     if (!isSelf) {

@@ -1,6 +1,8 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 import { useSearchParams } from "react-router-dom";
+
+import { dashboardAccessFingerprint, useAuthStore } from "@/features/auth/hooks/use-auth";
 
 import {
   getRequestLogOptions,
@@ -160,6 +162,8 @@ export function useRequestLogs(options: UseRequestLogsOptions = {}) {
     [filters.accountIds, filters.apiKeyIds, filters.modelOptions, timeframe],
   );
 
+  const accessScopeKey = useAuthStore(dashboardAccessFingerprint);
+
   const {
     data: logsResult,
     error: logsError,
@@ -170,16 +174,27 @@ export function useRequestLogs(options: UseRequestLogsOptions = {}) {
     isSuccess: logsIsSuccess,
     refetch: refetchLogs,
   } = useQuery({
-    queryKey: ["dashboard", "request-logs", listFilters],
-    queryFn: async () => ({
-      page: await getRequestLogs(listFilters),
+    queryKey: ["dashboard", "request-logs", accessScopeKey, listFilters],
+    queryFn: async ({ signal }) => ({
+      page: await getRequestLogs(listFilters, { signal }),
       filtersApplied,
     }),
     enabled,
     refetchInterval: 30_000,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
-    placeholderData: keepPreviousData,
+    placeholderData: (previousData, previousQuery) => {
+      const prevKey = previousQuery?.queryKey;
+      if (
+        prevKey &&
+        prevKey[0] === "dashboard" &&
+        prevKey[1] === "request-logs" &&
+        prevKey[2] === accessScopeKey
+      ) {
+        return previousData;
+      }
+      return undefined;
+    },
   });
   const logsData = logsResult?.page;
   const emptyStateFiltersApplied =
@@ -204,8 +219,8 @@ export function useRequestLogs(options: UseRequestLogsOptions = {}) {
     isSuccess: optionsIsSuccess,
     refetch: refetchOptions,
   } = useQuery({
-    queryKey: ["dashboard", "request-log-options", facetFilters],
-    queryFn: () => getRequestLogOptions(facetFilters),
+    queryKey: ["dashboard", "request-log-options", accessScopeKey, facetFilters],
+    queryFn: ({ signal }) => getRequestLogOptions(facetFilters, { signal }),
     enabled,
     refetchInterval: 30_000,
     refetchIntervalInBackground: false,

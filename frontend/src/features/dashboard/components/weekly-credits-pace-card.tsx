@@ -1,6 +1,7 @@
 import { Gauge } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { usePermissionScope } from "@/features/auth/hooks/use-auth";
 import type { WeeklyCreditPace, WeeklyCreditRunwayStatus } from "@/features/dashboard/utils";
 import { useDateDisplayFormatStore } from "@/hooks/use-date-format";
 import { cn } from "@/lib/utils";
@@ -248,7 +249,8 @@ function RunwayWeeklyCreditsPaceCard({
     (epochMs) => formatDateTimeInline(new Date(epochMs).toISOString(), dateDisplayFormat),
   );
 
-  const topApiKeys = pace.topApiKeys ?? [];
+  const canReadAllApiKeys = usePermissionScope("api_keys:read") === "all";
+  const topApiKeys = canReadAllApiKeys ? (pace.topApiKeys ?? []) : [];
   const throttleToPercent = runsDry && pace.throttleToPercent != null ? pace.throttleToPercent : null;
   const addProAccounts = pace.addProAccounts != null && pace.addProAccounts > 0 ? pace.addProAccounts : null;
   const showRecommendations = throttleToPercent != null || addProAccounts != null;
