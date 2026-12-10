@@ -30,6 +30,7 @@ class SettingsRepository:
             sticky_threads_enabled=True,
             upstream_stream_transport="auto",
             prohibit_fast_mode=False,
+            min_client_install_version=0,
             # Account-capacity overrides are tri-state: NULL inherits the
             # process environment value at read time. The first-boot seed must
             # stay NULL — copying the env value here would freeze it as a
@@ -111,6 +112,7 @@ class SettingsRepository:
         sticky_threads_enabled: bool | None = None,
         upstream_stream_transport: str | None = None,
         prohibit_fast_mode: bool | None = None,
+        min_client_install_version: int | None = None,
         http_downstream_transport_policy: str | None = None,
         proxy_account_response_create_limit: int | None = None,
         clear_proxy_account_response_create_limit: bool = False,
@@ -223,6 +225,8 @@ class SettingsRepository:
             settings.upstream_stream_transport = upstream_stream_transport
         if prohibit_fast_mode is not None:
             settings.prohibit_fast_mode = prohibit_fast_mode
+        if min_client_install_version is not None:
+            settings.min_client_install_version = min_client_install_version
         if http_downstream_transport_policy is not None:
             settings.http_downstream_transport_policy = http_downstream_transport_policy
         if clear_proxy_account_response_create_limit:

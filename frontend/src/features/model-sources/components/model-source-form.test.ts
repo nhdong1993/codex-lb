@@ -9,11 +9,13 @@ import {
   mergeSubagentMetadata,
   mergeToolTypeMetadata,
   modelInputsFromForm,
+  modelSourceDraftReducer,
   modelsMissingContextWindow,
   newModelRow,
   parseBulkModelEntries,
   parseReasoningEffortsInput,
   sourceToolTypeStates,
+  unanimousExtraExperimentalTools,
 } from "./model-source-form";
 
 const t = ((key: string) => key) as unknown as TFunction;
@@ -40,6 +42,48 @@ describe("model-source-form reasoning effort normalization", () => {
     expect(parsed.supported_reasoning_levels).toEqual(["Ultra", "provider-specific", "xhigh"]);
     expect(parsed.default_reasoning_level).toBe("provider-specific");
   });
+
+  it("persists explicit supports_reasoning: false when turning reasoning off", () => {
+    const disabled = mergeReasoningMetadata(
+      JSON.stringify({
+        supports_reasoning: true,
+        supported_reasoning_levels: ["low", "high"],
+        default_reasoning_level: "high",
+        custom_key: "kept",
+      }),
+      false,
+    );
+    expect(JSON.parse(disabled ?? "{}")).toEqual({
+      custom_key: "kept",
+      supports_reasoning: false,
+    });
+
+    const explicitlyDisabledFromAbsent = mergeReasoningMetadata(null, false, [], "", { explicitDisable: true });
+    expect(JSON.parse(explicitlyDisabledFromAbsent ?? "{}")).toEqual({ supports_reasoning: false });
+
+    // Untouched brand-new row without explicitDisable keeps metadata null so matched models inherit.
+    expect(mergeReasoningMetadata(null, false)).toBeNull();
+  });
+
+  it("carries touched reasoning opt-out through reducer and modelInputsFromForm", () => {
+    const parsed = schema.parse({
+      name: "source",
+      baseUrl: "https://example.test/v1",
+      apiKey: "",
+      models: [newModelRow("vip/gpt-6.2-astra")],
+    });
+    // Untouched create keeps metadata null so matched models inherit.
+    const [untouched] = modelInputsFromForm(parsed, initialModelSourceDraft);
+    expect(untouched.rawMetadataJson).toBeNull();
+
+    // Toggling Reasoning on then off writes explicit supports_reasoning: false.
+    const toggledOn = modelSourceDraftReducer(initialModelSourceDraft, { supportsReasoning: true });
+    const toggledOff = modelSourceDraftReducer(toggledOn, { supportsReasoning: false });
+    expect(toggledOff.reasoningState).toBe("disabled");
+    expect(toggledOff.reasoningTouched).toBe(true);
+    const [disabled] = modelInputsFromForm(parsed, toggledOff);
+    expect(JSON.parse(disabled.rawMetadataJson!)).toEqual({ supports_reasoning: false });
+  });
 });
 
 describe("model-source rows", () => {
@@ -64,7 +108,7 @@ describe("model-source rows", () => {
     expect(JSON.parse(models[0].rawMetadataJson!)).toMatchObject({
       upstream_model: "cd/linxaq",
       supports_reasoning: true,
-      experimental_supported_tools: ["namespace", "web_search"],
+      enabled_tool_types: ["namespace", "web_search"],
     });
     expect(JSON.parse(models[1].rawMetadataJson!)).not.toHaveProperty("upstream_model");
   });
@@ -140,7 +184,7 @@ describe("model-source tool type metadata", () => {
     });
   });
 
-  it("removes only form-owned declarations when turned off", () => {
+  it("removes form-owned declarations, preserves explicit empty list, and records disabled_tool_types when turned off", () => {
     const merged = mergeToolTypeMetadata(
       JSON.stringify({
         apply_patch_tool_type: "freeform",
@@ -150,7 +194,139 @@ describe("model-source tool type metadata", () => {
       }),
       { namespace: false, custom: false, web_search: false },
     );
-    expect(JSON.parse(merged!)).toEqual({ multi_agent_version: "v2", supports_search_tool: true });
+    // namespace and web_search stay granted by advanced keys; custom was genuinely turned off;
+    // explicit experimental_supported_tools list stays [] rather than silently reverting to inheritance.
+    expect(JSON.parse(merged!)).toEqual({
+      experimental_supported_tools: [],
+      multi_agent_version: "v2",
+      supports_search_tool: true,
+      disabled_tool_types: ["custom"],
+    });
+  });
+
+  it("preserves explicit empty experimental_supported_tools when enabling an unrelated tool", () => {
+    const merged = mergeToolTypeMetadata(JSON.stringify({ experimental_supported_tools: [] }), { custom: true });
+    expect(JSON.parse(merged!)).toEqual({
+      experimental_supported_tools: [],
+      apply_patch_tool_type: "freeform",
+    });
+  });
+
+  it("keeps inheriting rows free of experimental_supported_tools on disable, re-enable, and reset-to-auto", () => {
+    const disabled = mergeToolTypeMetadata(null, { web_search: false }, { explicitDisable: { web_search: true } });
+    expect(JSON.parse(disabled!)).toEqual({ disabled_tool_types: ["web_search"] });
+
+    const states = sourceToolTypeStates([{ rawMetadataJson: disabled }]);
+    expect(states.enabled).toEqual({ namespace: false, custom: false, web_search: false });
+    expect(states.disabled).toEqual({ namespace: false, custom: false, web_search: true });
+    expect(states.states).toEqual({ namespace: "inherit", custom: "inherit", web_search: "disabled" });
+
+    // Re-enabling writes additive enabled_tool_types rather than replacing inherited experimental_supported_tools.
+    const reEnabled = mergeToolTypeMetadata(disabled, { web_search: true });
+    expect(JSON.parse(reEnabled!)).toEqual({ enabled_tool_types: ["web_search"] });
+    expect(sourceToolTypeStates([{ rawMetadataJson: reEnabled }]).states.web_search).toBe("enabled");
+
+    // Resetting to Auto removes the form-owned override and returns to pure inheritance.
+    const reset = mergeToolTypeMetadata(reEnabled, { web_search: false }, { resetToInherit: { web_search: true } });
+    expect(reset).toBeNull();
+  });
+
+  it("records inherit_tool_types when resetting a legacy list-backed tool to Auto and keeps unrelated entries", () => {
+    const legacy = JSON.stringify({ experimental_supported_tools: ["web_search", "clock"] });
+    const reset = mergeToolTypeMetadata(legacy, { web_search: false }, { resetToInherit: { web_search: true } });
+    expect(JSON.parse(reset!)).toEqual({
+      experimental_supported_tools: ["clock"],
+      inherit_tool_types: ["web_search"],
+    });
+    const states = sourceToolTypeStates([{ rawMetadataJson: reset }]);
+    expect(states.states.web_search).toBe("inherit");
+    expect(states.states.namespace).toBe("excluded");
+    expect(states.states.custom).toBe("excluded");
+
+    // A replacement list omitting web_search is distinct from one with inherit_tool_types: ["web_search"].
+    const excludedOnly = JSON.stringify({ experimental_supported_tools: ["clock"] });
+    expect(sourceToolTypeStates([{ rawMetadataJson: excludedOnly }]).states.web_search).toBe("excluded");
+    expect(
+      sourceToolTypeStates([{ rawMetadataJson: excludedOnly }, { rawMetadataJson: reset }]).states.web_search,
+    ).toBe("mixed");
+
+    const reEnabled = mergeToolTypeMetadata(reset, { web_search: true });
+    expect(JSON.parse(reEnabled!)).toEqual({
+      experimental_supported_tools: ["clock", "web_search"],
+    });
+  });
+
+  it("extracts unanimous non-dashboard experimental_supported_tools entries across existing models", () => {
+    expect(
+      unanimousExtraExperimentalTools([
+        raw({ experimental_supported_tools: ["tool_search", "clock", "web_search", "only_first"] }),
+        raw({ experimental_supported_tools: ["clock", "tool_search", "namespace"] }),
+      ]),
+    ).toEqual(["tool_search", "clock"]);
+    expect(
+      unanimousExtraExperimentalTools([
+        raw({ experimental_supported_tools: ["namespace", "custom", "web_search"] }),
+      ]),
+    ).toEqual([]);
+    expect(unanimousExtraExperimentalTools([])).toBeNull();
+    expect(
+      unanimousExtraExperimentalTools([raw({ experimental_supported_tools: ["clock"] }), raw(null)]),
+    ).toBeNull();
+  });
+
+  it("reports mixed state when models have opposing explicit policies instead of inherit", () => {
+    const states = sourceToolTypeStates([
+      raw({ disabled_tool_types: ["custom"] }),
+      raw({ apply_patch_tool_type: "freeform" }),
+    ]);
+    expect(states.enabled.custom).toBe(false);
+    expect(states.disabled.custom).toBe(false);
+    expect(states.states.custom).toBe("mixed");
+    expect(states.states.namespace).toBe("inherit");
+    expect(states.states.web_search).toBe("inherit");
+  });
+
+  it("resets reasoning metadata back to Auto while preserving unrelated keys", () => {
+    const resetFromFalse = mergeReasoningMetadata(
+      JSON.stringify({ supports_reasoning: false, custom_key: "kept" }),
+      false,
+      [],
+      "",
+      { resetToInherit: true },
+    );
+    expect(JSON.parse(resetFromFalse!)).toEqual({ custom_key: "kept" });
+
+    const resetFromTrue = mergeReasoningMetadata(
+      JSON.stringify({
+        supports_reasoning: true,
+        supported_reasoning_levels: ["low", "high"],
+        default_reasoning_level: "high",
+      }),
+      false,
+      [],
+      "",
+      { resetToInherit: true },
+    );
+    expect(resetFromTrue).toBeNull();
+  });
+
+  it("carries touched tool opt-out through reducer and modelInputsFromForm", () => {
+    const parsed = schema.parse({
+      name: "source",
+      baseUrl: "https://example.test/v1",
+      apiKey: "",
+      models: [newModelRow("vip/gpt-6.2-astra")],
+    });
+    const toggledOn = modelSourceDraftReducer(initialModelSourceDraft, {
+      toolTypes: { ...initialModelSourceDraft.toolTypes, web_search: true },
+    });
+    const toggledOff = modelSourceDraftReducer(toggledOn, {
+      toolTypes: { ...toggledOn.toolTypes, web_search: false },
+    });
+    expect(toggledOff.toolTypeStates.web_search).toBe("disabled");
+    expect(toggledOff.toolTypeStates.namespace).toBe("inherit");
+    const [model] = modelInputsFromForm(parsed, toggledOff);
+    expect(JSON.parse(model.rawMetadataJson!)).toEqual({ disabled_tool_types: ["web_search"] });
   });
 
   it("returns the stored metadata unchanged when no toggle changed", () => {

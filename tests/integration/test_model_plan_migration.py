@@ -11,6 +11,7 @@ pytestmark = pytest.mark.integration
 
 PARENT = "20261002_010000_add_credential_generation"
 REVISION = "20261011_020000_add_model_plan_routing_policies"
+HEAD = "20261210_000000_add_min_client_install_version"
 COLUMN = "model_plan_routing_policies_json"
 
 
@@ -18,7 +19,7 @@ def test_model_plan_migration_backfill_downgrade_reupgrade_and_single_head(tmp_p
     database = tmp_path / "model-plan-policy.db"
     url = f"sqlite+aiosqlite:///{database}"
     config = _build_alembic_config(url)
-    assert ScriptDirectory.from_config(config).get_heads() == [REVISION]
+    assert ScriptDirectory.from_config(config).get_heads() == [HEAD]
     run_upgrade(url, PARENT, bootstrap_legacy=False)
     engine = create_engine(f"sqlite:///{database}")
     try:

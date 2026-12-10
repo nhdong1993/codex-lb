@@ -32,6 +32,7 @@ class DashboardSettingsData:
     sticky_threads_enabled: bool
     upstream_stream_transport: str
     prohibit_fast_mode: bool
+    min_client_install_version: int
     http_downstream_transport_policy: str
     proxy_account_response_create_limit: int
     proxy_account_response_create_limit_override: int | None
@@ -121,6 +122,7 @@ class DashboardSettingsUpdateData:
     sticky_threads_enabled: bool
     upstream_stream_transport: str
     prohibit_fast_mode: bool
+    min_client_install_version: int
     http_downstream_transport_policy: str
     proxy_account_response_create_limit: int | None
     clear_proxy_account_response_create_limit: bool
@@ -241,6 +243,7 @@ class SettingsService:
             sticky_threads_enabled=payload.sticky_threads_enabled,
             upstream_stream_transport=payload.upstream_stream_transport,
             prohibit_fast_mode=payload.prohibit_fast_mode,
+            min_client_install_version=payload.min_client_install_version,
             http_downstream_transport_policy=payload.http_downstream_transport_policy,
             proxy_account_response_create_limit=payload.proxy_account_response_create_limit,
             clear_proxy_account_response_create_limit=payload.clear_proxy_account_response_create_limit,
@@ -426,6 +429,7 @@ def _settings_data(row: DashboardSettings) -> DashboardSettingsData:
         sticky_threads_enabled=row.sticky_threads_enabled,
         upstream_stream_transport=row.upstream_stream_transport,
         prohibit_fast_mode=row.prohibit_fast_mode,
+        min_client_install_version=row.min_client_install_version,
         http_downstream_transport_policy=row.http_downstream_transport_policy,
         proxy_account_response_create_limit=resolved["proxy_account_response_create_limit"].value,
         proxy_account_response_create_limit_override=row.proxy_account_response_create_limit,

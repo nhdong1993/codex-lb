@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Literal
 
-from app.core.clients.proxy import CODEX_LB_API_KEY_HEADER
+from app.core.clients.proxy import CODEX_LB_API_KEY_HEADER, CODEX_LB_INSTALL_VERSION_HEADER
 from app.modules.key_dashboard.install_catalog import UNIX_CATALOG_SETUP, WINDOWS_CATALOG_SETUP
 from app.modules.key_dashboard.install_restore import UNIX_RECORD_STATE, UNIX_UNINSTALL_SCRIPT
 from app.modules.key_dashboard.install_restore_windows import (
@@ -14,6 +14,7 @@ from app.modules.key_dashboard.install_restore_windows import (
 )
 
 InstallPlatform = Literal["macos", "linux", "windows"]
+CURRENT_CLIENT_INSTALL_VERSION = 2
 
 
 def _toml_string(value: str) -> str:
@@ -50,8 +51,13 @@ def build_install_script(
         "requires_openai_auth = true\n"
         f"supports_websockets = {str(supports_websockets).lower()}\n"
     )
+    http_headers: dict[str, str] = {
+        CODEX_LB_INSTALL_VERSION_HEADER: str(CURRENT_CLIENT_INSTALL_VERSION),
+    }
     if keep_login:
-        config += f"http_headers = {{ {_toml_string(CODEX_LB_API_KEY_HEADER)} = {_toml_string(api_key)} }}\n"
+        http_headers[CODEX_LB_API_KEY_HEADER] = api_key
+    header_entries = ", ".join(f"{_toml_string(name)} = {_toml_string(value)}" for name, value in http_headers.items())
+    config += f"http_headers = {{ {header_entries} }}\n"
     auth = json.dumps({"OPENAI_API_KEY": api_key}, indent=2) + "\n"
     catalog_url = base_url.removesuffix("/backend-api/codex") + "/api/key-dashboard/models"
     # Ordered defaults; each run configures the first one present in the fetched catalog.
@@ -128,7 +134,9 @@ mv -f "$backup_dir/config.new" "$codex_dir/config.toml"
         + install_auth
         + (_KEEP_LOGIN_NOTICE_BASH if keep_login else "")
         + """printf 'Codex configured. Restart your App, CLI or extension. Backup: %s\\n' "$backup_dir"
-printf 'Uninstall offline: bash %q\\n' "$codex_dir/codex-lb-uninstall.sh"
+sq="'"
+quoted_uninstall="${codex_dir//$sq/$sq\\\\$sq$sq}"
+printf "Uninstall offline: bash '%s/codex-lb-uninstall.sh'\\n" "$quoted_uninstall"
 """
     )
 

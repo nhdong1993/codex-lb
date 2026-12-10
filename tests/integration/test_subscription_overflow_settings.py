@@ -420,7 +420,7 @@ async def test_preflight_reports_served_missing_warnings_scoped_keys_and_pins(as
     registry_model = served[_REGISTRY_SLUG]
     assert registry_model["enabled"] is True
     assert registry_model["neverOverflows"] is False
-    assert registry_model["undeclaredToolTypes"] == ["local_shell", "shell", "tool_search"]
+    assert registry_model["undeclaredToolTypes"] == ["local_shell", "shell"]
     assert registry_model["supportsVision"] is False
     assert registry_model["supportsStreaming"] is True
     assert registry_model["priced"] is False

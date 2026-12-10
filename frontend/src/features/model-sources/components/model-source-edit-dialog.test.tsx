@@ -367,6 +367,79 @@ describe("ModelSourceEditDialog", () => {
     });
   });
 
+  it("writes explicit supports_reasoning: false when unchecking Reasoning", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const source = createModelSource();
+    source.models[0].rawMetadataJson = JSON.stringify({
+      custom_key: "kept",
+      supports_reasoning: true,
+      supported_reasoning_levels: ["low", "high"],
+      default_reasoning_level: "high",
+    });
+
+    renderWithProviders(
+      <ModelSourceEditDialog
+        open
+        busy={false}
+        source={source}
+        onOpenChange={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    const checkbox = screen.getByRole("checkbox", { name: "Reasoning" });
+    expect(checkbox).toBeChecked();
+    await user.click(checkbox);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+
+    const rawMetadata = JSON.parse(onSubmit.mock.calls[0][1].models[0].rawMetadataJson);
+    expect(rawMetadata).toEqual({
+      custom_key: "kept",
+      supports_reasoning: false,
+    });
+  });
+
+  it("distinguishes inherited reasoning from explicitly disabled reasoning when reopening", () => {
+    const inheritedSource = createModelSource();
+    inheritedSource.models[0].rawMetadataJson = null;
+    const { unmount } = renderWithProviders(
+      <ModelSourceEditDialog
+        open
+        busy={false}
+        source={inheritedSource}
+        onOpenChange={vi.fn()}
+        onSubmit={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getByRole("checkbox", { name: "Reasoning" })).not.toBeChecked();
+    expect(screen.getAllByText("Auto (inherits if matched in registry)").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("Explicitly disabled (does not inherit)")).not.toBeInTheDocument();
+    unmount();
+
+    const disabledSource = createModelSource();
+    disabledSource.models[0].rawMetadataJson = JSON.stringify({
+      supports_reasoning: false,
+      disabled_tool_types: ["web_search"],
+    });
+    renderWithProviders(
+      <ModelSourceEditDialog
+        open
+        busy={false}
+        source={disabledSource}
+        onOpenChange={vi.fn()}
+        onSubmit={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect(screen.getByRole("checkbox", { name: "Reasoning" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Web search" })).not.toBeChecked();
+    expect(screen.getAllByText("Explicitly disabled (does not inherit)")).toHaveLength(2);
+  });
+
   it("sends the api key only when the field is filled", async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn().mockResolvedValue(undefined);
@@ -541,7 +614,7 @@ describe("ModelSourceEditDialog tool forwarding", () => {
     expect(JSON.parse(models[0].rawMetadataJson)).toEqual({
       upstream_model: "a",
       supports_search_tool: false,
-      experimental_supported_tools: ["namespace"],
+      enabled_tool_types: ["namespace"],
     });
     expect(JSON.parse(models[1].rawMetadataJson)).toEqual({ experimental_supported_tools: ["web_search", "namespace"] });
   });
@@ -562,6 +635,279 @@ describe("ModelSourceEditDialog tool forwarding", () => {
     await user.clear(price);
     await user.type(price, "2");
     expect(JSON.parse((await submitAndGetPayload(onSubmit, user)).models[0].rawMetadataJson)).toEqual(stored);
+  });
+
+  it("writes disabled_tool_types and preserves explicit experimental_supported_tools when unchecking Web search", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const source = createModelSource();
+    source.models[0].rawMetadataJson = JSON.stringify({ experimental_supported_tools: ["web_search"] });
+    renderWithProviders(
+      <ModelSourceEditDialog open busy={false} source={source} onOpenChange={vi.fn()} onSubmit={onSubmit} />,
+    );
+    const webSearch = screen.getByRole("checkbox", { name: "Web search" });
+    expect(webSearch).toBeChecked();
+    await user.click(webSearch);
+    const [model] = (await submitAndGetPayload(onSubmit, user)).models;
+    expect(JSON.parse(model.rawMetadataJson)).toEqual({
+      experimental_supported_tools: [],
+      disabled_tool_types: ["web_search"],
+    });
+  });
+
+  it("labels mixed per-model tool policies as mixed and preserves each row on untouched save", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const base = createModelSource().models[0];
+    const source = createModelSource({
+      models: [
+        { ...base, model: "http/a", rawMetadataJson: JSON.stringify({ disabled_tool_types: ["custom"] }) },
+        { ...base, id: 2, model: "http/b", rawMetadataJson: JSON.stringify({ apply_patch_tool_type: "freeform" }) },
+      ],
+    });
+    renderWithProviders(
+      <ModelSourceEditDialog open busy={false} source={source} onOpenChange={vi.fn()} onSubmit={onSubmit} />,
+    );
+    expect(
+      screen.getByText("Mixed across models (untouched saves keep per-model settings)"),
+    ).toBeInTheDocument();
+
+    const price = screen.getByDisplayValue("1.5");
+    await user.clear(price);
+    await user.type(price, "2");
+    const models = (await submitAndGetPayload(onSubmit, user)).models;
+    expect(JSON.parse(models[0].rawMetadataJson)).toEqual({ disabled_tool_types: ["custom"] });
+    expect(JSON.parse(models[1].rawMetadataJson)).toEqual({ apply_patch_tool_type: "freeform" });
+  });
+
+  it("resets saved Reasoning and Tool overrides back to Auto and reopens as Auto", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const source = createModelSource();
+    source.models[0].rawMetadataJson = JSON.stringify({
+      custom_key: "kept",
+      supports_reasoning: false,
+      disabled_tool_types: ["web_search"],
+    });
+    const { unmount } = renderWithProviders(
+      <ModelSourceEditDialog open busy={false} source={source} onOpenChange={vi.fn()} onSubmit={onSubmit} />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Reset Reasoning to Auto" }));
+    await user.click(screen.getByRole("button", { name: "Reset Web search to Auto" }));
+    const [savedModel] = (await submitAndGetPayload(onSubmit, user)).models;
+    expect(JSON.parse(savedModel.rawMetadataJson)).toEqual({ custom_key: "kept" });
+    unmount();
+
+    const reopenedSource = createModelSource();
+    reopenedSource.models[0].rawMetadataJson = savedModel.rawMetadataJson;
+    renderWithProviders(
+      <ModelSourceEditDialog open busy={false} source={reopenedSource} onOpenChange={vi.fn()} onSubmit={vi.fn()} />,
+    );
+    expect(screen.queryByRole("button", { name: "Reset Reasoning to Auto" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reset Web search to Auto" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Explicitly disabled (does not inherit)")).not.toBeInTheDocument();
+  });
+
+  it("resets a legacy list-backed tool to Auto while keeping unrelated entries and reopens as Auto", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const source = createModelSource();
+    source.models[0].rawMetadataJson = JSON.stringify({
+      experimental_supported_tools: ["web_search", "clock"],
+    });
+    const { unmount } = renderWithProviders(
+      <ModelSourceEditDialog open busy={false} source={source} onOpenChange={vi.fn()} onSubmit={onSubmit} />,
+    );
+    await user.click(screen.getByRole("button", { name: "Reset Web search to Auto" }));
+    const [savedModel] = (await submitAndGetPayload(onSubmit, user)).models;
+    expect(JSON.parse(savedModel.rawMetadataJson)).toEqual({
+      experimental_supported_tools: ["clock"],
+      inherit_tool_types: ["web_search"],
+    });
+    unmount();
+
+    const reopenedSource = createModelSource();
+    reopenedSource.models[0].rawMetadataJson = savedModel.rawMetadataJson;
+    renderWithProviders(
+      <ModelSourceEditDialog open busy={false} source={reopenedSource} onOpenChange={vi.fn()} onSubmit={vi.fn()} />,
+    );
+    expect(screen.getByRole("checkbox", { name: "Web search" })).not.toBeChecked();
+    expect(screen.queryByRole("button", { name: "Reset Web search to Auto" })).not.toBeInTheDocument();
+  });
+
+  it("distinguishes explicit list omission from per-tool Auto and offers Reset to Auto on the exclusion", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const source = createModelSource();
+    source.models[0].rawMetadataJson = JSON.stringify({ experimental_supported_tools: ["clock"] });
+    renderWithProviders(
+      <ModelSourceEditDialog open busy={false} source={source} onOpenChange={vi.fn()} onSubmit={onSubmit} />,
+    );
+    expect(
+      screen.getAllByText("Not inherited from experimental tool list (may still be forwarded via other registry fields)"),
+    ).toHaveLength(3);
+    await user.click(screen.getByRole("button", { name: "Reset Web search to Auto" }));
+    const [savedModel] = (await submitAndGetPayload(onSubmit, user)).models;
+    expect(JSON.parse(savedModel.rawMetadataJson)).toEqual({
+      experimental_supported_tools: ["clock"],
+      inherit_tool_types: ["web_search"],
+    });
+  });
+
+  it("preserves unanimous tool-list exclusion and extra experimental grants on unmatched newly added rows", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const source = createModelSource();
+    source.models[0].model = "vip/gpt-6-luna";
+    source.models[0].displayName = "vip/gpt-6-luna";
+    source.models[0].rawMetadataJson = JSON.stringify({ experimental_supported_tools: ["tool_search", "clock"] });
+    renderWithProviders(
+      <ModelSourceEditDialog open busy={false} source={source} onOpenChange={vi.fn()} onSubmit={onSubmit} />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Add model" }));
+    await user.type(screen.getByLabelText("Model ID 2"), "vip2/gpt-6-luna");
+    const models = (await submitAndGetPayload(onSubmit, user)).models;
+    expect(JSON.parse(models[0].rawMetadataJson)).toEqual({ experimental_supported_tools: ["tool_search", "clock"] });
+    expect(JSON.parse(models[1].rawMetadataJson)).toEqual({ experimental_supported_tools: ["tool_search", "clock"] });
+  });
+
+  it("preserves partial list exclusion, unanimous extra grants, and per-tool inherit on newly added rows while skipping mixed rows", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const source = createModelSource();
+    source.models[0].rawMetadataJson = JSON.stringify({
+      experimental_supported_tools: ["clock"],
+      inherit_tool_types: ["web_search"],
+    });
+    const { unmount } = renderWithProviders(
+      <ModelSourceEditDialog open busy={false} source={source} onOpenChange={vi.fn()} onSubmit={onSubmit} />,
+    );
+    await user.click(screen.getByRole("button", { name: "Add model" }));
+    await user.type(screen.getByLabelText("Model ID 2"), "vip2/gpt-6-luna");
+    const models = (await submitAndGetPayload(onSubmit, user)).models;
+    expect(JSON.parse(models[1].rawMetadataJson)).toEqual({
+      experimental_supported_tools: ["clock"],
+      inherit_tool_types: ["web_search"],
+    });
+    unmount();
+
+    // Mixed source (one list-excluded row + one inheriting row) leaves new rows clean (null).
+    const onSubmitMixed = vi.fn().mockResolvedValue(undefined);
+    const base = createModelSource().models[0];
+    const mixedSource = createModelSource({
+      models: [
+        { ...base, model: "http/a", rawMetadataJson: JSON.stringify({ experimental_supported_tools: ["clock"] }) },
+        { ...base, id: 2, model: "http/b", rawMetadataJson: null },
+      ],
+    });
+    renderWithProviders(
+      <ModelSourceEditDialog open busy={false} source={mixedSource} onOpenChange={vi.fn()} onSubmit={onSubmitMixed} />,
+    );
+    await user.click(screen.getByRole("button", { name: "Add model" }));
+    await user.type(screen.getByLabelText("Model ID 3"), "http/c");
+    const mixedModels = (await submitAndGetPayload(onSubmitMixed, user)).models;
+    expect(mixedModels[2].rawMetadataJson).toBeNull();
+  });
+
+  it("preserves an explicit dashboard-only experimental_supported_tools list on newly added aliases", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const source = createModelSource();
+    source.models[0].model = "vip/gpt-6-luna";
+    source.models[0].displayName = "vip/gpt-6-luna";
+    source.models[0].rawMetadataJson = JSON.stringify({
+      experimental_supported_tools: ["namespace", "custom", "web_search"],
+    });
+    renderWithProviders(
+      <ModelSourceEditDialog open busy={false} source={source} onOpenChange={vi.fn()} onSubmit={onSubmit} />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Add model" }));
+    await user.type(screen.getByLabelText("Model ID 2"), "vip2/gpt-6-luna");
+    const models = (await submitAndGetPayload(onSubmit, user)).models;
+    expect(JSON.parse(models[0].rawMetadataJson)).toEqual({
+      experimental_supported_tools: ["namespace", "custom", "web_search"],
+    });
+    const newAliasMeta = JSON.parse(models[1].rawMetadataJson);
+    expect(newAliasMeta).toEqual({
+      experimental_supported_tools: ["namespace", "web_search"],
+      apply_patch_tool_type: "freeform",
+    });
+    expect(newAliasMeta).not.toHaveProperty("enabled_tool_types");
+  });
+
+  it("computes the new-row tool seed once across bulk-pasted aliases for both seeded and null-seed sources", async () => {
+    const user = userEvent.setup();
+    const base = createModelSource().models[0];
+
+    const measureStoredMarkerParses = async (
+      source: ModelSource,
+      marker: string,
+      newAliasCount: number,
+      prefix: string,
+    ) => {
+      const onSubmit = vi.fn().mockResolvedValue(undefined);
+      const { unmount } = renderWithProviders(
+        <ModelSourceEditDialog open busy={false} source={source} onOpenChange={vi.fn()} onSubmit={onSubmit} />,
+      );
+      await user.click(screen.getByRole("button", { name: "Paste list" }));
+      const pasted = Array.from({ length: newAliasCount }, (_, index) => `${prefix}/new-${index}`).join("\n");
+      await user.type(screen.getByRole("textbox", { name: /One entry per line/ }), pasted);
+      await user.click(screen.getByRole("button", { name: "Add to list" }));
+
+      const parseSpy = vi.spyOn(JSON, "parse");
+      const models = (await submitAndGetPayload(onSubmit, user)).models;
+      const markerParses = parseSpy.mock.calls.filter(
+        ([text]) => typeof text === "string" && text.includes(marker),
+      ).length;
+      parseSpy.mockRestore();
+      unmount();
+      return { markerParses, models };
+    };
+
+    // Seeded source: adding 12 aliases must parse stored metadata the exact same number of times as adding 1 alias.
+    const seededSource = createModelSource({
+      models: Array.from({ length: 4 }, (_, index) => ({
+        ...base,
+        id: index + 1,
+        model: `vip/existing-${index}`,
+        displayName: `vip/existing-${index}`,
+        rawMetadataJson: JSON.stringify({
+          experimental_supported_tools: ["clock"],
+          marker: `seeded-stored-${index}`,
+        }),
+      })),
+    });
+    const seededOne = await measureStoredMarkerParses(seededSource, "seeded-stored-0", 1, "vip");
+    const seededTwelve = await measureStoredMarkerParses(seededSource, "seeded-stored-0", 12, "vip");
+    expect(seededTwelve.markerParses).toBe(seededOne.markerParses);
+    expect(seededTwelve.models).toHaveLength(16);
+    for (const added of seededTwelve.models.slice(4)) {
+      expect(JSON.parse(added.rawMetadataJson)).toEqual({ experimental_supported_tools: ["clock"] });
+    }
+
+    // Null-seed source: mixed stored models resolve to null once and cache null across all 12 pasted aliases.
+    const nullSeedSource = createModelSource({
+      models: [
+        {
+          ...base,
+          id: 1,
+          model: "mix/existing-0",
+          displayName: "mix/existing-0",
+          rawMetadataJson: JSON.stringify({ experimental_supported_tools: ["clock"], marker: "null-stored-0" }),
+        },
+        { ...base, id: 2, model: "mix/existing-1", displayName: "mix/existing-1", rawMetadataJson: null },
+      ],
+    });
+    const nullOne = await measureStoredMarkerParses(nullSeedSource, "null-stored-0", 1, "mix");
+    const nullTwelve = await measureStoredMarkerParses(nullSeedSource, "null-stored-0", 12, "mix");
+    expect(nullTwelve.markerParses).toBe(nullOne.markerParses);
+    expect(nullTwelve.models).toHaveLength(14);
+    for (const added of nullTwelve.models.slice(2)) {
+      expect(added.rawMetadataJson).toBeNull();
+    }
   });
 });
 

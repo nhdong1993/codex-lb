@@ -63,6 +63,8 @@ from app.core.clients.files import FileProxyError
 from app.core.clients.proxy import (
     _SSE_SEPARATOR_OVERLAP,
     CODEX_0150_RESPONSES_WEBSOCKET_WIRE_PROFILE,
+    CODEX_LB_API_KEY_HEADER,
+    CODEX_LB_INSTALL_VERSION_HEADER,
     CODEX_LB_REQUIRED_CAPABILITY_HEADER,
     CodexControlRequestPrivacyPolicy,
     CodexControlResponse,
@@ -229,6 +231,7 @@ from app.modules.model_sources.catalog import (
     source_model_supports_reasoning,
     source_model_upstream_id,
     source_models_to_upstream_models,
+    source_websocket_models,
 )
 from app.modules.model_sources.forwarding import (
     ModelSourceForwardingError,
@@ -270,6 +273,7 @@ from app.modules.model_sources.selection import (
 )
 from app.modules.model_sources.websocket import MAX_MESSAGE_BYTES, source_ws_error
 from app.modules.model_sources.websocket_capability import (
+    source_only_key_handshake_allows_websockets,
     source_only_key_supports_websockets,
     source_websocket_capabilities,
 )
@@ -1216,6 +1220,9 @@ async def responses(
     context: ProxyContext = Depends(get_proxy_context),
     api_key: ApiKeyData | None = Security(validate_proxy_api_key),
 ) -> Response:
+    upgrade_error = await _client_install_version_denial_error(request.headers)
+    if upgrade_error is not None:
+        return _logged_error_json_response(request, 400, upgrade_error)
     capability_transport_denial = await _required_capability_http_transport_denial(request, api_key, payload=payload)
     if capability_transport_denial is not None:
         return capability_transport_denial
@@ -1761,6 +1768,10 @@ async def responses_websocket(
     if denial is not None:
         await websocket.send_denial_response(denial)
         return
+    upgrade_error = await _client_install_version_denial_error(websocket.headers)
+    if upgrade_error is not None:
+        await websocket.send_denial_response(JSONResponse(status_code=400, content=upgrade_error))
+        return
     # Capability routing resolves only on this transport, so a 426 would send
     # the session to an HTTP path that rejects the same capability with 400 —
     # and codex-rs treats the downgrade as session-scoped, so the client never
@@ -1824,6 +1835,9 @@ async def v1_responses(
     context: ProxyContext = Depends(get_proxy_context),
     api_key: ApiKeyData | None = Security(validate_proxy_api_key),
 ) -> Response:
+    upgrade_error = await _client_install_version_denial_error(request.headers)
+    if upgrade_error is not None:
+        return _logged_error_json_response(request, 400, upgrade_error)
     capability_transport_denial = await _required_capability_http_transport_denial(request, api_key, payload=payload)
     if capability_transport_denial is not None:
         return capability_transport_denial
@@ -2146,6 +2160,10 @@ async def v1_responses_websocket(
     )
     if denial is not None:
         await websocket.send_denial_response(denial)
+        return
+    upgrade_error = await _client_install_version_denial_error(websocket.headers)
+    if upgrade_error is not None:
+        await websocket.send_denial_response(JSONResponse(status_code=400, content=upgrade_error))
         return
     # Capability routing resolves only on this transport, so a 426 would send
     # the session to an HTTP path that rejects the same capability with 400 —
@@ -4376,6 +4394,12 @@ async def _build_codex_models_response_body(
         == "list"
     }
 
+    source_override_slugs = (
+        {model.slug for model in visible_source_models}
+        if _allowed_source_ids_for_api_key(api_key) is not None
+        else set()
+    )
+
     if not models and not metadata_models and not source_models:
         return JSONResponse(content=CodexModelsResponse(models=[], data=[]).model_dump(mode="json"))
 
@@ -4383,7 +4407,7 @@ async def _build_codex_models_response_body(
     data: list[ModelListItem] = []
     seen_slugs: set[str] = set()
     for slug, model in models.items():
-        if not _is_codex_backend_catalog_model(model):
+        if slug in source_override_slugs or not _is_codex_backend_catalog_model(model):
             continue
         if visibility_allowed_models is None:
             if allowed_models is not None and slug not in allowed_models:
@@ -4462,20 +4486,29 @@ async def _build_models_response_body(
     if not models and not source_models:
         return JSONResponse(content=_dump_v1_models_response(ModelListResponse(data=[])))
 
-    items: list[ModelListItem] = []
-    seen_slugs: set[str] = set()
-    for slug, model in models.items():
-        if not is_public_model(model, allowed_models):
-            continue
-        items.append(_to_model_list_item(slug, model, created=created))
-        seen_slugs.add(slug)
+    eligible_source_models = []
     for model in source_models:
-        if model.slug in seen_slugs:
-            continue
         if exact_source_allowed_models is not None:
             if model.slug not in exact_source_allowed_models:
                 continue
         elif not is_public_model(model, allowed_models):
+            continue
+        eligible_source_models.append(model)
+    source_override_slugs = (
+        {model.slug for model in eligible_source_models}
+        if _allowed_source_ids_for_api_key(api_key) is not None
+        else set()
+    )
+
+    items: list[ModelListItem] = []
+    seen_slugs: set[str] = set()
+    for slug, model in models.items():
+        if slug in source_override_slugs or not is_public_model(model, allowed_models):
+            continue
+        items.append(_to_model_list_item(slug, model, created=created))
+        seen_slugs.add(slug)
+    for model in eligible_source_models:
+        if model.slug in seen_slugs:
             continue
         items.append(_to_model_list_item(model.slug, model, created=created))
         seen_slugs.add(model.slug)
@@ -4506,6 +4539,14 @@ async def _list_enabled_source_catalog_models(
         if configured_upstream_stream_transport(settings) != "http"
         else {}
     )
+    if (
+        capabilities
+        and api_key is not None
+        and api_key.assigned_source_ids
+        and not api_key.assigned_account_ids
+        and not source_only_key_handshake_allows_websockets(capabilities, api_key)
+    ):
+        capabilities = {}
     return source_models_to_upstream_models(sources, websocket_capabilities=capabilities)
 
 
@@ -4669,9 +4710,18 @@ def _to_codex_model_entry(model: UpstreamModel, *, visibility: str | None = None
         extra["multi_agent_reasoning_effort"] = "max"
 
     # If context_window is overridden, also override max_context_window to match
+    # and omit an inherited auto_compact_token_limit that now exceeds the window.
     effective_cw = _resolved_context_window(model)
-    if effective_cw != model.context_window and "max_context_window" in extra:
-        extra["max_context_window"] = effective_cw
+    if effective_cw != model.context_window:
+        if "max_context_window" in extra:
+            extra["max_context_window"] = effective_cw
+        if (
+            model.auto_compact_token_limit_inherited
+            and isinstance(extra.get("auto_compact_token_limit"), int)
+            and not isinstance(extra.get("auto_compact_token_limit"), bool)
+            and extra["auto_compact_token_limit"] > effective_cw
+        ):
+            extra.pop("auto_compact_token_limit", None)
 
     return CodexModelEntry(
         slug=model.slug,
@@ -4730,7 +4780,7 @@ def _resolved_context_window(model: UpstreamModel) -> int:
     if (
         isinstance(max_context_window, int)
         and not isinstance(max_context_window, bool)
-        and max_context_window > model.context_window
+        and (model.max_context_window_explicit or max_context_window > model.context_window)
     ):
         return min(override, max_context_window)
     return override
@@ -6424,6 +6474,11 @@ def _shape_source_responses_payload(
     strip_replayed_tool_call_namespaces_from_payload(source_payload)
     source_payload["stream"] = bool(payload.stream)
     _apply_source_response_request_overrides(source_payload, source_model_request_overrides(source, payload.model))
+    if strip_terminal_compaction_trigger_input(payload) is not None:
+        # The operation cannot be replaced by an override for an ordinary turn.
+        source_payload["input"] = payload.model_dump_for_forwarding()["input"]
+        source_payload["store"] = False
+        strip_replayed_tool_call_namespaces_from_payload(source_payload)
     dropped_tool_types = _drop_unsupported_source_response_tools(
         source_payload,
         supported_tool_types=source_model_supported_tool_types(source, payload.model),
@@ -6446,11 +6501,6 @@ def _shape_source_responses_payload(
                 payload.model,
                 ",".join(sorted(stripped_namespaces)),
             )
-    if strip_terminal_compaction_trigger_input(payload) is not None:
-        # The operation cannot be replaced by an override for an ordinary turn.
-        source_payload["input"] = payload.model_dump_for_forwarding()["input"]
-        source_payload["store"] = False
-        strip_replayed_tool_call_namespaces_from_payload(source_payload)
     return source_payload
 
 
@@ -6645,6 +6695,11 @@ def _normalize_source_allowed_tool_choice_aliases(payload: dict[str, JsonValue])
     if not is_json_mapping(tool_choice):
         return
     if tool_choice.get("type") != "allowed_tools":
+        choice_type = tool_choice.get("type")
+        if isinstance(choice_type, str):
+            normalized_choice_type = normalize_tool_type(choice_type)
+            if normalized_choice_type != choice_type:
+                payload["tool_choice"] = {**tool_choice, "type": normalized_choice_type}
         return
     allowed = tool_choice.get("tools")
     if not is_json_list(allowed):
@@ -6707,35 +6762,95 @@ def _drop_unsupported_source_response_tools(
     *,
     supported_tool_types: frozenset[str],
 ) -> frozenset[str]:
-    """Remove undeclared non-function tools; return the normalized dropped types."""
+    """Remove undeclared non-function tools from top-level ``tools`` and
+    Responses-Lite ``input[].additional_tools`` bundles; return normalized dropped types.
+    """
     _normalize_source_allowed_tool_choice_aliases(payload)
-    tools = payload.get("tools")
-    if not is_json_list(tools):
-        return frozenset()
-    kept_tools: list[JsonValue] = []
-    kept_types: set[str] = set()
     dropped_types: set[str] = set()
-    for tool in tools:
-        if not is_json_mapping(tool):
-            continue
-        tool_type = tool.get("type")
-        if not _source_tool_type_supported(tool_type, supported_tool_types):
-            if isinstance(tool_type, str):
-                dropped_types.add(normalize_tool_type(tool_type))
-            continue
-        kept_tools.append(tool)
-        if isinstance(tool_type, str):
-            kept_types.add(tool_type)
-    if len(kept_tools) == len(tools):
+    kept_types: set[str] = set()
+    any_dropped = False
+    any_surviving_tools = False
+
+    tools = payload.get("tools")
+    if is_json_list(tools):
+        kept_tools: list[JsonValue] = []
+        top_changed = False
+        for tool in tools:
+            if not is_json_mapping(tool):
+                any_dropped = True
+                top_changed = True
+                continue
+            raw_tool_type = tool.get("type")
+            normalized_type = normalize_tool_type(raw_tool_type) if isinstance(raw_tool_type, str) else raw_tool_type
+            if not _source_tool_type_supported(normalized_type, supported_tool_types):
+                if isinstance(normalized_type, str):
+                    dropped_types.add(normalized_type)
+                any_dropped = True
+                top_changed = True
+                continue
+            if isinstance(normalized_type, str) and normalized_type != raw_tool_type:
+                tool = {**tool, "type": normalized_type}
+                top_changed = True
+            kept_tools.append(tool)
+            any_surviving_tools = True
+            if isinstance(normalized_type, str):
+                kept_types.add(normalized_type)
+        if top_changed:
+            if not kept_tools:
+                payload.pop("tools", None)
+            else:
+                payload["tools"] = kept_tools
+
+    bundle_changed = False
+    input_items = payload.get("input")
+    if is_json_list(input_items):
+        updated_input: list[JsonValue] = []
+        for item in input_items:
+            if is_json_mapping(item) and item.get("type") == "additional_tools":
+                bundle_tools = item.get("tools")
+                if is_json_list(bundle_tools):
+                    kept_bundle_tools: list[JsonValue] = []
+                    item_changed = False
+                    for tool in bundle_tools:
+                        if not is_json_mapping(tool):
+                            any_dropped = True
+                            item_changed = True
+                            continue
+                        raw_tool_type = tool.get("type")
+                        normalized_type = (
+                            normalize_tool_type(raw_tool_type) if isinstance(raw_tool_type, str) else raw_tool_type
+                        )
+                        if not _source_tool_type_supported(normalized_type, supported_tool_types):
+                            if isinstance(normalized_type, str):
+                                dropped_types.add(normalized_type)
+                            any_dropped = True
+                            item_changed = True
+                            continue
+                        if isinstance(normalized_type, str) and normalized_type != raw_tool_type:
+                            tool = {**tool, "type": normalized_type}
+                            item_changed = True
+                        kept_bundle_tools.append(tool)
+                        any_surviving_tools = True
+                        if isinstance(normalized_type, str):
+                            kept_types.add(normalized_type)
+                    if item_changed:
+                        bundle_changed = True
+                        # Preserve the additional_tools item and its ownership id;
+                        # only replace its tool declarations.
+                        updated_input.append({**item, "tools": kept_bundle_tools})
+                        continue
+            updated_input.append(item)
+        if bundle_changed:
+            payload["input"] = updated_input
+
+    if not any_dropped:
         return frozenset()
     _prune_source_tool_specific_includes(payload, frozenset(dropped_types))
-    if not kept_tools:
-        payload.pop("tools", None)
+    if not any_surviving_tools:
         payload.pop("tool_choice", None)
         payload.pop("parallel_tool_calls", None)
-        return frozenset(dropped_types)
-    payload["tools"] = kept_tools
-    _drop_dangling_source_tool_choice(payload, frozenset(kept_types))
+    else:
+        _drop_dangling_source_tool_choice(payload, frozenset(kept_types))
     return frozenset(dropped_types)
 
 
@@ -6752,22 +6867,64 @@ def _is_subagent_namespace_entry(entry: JsonValue) -> bool:
 
 
 def _strip_source_subagent_namespaces(payload: dict[str, JsonValue]) -> frozenset[str]:
-    """Remove sub-agent namespace declarations and choices naming them; return the removed names."""
+    """Remove sub-agent namespace declarations from top-level ``tools`` and Lite
+    ``input[].additional_tools`` bundles, plus choices naming them; return removed names.
+    """
+    removed: set[str] = set()
+    any_surviving_tools = False
     tools = payload.get("tools")
-    if not is_json_list(tools):
-        return frozenset()
-    removed = frozenset(
-        cast(str, cast(Mapping[str, JsonValue], tool)["name"]) for tool in tools if _is_subagent_namespace_entry(tool)
-    )
+    if is_json_list(tools):
+        top_removed = {
+            cast(str, cast(Mapping[str, JsonValue], tool)["name"])
+            for tool in tools
+            if _is_subagent_namespace_entry(tool)
+        }
+        if top_removed:
+            removed |= top_removed
+            kept_tools: list[JsonValue] = [tool for tool in tools if not _is_subagent_namespace_entry(tool)]
+            if not kept_tools:
+                payload.pop("tools", None)
+            else:
+                payload["tools"] = kept_tools
+                any_surviving_tools = True
+        elif tools:
+            any_surviving_tools = True
+
+    bundle_removed = False
+    input_items = payload.get("input")
+    if is_json_list(input_items):
+        updated_input: list[JsonValue] = []
+        for item in input_items:
+            if is_json_mapping(item) and item.get("type") == "additional_tools":
+                bundle_tools = item.get("tools")
+                if is_json_list(bundle_tools):
+                    item_removed = {
+                        cast(str, cast(Mapping[str, JsonValue], tool)["name"])
+                        for tool in bundle_tools
+                        if _is_subagent_namespace_entry(tool)
+                    }
+                    if item_removed:
+                        removed |= item_removed
+                        bundle_removed = True
+                        kept_bundle_tools: list[JsonValue] = [
+                            tool for tool in bundle_tools if not _is_subagent_namespace_entry(tool)
+                        ]
+                        if kept_bundle_tools:
+                            any_surviving_tools = True
+                        updated_input.append({**item, "tools": kept_bundle_tools})
+                        continue
+                    if bundle_tools:
+                        any_surviving_tools = True
+            updated_input.append(item)
+        if bundle_removed:
+            payload["input"] = updated_input
+
     if not removed:
-        return removed
-    kept_tools: list[JsonValue] = [tool for tool in tools if not _is_subagent_namespace_entry(tool)]
-    if not kept_tools:
-        payload.pop("tools", None)
+        return frozenset()
+    if not any_surviving_tools:
         payload.pop("tool_choice", None)
         payload.pop("parallel_tool_calls", None)
-        return removed
-    payload["tools"] = kept_tools
+        return frozenset(removed)
     tool_choice = payload.get("tool_choice")
     if _is_subagent_namespace_entry(tool_choice):
         payload.pop("tool_choice", None)
@@ -6779,7 +6936,7 @@ def _strip_source_subagent_namespaces(payload: dict[str, JsonValue]) -> frozense
                 payload.pop("tool_choice", None)
             elif len(kept_allowed) != len(allowed):
                 payload["tool_choice"] = {**tool_choice, "tools": kept_allowed}
-    return removed
+    return frozenset(removed)
 
 
 def _drop_dangling_source_tool_choice(payload: dict[str, JsonValue], kept_types: frozenset[str]) -> None:
@@ -10111,6 +10268,73 @@ async def _validate_internal_bridge_api_key(
     return api_key, None
 
 
+_CLIENT_UPGRADE_REQUIRED_CODE: Final[str] = "client_upgrade_required"
+_MAX_CLIENT_INSTALL_VERSION: Final[int] = 2_147_483_647
+
+
+def _parse_client_install_version(headers: Mapping[str, str]) -> tuple[bool, int | None]:
+    """Return ``(header_present, parsed_version)`` for ``x-codex-lb-install-version``.
+
+    Duplicate headers are accepted only when every value parses to the exact
+    same non-negative 32-bit integer; blank, non-ASCII, non-integer, negative,
+    out-of-range, or conflicting values return ``(True, None)``.
+    """
+    if isinstance(headers, Headers):
+        raw_values = headers.getlist(CODEX_LB_INSTALL_VERSION_HEADER)
+    else:
+        raw_values = [value for key, value in headers.items() if key.lower() == CODEX_LB_INSTALL_VERSION_HEADER]
+    if not raw_values:
+        return False, None
+    parsed_versions: set[int] = set()
+    for raw_value in raw_values:
+        trimmed = raw_value.strip()
+        if not trimmed or not trimmed.isascii() or not trimmed.isdigit():
+            return True, None
+        digits = trimmed.lstrip("0") or "0"
+        if len(digits) > 10:
+            return True, None
+        parsed = int(digits)
+        if parsed > _MAX_CLIENT_INSTALL_VERSION:
+            return True, None
+        parsed_versions.add(parsed)
+    if len(parsed_versions) != 1:
+        return True, None
+    return True, next(iter(parsed_versions))
+
+
+def _has_codex_lb_api_key_header(headers: Mapping[str, str]) -> bool:
+    if isinstance(headers, Headers):
+        return any(bool(value.strip()) for value in headers.getlist(CODEX_LB_API_KEY_HEADER))
+    return any(key.lower() == CODEX_LB_API_KEY_HEADER and bool(value.strip()) for key, value in headers.items())
+
+
+def _client_upgrade_required_error(min_version: int) -> OpenAIErrorEnvelope:
+    return openai_error(
+        _CLIENT_UPGRADE_REQUIRED_CODE,
+        (
+            f"Your Codex client configuration is outdated (minimum install version: {min_version}). "
+            "Please download and run the latest install script from Key Dashboard, "
+            "then restart Codex App/CLI."
+        ),
+        error_type="invalid_request_error",
+    )
+
+
+async def _client_install_version_denial_error(headers: Mapping[str, str]) -> OpenAIErrorEnvelope | None:
+    dashboard_settings = await get_settings_cache().get()
+    min_version = int(getattr(dashboard_settings, "min_client_install_version", 0) or 0)
+    if min_version <= 0:
+        return None
+    present, parsed_version = _parse_client_install_version(headers)
+    if present:
+        if parsed_version is not None and parsed_version >= min_version:
+            return None
+        return _client_upgrade_required_error(min_version)
+    if _is_native_codex_request(headers) or _has_codex_lb_api_key_header(headers):
+        return _client_upgrade_required_error(min_version)
+    return None
+
+
 async def _websocket_upstream_transport_denial(*, api_key: ApiKeyData | None = None) -> JSONResponse | None:
     # Codex clients only activate their HTTP transport fallback when the
     # websocket handshake itself is rejected with HTTP 426 (UPGRADE_REQUIRED),
@@ -10142,13 +10366,14 @@ async def _websocket_upstream_transport_denial(*, api_key: ApiKeyData | None = N
             async with get_background_session() as session:
                 sources = await ModelSourcesRepository(session).list_enabled_sources()
                 allowed = _allowed_source_ids_for_api_key(api_key)
-                # Native or HTTP-bridged: any streaming Responses source serves WS.
+                # Native or HTTP-bridged: any streaming Responses source serves WS
+                # unless the operator explicitly opted out with prefer_websockets=false.
                 capable_models = {
-                    model.model
-                    for source in sources
-                    if source.supports_responses and (allowed is None or source.id in allowed)
-                    for model in source.models
-                    if model.is_enabled and model.supports_streaming
+                    slug
+                    for slug, supported in source_websocket_models(
+                        [source for source in sources if allowed is None or source.id in allowed]
+                    ).items()
+                    if supported
                 }
             models = {api_key.enforced_model} if api_key and api_key.enforced_model else capable_models
             for model in sorted(models):

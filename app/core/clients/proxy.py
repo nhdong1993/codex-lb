@@ -123,6 +123,8 @@ CODEX_ROUTING_HINT_HEADER = "x-codex-routing-hint"
 CODEX_LB_REQUIRED_CAPABILITY_HEADER = "x-codex-lb-required-capability"
 # Carries the codex-lb API key when Authorization holds the client's own login token.
 CODEX_LB_API_KEY_HEADER = "x-codex-lb-api-key"
+# Non-secret client setup marker written by the Key Dashboard install script.
+CODEX_LB_INSTALL_VERSION_HEADER = "x-codex-lb-install-version"
 CODEX_RESPONSES_LITE_HEADER = "x-openai-internal-codex-responses-lite"
 CODEX_RESPONSES_LITE_WEBSOCKET_METADATA_KEY = "ws_request_header_x_openai_internal_codex_responses_lite"
 
@@ -173,6 +175,7 @@ IGNORE_INBOUND_HEADERS = {
     CODEX_ROUTING_HINT_HEADER,
     CODEX_LB_REQUIRED_CAPABILITY_HEADER,
     CODEX_LB_API_KEY_HEADER,
+    CODEX_LB_INSTALL_VERSION_HEADER,
     "true-client-ip",
 }
 INTERNAL_OPENAI_UPSTREAM_HEADERS = frozenset(
@@ -1071,7 +1074,7 @@ def _build_upstream_transcribe_headers(
         lower = key.lower()
         if lower == "user-agent":
             headers[key] = value
-        elif lower.startswith(_TRANSCRIBE_FORWARD_HEADER_PREFIXES):
+        elif lower.startswith(_TRANSCRIBE_FORWARD_HEADER_PREFIXES) and not _should_drop_inbound_header(key):
             headers[key] = value
     if not _is_native_codex_request(inbound):
         _normalize_non_native_upstream_fingerprint(headers)

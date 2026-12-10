@@ -343,7 +343,13 @@ def test_non_native_transcription_request_is_rewritten_to_codex_cli_fingerprint(
 def test_native_transcription_request_keeps_existing_fingerprint():
     native_ua = "codex_cli_rs/0.142.0 (Mac OS 27.0.0; arm64) iTerm.app/3.6.10"
     headers = _build_upstream_transcribe_headers(
-        {"User-Agent": native_ua, "originator": "codex_cli_rs", "version": "0.142.0"},
+        {
+            "User-Agent": native_ua,
+            "originator": "codex_cli_rs",
+            "version": "0.142.0",
+            "x-codex-lb-install-version": "2",
+            "x-codex-lb-api-key": "sk-clb-secret",
+        },
         "tok",
         "acct-123",
     )
@@ -351,6 +357,8 @@ def test_native_transcription_request_keeps_existing_fingerprint():
     assert headers["User-Agent"] == native_ua
     assert "originator" not in headers
     assert "version" not in headers
+    assert "x-codex-lb-install-version" not in _lower_keys(headers)
+    assert "x-codex-lb-api-key" not in _lower_keys(headers)
 
 
 def test_websocket_non_native_request_strips_x_stainless_sdk_headers():

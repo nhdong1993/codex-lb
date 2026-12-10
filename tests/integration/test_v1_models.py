@@ -2242,3 +2242,873 @@ async def test_hidden_same_slug_source_does_not_shadow_retained_metadata_for_cod
     assert entries["gpt-5.6-sol"]["base_instructions"] == "retained sol metadata"
     assert entries["gpt-5.6-sol"]["use_responses_lite"] is True
     assert "gpt-5.6-sol" not in {item["id"] for item in resp.json()["data"]}
+
+
+@pytest.mark.asyncio
+async def test_codex_and_key_dashboard_models_inherit_gpt62_metadata_preserve_fast_tiers_and_validate_schema(
+    async_client,
+):
+    from app.modules.proxy.schemas import CodexModelEntry
+
+    registry = get_model_registry()
+    astra = UpstreamModel(
+        slug="gpt-6.2-astra",
+        display_name="gpt-6.2-astra",
+        description="GPT-6.2 Astra",
+        context_window=272_000,
+        input_modalities=("text", "image"),
+        supported_reasoning_levels=(
+            ReasoningLevel(effort="low", description="Low"),
+            ReasoningLevel(effort="high", description="High"),
+            ReasoningLevel(effort="xhigh", description="XHigh"),
+        ),
+        default_reasoning_level="low",
+        supports_reasoning_summaries=True,
+        support_verbosity=True,
+        default_verbosity="low",
+        prefer_websockets=True,
+        supports_parallel_tool_calls=True,
+        supported_in_api=True,
+        minimal_client_version=None,
+        priority=1,
+        available_in_plans=frozenset({"plus"}),
+        base_instructions="Original GPT-6.2 Astra instructions",
+        raw={
+            "base_instructions": "Original GPT-6.2 Astra instructions",
+            "model_messages": {
+                "instructions_template": "Use code mode {{tools}}",
+                "nested": {"mode": "code_mode_only"},
+            },
+            "tool_mode": "code_mode_only",
+            "multi_agent_version": "v2",
+            "multi_agent_reasoning_effort": "xhigh",
+            "experimental_supported_tools": ["namespace", "code_mode"],
+            "use_responses_lite": True,
+            "max_context_window": 872_000,
+            "auto_compact_token_limit": 244_800,
+            "default_reasoning_summary": "concise",
+            "apply_patch_tool_type": "freeform",
+            "web_search_tool_type": "text_and_image",
+            "supports_search_tool": True,
+            "supports_image_detail_original": True,
+            "supports_reasoning_effort_updates": True,
+            "supports_reasoning_summary_parameter": True,
+            "comp_hash": "3000",
+            "truncation_policy": {"mode": "tokens", "limit": 20_000},
+            "node_repl_auto_review_required": True,
+        },
+    )
+    sol = UpstreamModel(
+        slug="gpt-6.2-sol",
+        display_name="gpt-6.2-sol",
+        description="GPT-6.2 Sol",
+        context_window=500_000,
+        input_modalities=("text", "image"),
+        supported_reasoning_levels=(ReasoningLevel(effort="low", description="Low"),),
+        default_reasoning_level="low",
+        supports_reasoning_summaries=True,
+        support_verbosity=True,
+        default_verbosity="low",
+        prefer_websockets=True,
+        supports_parallel_tool_calls=True,
+        supported_in_api=True,
+        minimal_client_version=None,
+        priority=2,
+        available_in_plans=frozenset({"plus"}),
+        base_instructions="Original GPT-6.2 Sol instructions",
+        raw={
+            "base_instructions": "Original GPT-6.2 Sol instructions",
+            "model_messages": {"instructions_template": "Sol template"},
+            "tool_mode": "code_mode_only",
+            "multi_agent_version": "v2",
+            "multi_agent_reasoning_effort": "xhigh",
+            "use_responses_lite": True,
+            "max_context_window": 872_000,
+            "auto_compact_token_limit": 450_000,
+            "comp_hash": "3001",
+        },
+    )
+    await registry.update({"plus": [astra, sol]})
+
+    source_astra = await _create_model_source(
+        async_client,
+        name="hole2-gpt62",
+        model="hole2/gpt-6.2-astra",
+        supports_responses=True,
+        context_window=None,
+        raw_metadata_json=json.dumps(
+            {
+                "service_tiers": ["default", "priority"],
+                "additional_speed_tiers": ["fast"],
+                "source_request_overrides": {"temperature": 0.1},
+                "block_subagents": True,
+            }
+        ),
+    )
+    source_sol = await _create_model_source(
+        async_client,
+        name="vip2-gpt62",
+        model="vip2/gpt-6.2-sol",
+        supports_responses=True,
+        context_window=None,
+        raw_metadata_json=json.dumps(
+            {
+                "upstream_model": "provider/gpt-6.2-sol",
+                "prefer_websockets": False,
+            }
+        ),
+    )
+    assert (await async_client.put("/api/settings", json={"apiKeyAuthEnabled": True})).status_code == 200
+    created_key = await async_client.post(
+        "/api/api-keys/",
+        json={
+            "name": "gpt62-catalog-key",
+            "assignedSourceIds": [source_astra, source_sol],
+            "limits": [],
+        },
+    )
+    assert created_key.status_code == 200, created_key.text
+    key_headers = {"Authorization": f"Bearer {created_key.json()['key']}"}
+
+    for path, headers in (
+        ("/api/key-dashboard/models", key_headers),
+        ("/backend-api/codex/models", key_headers),
+    ):
+        response = await async_client.get(path, headers=headers)
+        assert response.status_code == 200, response.text
+        models_list = response.json()["models"]
+        # Every emitted entry must validate cleanly against CodexModelEntry.
+        for item in models_list:
+            CodexModelEntry.model_validate(item)
+
+        by_slug = {item["slug"]: item for item in models_list}
+        astra_entry = by_slug["hole2/gpt-6.2-astra"]
+        assert astra_entry["base_instructions"] == "Original GPT-6.2 Astra instructions"
+        assert astra_entry["model_messages"] == {
+            "instructions_template": "Use code mode {{tools}}",
+            "nested": {"mode": "code_mode_only"},
+        }
+        assert astra_entry["tool_mode"] == "code_mode_only"
+        assert astra_entry["multi_agent_version"] == "v2"
+        assert astra_entry["multi_agent_reasoning_effort"] == "xhigh"
+        assert astra_entry["use_responses_lite"] is True
+        assert astra_entry["experimental_supported_tools"] == ["namespace", "code_mode"]
+        assert astra_entry["context_window"] == 272_000
+        assert astra_entry["max_context_window"] == 872_000
+        assert astra_entry["auto_compact_token_limit"] == 244_800
+        assert astra_entry["default_reasoning_level"] == "low"
+        assert astra_entry["support_verbosity"] is True
+        assert astra_entry["default_verbosity"] == "low"
+        assert astra_entry["apply_patch_tool_type"] == "freeform"
+        assert astra_entry["web_search_tool_type"] == "text_and_image"
+        assert astra_entry["supports_search_tool"] is True
+        assert astra_entry["supports_image_detail_original"] is True
+        assert astra_entry["comp_hash"] == "3000"
+        assert astra_entry["node_repl_auto_review_required"] is True
+        assert astra_entry["service_tiers"] == ["default", "priority"]
+        assert astra_entry["additional_speed_tiers"] == ["fast"]
+        for forbidden in ("source_request_overrides", "upstream_model", "block_subagents"):
+            assert forbidden not in astra_entry
+
+        sol_entry = by_slug["vip2/gpt-6.2-sol"]
+        assert sol_entry["context_window"] == 500_000
+        assert sol_entry["max_context_window"] == 872_000
+        assert sol_entry["auto_compact_token_limit"] == 450_000
+        assert sol_entry["tool_mode"] == "code_mode_only"
+        assert sol_entry["use_responses_lite"] is True
+        assert sol_entry["prefer_websockets"] is False
+        assert "upstream_model" not in sol_entry
+        # Source-only key with one opted-out sibling disables WS handshake for the key,
+        # so both models must advertise prefer_websockets=False to stay synced.
+        assert astra_entry["prefer_websockets"] is False
+
+
+@pytest.mark.asyncio
+async def test_source_scoped_key_same_slug_overrides_subscription_catalog_and_runtime_cw_clamps_inherited_compaction(
+    async_client, monkeypatch
+):
+    from app.core.config.settings import get_settings
+    from app.core.openai.requests import ResponsesRequest
+    from app.db.session import SessionLocal
+    from app.modules.model_sources.repository import ModelSourcesRepository
+    from app.modules.proxy import api as proxy_api
+
+    registry = get_model_registry()
+    live_54 = UpstreamModel(
+        slug="gpt-5.4",
+        display_name="GPT-5.4",
+        description="Subscription GPT-5.4",
+        context_window=272_000,
+        input_modalities=("text", "image"),
+        supported_reasoning_levels=(
+            ReasoningLevel(effort="low", description="Low"),
+            ReasoningLevel(effort="xhigh", description="XHigh"),
+        ),
+        default_reasoning_level="low",
+        supports_reasoning_summaries=True,
+        support_verbosity=True,
+        default_verbosity="low",
+        prefer_websockets=True,
+        supports_parallel_tool_calls=True,
+        supported_in_api=True,
+        minimal_client_version=None,
+        priority=1,
+        available_in_plans=frozenset({"plus"}),
+        base_instructions="Subscription GPT-5.4 instructions",
+        raw={
+            "max_context_window": 872_000,
+            "auto_compact_token_limit": 244_800,
+            "supports_search_tool": True,
+            "apply_patch_tool_type": "freeform",
+            "tool_mode": "code_mode_only",
+            "multi_agent_version": "v2",
+        },
+    )
+    await registry.update({"plus": [live_54]})
+
+    created_source = await async_client.post(
+        "/api/model-sources/",
+        json={
+            "name": "same-slug-54",
+            "baseUrl": "https://same-slug.invalid/v1",
+            "apiKey": "test-source-token",
+            "supportsResponses": True,
+            "models": [
+                {
+                    "model": "gpt-5.4",
+                    "rawMetadataJson": json.dumps(
+                        {
+                            "prefer_websockets": False,
+                            "base_instructions": "Operator source 5.4 instructions",
+                            "service_tiers": [{"id": "priority", "name": "Fast"}],
+                            "additional_speed_tiers": ["fast"],
+                        }
+                    ),
+                },
+                {
+                    "model": "vip/gpt-5.4",
+                    "rawMetadataJson": json.dumps({"block_subagents": True}),
+                },
+                {
+                    "model": "vip/gpt-5.4-explicit-compact",
+                    "rawMetadataJson": json.dumps(
+                        {
+                            "upstream_model": "gpt-5.4",
+                            "auto_compact_token_limit": 200_000,
+                        }
+                    ),
+                },
+            ],
+        },
+    )
+    assert created_source.status_code == 200, created_source.text
+    source_id = created_source.json()["id"]
+
+    assert (await async_client.put("/api/settings", json={"apiKeyAuthEnabled": True})).status_code == 200
+    scoped_key = await async_client.post(
+        "/api/api-keys/",
+        json={"name": "scoped-54", "assignedSourceIds": [source_id], "limits": []},
+    )
+    assert scoped_key.status_code == 200
+    scoped_headers = {"Authorization": f"Bearer {scoped_key.json()['key']}"}
+
+    unscoped_key = await async_client.post(
+        "/api/api-keys/",
+        json={"name": "unscoped-54", "limits": []},
+    )
+    assert unscoped_key.status_code == 200
+    unscoped_headers = {"Authorization": f"Bearer {unscoped_key.json()['key']}"}
+
+    # Source-scoped key receives its source entry for same-slug gpt-5.4 across all catalog routes.
+    for path in ("/api/key-dashboard/models", "/backend-api/codex/models"):
+        scoped_resp = await async_client.get(path, headers=scoped_headers)
+        assert scoped_resp.status_code == 200
+        by_slug = {item["slug"]: item for item in scoped_resp.json()["models"]}
+        assert by_slug["gpt-5.4"]["prefer_websockets"] is False
+        assert by_slug["gpt-5.4"]["base_instructions"] == "Operator source 5.4 instructions"
+        assert by_slug["gpt-5.4"]["service_tiers"] == [{"id": "priority", "name": "Fast"}]
+        assert by_slug["gpt-5.4"]["additional_speed_tiers"] == ["fast"]
+        # Sibling vip/gpt-5.4 also has prefer_websockets=False because source-only key handshake is disabled.
+        assert by_slug["vip/gpt-5.4"]["prefer_websockets"] is False
+
+    # Unscoped key still routes gpt-5.4 to subscriptions, so it keeps the subscription entry.
+    unscoped_resp = await async_client.get("/backend-api/codex/models", headers=unscoped_headers)
+    assert unscoped_resp.status_code == 200
+    unscoped_54 = next(item for item in unscoped_resp.json()["models"] if item["slug"] == "gpt-5.4")
+    assert unscoped_54["base_instructions"] == "Subscription GPT-5.4 instructions"
+    assert unscoped_54["prefer_websockets"] is True
+
+    # /v1/models also prefers the source entry for a source-scoped key.
+    scoped_v1 = await async_client.get("/v1/models", headers=scoped_headers)
+    assert scoped_v1.status_code == 200
+    scoped_v1_54 = next(item for item in scoped_v1.json()["data"] if item["id"] == "gpt-5.4")
+    assert scoped_v1_54["metadata"]["service_tiers"] == [{"id": "priority", "name": "Fast"}]
+    assert scoped_v1_54["metadata"]["additional_speed_tiers"] == ["fast"]
+
+    # Catalog-to-forwarding round-trip: inherited tools survive _shape_source_responses_payload
+    # while block_subagents still strips subagent namespaces.
+    async with SessionLocal() as session:
+        source_row = await ModelSourcesRepository(session).get_by_id(source_id)
+        assert source_row is not None
+        req = ResponsesRequest.model_validate(
+            {
+                "model": "vip/gpt-5.4",
+                "instructions": "",
+                "input": [],
+                "stream": True,
+                "tools": [
+                    {"type": "web_search"},
+                    {"type": "custom", "name": "apply_patch"},
+                    {
+                        "type": "namespace",
+                        "name": "collaboration",
+                        "tools": [{"type": "function", "name": "spawn_agent", "parameters": {"type": "object"}}],
+                    },
+                    {
+                        "type": "namespace",
+                        "name": "mcp__demo",
+                        "tools": [{"type": "function", "name": "lookup", "parameters": {"type": "object"}}],
+                    },
+                ],
+            }
+        )
+        shaped = proxy_api._shape_source_responses_payload(req, source_row, api_key=None)
+        tool_types = [tool["type"] for tool in shaped["tools"]]
+        assert "web_search" in tool_types
+        assert "custom" in tool_types
+        assert "namespace" in tool_types
+        namespace_names = [tool["name"] for tool in shaped["tools"] if tool["type"] == "namespace"]
+        assert namespace_names == ["mcp__demo"]
+
+    # Runtime model_context_window_overrides clamp drops exceeding inherited auto_compact_token_limit
+    # while preserving an explicitly configured operator auto_compact_token_limit.
+    patched = get_settings().model_copy(
+        update={
+            "model_context_window_overrides": {
+                "vip/gpt-5.4": 128_000,
+                "vip/gpt-5.4-explicit-compact": 128_000,
+            }
+        }
+    )
+    monkeypatch.setattr(proxy_api, "get_settings", lambda: patched)
+    clamped_resp = await async_client.get("/api/key-dashboard/models", headers=scoped_headers)
+    assert clamped_resp.status_code == 200
+    clamped_by_slug = {item["slug"]: item for item in clamped_resp.json()["models"]}
+    assert clamped_by_slug["vip/gpt-5.4"]["context_window"] == 128_000
+    assert clamped_by_slug["vip/gpt-5.4"]["max_context_window"] == 128_000
+    assert "auto_compact_token_limit" not in clamped_by_slug["vip/gpt-5.4"]
+    assert clamped_by_slug["vip/gpt-5.4-explicit-compact"]["context_window"] == 128_000
+    assert clamped_by_slug["vip/gpt-5.4-explicit-compact"]["max_context_window"] == 128_000
+    assert clamped_by_slug["vip/gpt-5.4-explicit-compact"]["auto_compact_token_limit"] == 200_000
+
+
+@pytest.mark.asyncio
+async def test_assigned_hidden_same_slug_source_does_not_shadow_retained_metadata(
+    async_client,
+):
+    registry = get_model_registry()
+    sol = _make_upstream_model(
+        "gpt-5.6-sol",
+        base_instructions="retained sol metadata",
+        raw={"use_responses_lite": True},
+    )
+    terra = _make_upstream_model("gpt-5.6-terra")
+    await registry.update({"plus": [sol, terra]})
+    await registry.update({"plus": [terra]})
+
+    raw_hidden_source = await async_client.post(
+        "/api/model-sources/",
+        json={
+            "name": "assigned-raw-hidden-sol",
+            "baseUrl": "https://raw-hidden.invalid/v1",
+            "apiKey": "sk-raw-hidden",
+            "supportsResponses": True,
+            "models": [
+                {
+                    "model": "gpt-5.6-sol",
+                    "supportsStreaming": True,
+                    "rawMetadataJson": json.dumps(
+                        {
+                            "visibility": "hide",
+                            "base_instructions": "hidden source metadata",
+                            "use_responses_lite": False,
+                        }
+                    ),
+                }
+            ],
+        },
+    )
+    assert raw_hidden_source.status_code == 200, raw_hidden_source.text
+    raw_hidden_source_id = raw_hidden_source.json()["id"]
+
+    allowlist_hidden_source = await async_client.post(
+        "/api/model-sources/",
+        json={
+            "name": "assigned-allowlist-hidden-sol",
+            "baseUrl": "https://allowlist-hidden.invalid/v1",
+            "apiKey": "sk-allowlist-hidden",
+            "supportsResponses": True,
+            "models": [
+                {
+                    "model": "gpt-5.6-sol",
+                    "supportsStreaming": True,
+                    "rawMetadataJson": json.dumps(
+                        {
+                            "base_instructions": "allowlist hidden source metadata",
+                            "use_responses_lite": False,
+                        }
+                    ),
+                }
+            ],
+        },
+    )
+    assert allowlist_hidden_source.status_code == 200, allowlist_hidden_source.text
+    allowlist_hidden_source_id = allowlist_hidden_source.json()["id"]
+
+    assert (await async_client.put("/api/settings", json={"apiKeyAuthEnabled": True})).status_code == 200
+
+    # Variant 1: source assigned to key, hidden by raw visibility="hide".
+    raw_hidden_key = await async_client.post(
+        "/api/api-keys/",
+        json={
+            "name": "assigned-raw-hidden-key",
+            "assignedSourceIds": [raw_hidden_source_id],
+            "limits": [],
+        },
+    )
+    assert raw_hidden_key.status_code == 200
+    resp1 = await async_client.get(
+        "/backend-api/codex/models",
+        headers={"Authorization": f"Bearer {raw_hidden_key.json()['key']}"},
+    )
+    assert resp1.status_code == 200
+    entries1 = {item["slug"]: item for item in resp1.json()["models"]}
+    assert entries1["gpt-5.6-sol"]["visibility"] == "hide"
+    assert entries1["gpt-5.6-sol"]["base_instructions"] == "retained sol metadata"
+    assert entries1["gpt-5.6-sol"]["use_responses_lite"] is True
+
+    # Variant 2: source assigned to key, hidden by exact Codex visibility allowlist.
+    allowlist_key = await async_client.post(
+        "/api/api-keys/",
+        json={
+            "name": "assigned-allowlist-hidden-key",
+            "assignedSourceIds": [allowlist_hidden_source_id],
+            "allowedModels": ["gpt-5.6-sol-extra-high-fast"],
+            "applyToCodexModel": True,
+            "limits": [],
+        },
+    )
+    assert allowlist_key.status_code == 200
+    resp2 = await async_client.get(
+        "/backend-api/codex/models",
+        headers={"Authorization": f"Bearer {allowlist_key.json()['key']}"},
+    )
+    assert resp2.status_code == 200
+    entries2 = {item["slug"]: item for item in resp2.json()["models"]}
+    assert entries2["gpt-5.6-sol"]["visibility"] == "hide"
+    assert entries2["gpt-5.6-sol"]["base_instructions"] == "retained sol metadata"
+    assert entries2["gpt-5.6-sol"]["use_responses_lite"] is True
+    assert "gpt-5.6-sol" not in {item["id"] for item in resp2.json()["data"]}
+
+
+@pytest.mark.asyncio
+async def test_editor_disabled_tool_types_payload_drops_disabled_tools_in_forwarding_and_catalog(
+    async_client,
+):
+    from app.core.openai.requests import ResponsesRequest
+    from app.db.session import SessionLocal
+    from app.modules.model_sources.repository import ModelSourcesRepository
+    from app.modules.proxy import api as proxy_api
+
+    registry = get_model_registry()
+    astra = _make_upstream_model(
+        "gpt-6.2-astra",
+        base_instructions="Astra instructions",
+        raw={
+            "tool_mode": "code_mode_only",
+            "apply_patch_tool_type": "freeform",
+            "multi_agent_version": "v2",
+            "supports_search_tool": True,
+            "web_search_tool_type": "live",
+            "experimental_supported_tools": ["web_search", "view_image"],
+        },
+    )
+    await registry.update({"plus": [astra]})
+
+    created_source = await async_client.post(
+        "/api/model-sources/",
+        json={
+            "name": "editor-disabled-web-search",
+            "baseUrl": "https://editor-disabled.invalid/v1",
+            "apiKey": "sk-editor-disabled",
+            "supportsResponses": True,
+            "models": [
+                {
+                    "model": "vip/gpt-6.2-astra",
+                    "supportsStreaming": True,
+                    # Exact rawMetadataJson produced by the frontend editor when unchecking Web search.
+                    "rawMetadataJson": json.dumps({"disabled_tool_types": ["web_search"]}),
+                }
+            ],
+        },
+    )
+    assert created_source.status_code == 200, created_source.text
+    source_id = created_source.json()["id"]
+
+    resp = await async_client.get("/backend-api/codex/models")
+    assert resp.status_code == 200
+    entry = next(item for item in resp.json()["models"] if item["slug"] == "vip/gpt-6.2-astra")
+    assert "disabled_tool_types" not in entry
+    assert entry["supports_search_tool"] is False
+    assert "web_search_tool_type" not in entry
+    assert entry["experimental_supported_tools"] == ["view_image"]
+
+    async with SessionLocal() as session:
+        source_row = await ModelSourcesRepository(session).get_by_id(source_id)
+        assert source_row is not None
+        req = ResponsesRequest.model_validate(
+            {
+                "model": "vip/gpt-6.2-astra",
+                "instructions": "",
+                "input": [],
+                "stream": True,
+                "tools": [
+                    {"type": "web_search"},
+                    {"type": "web_search_preview"},
+                    {"type": "custom", "name": "apply_patch"},
+                    {
+                        "type": "namespace",
+                        "name": "mcp__demo",
+                        "tools": [{"type": "function", "name": "lookup", "parameters": {"type": "object"}}],
+                    },
+                ],
+            }
+        )
+        shaped = proxy_api._shape_source_responses_payload(req, source_row, api_key=None)
+        tool_types = [tool["type"] for tool in shaped["tools"]]
+        assert "web_search" not in tool_types
+        assert "web_search_preview" not in tool_types
+        assert "tool_search" not in tool_types
+        assert "custom" in tool_types
+        assert "namespace" in tool_types
+
+
+@pytest.mark.asyncio
+async def test_lite_bundle_tool_policy_tool_search_and_explicit_max_window_end_to_end(
+    async_client,
+    monkeypatch,
+):
+    from pathlib import Path
+
+    from app.core.config.settings import get_settings
+    from app.core.openai.requests import ResponsesRequest
+    from app.db.session import SessionLocal
+    from app.modules.model_sources.repository import ModelSourcesRepository
+    from app.modules.proxy import api as proxy_api
+
+    registry = get_model_registry()
+    luna = _make_upstream_model(
+        "gpt-6-luna",
+        base_instructions="Luna instructions",
+        raw={
+            "max_context_window": 872_000,
+            "auto_compact_token_limit": 244_800,
+            "use_responses_lite": True,
+            "tool_mode": "code_mode_only",
+            "apply_patch_tool_type": "freeform",
+            "multi_agent_version": "v2",
+            "supports_search_tool": True,
+            "web_search_tool_type": "live",
+            "experimental_supported_tools": ["send_user_message_async", "clock"],
+        },
+    )
+    await registry.update({"plus": [luna]})
+
+    created_source = await async_client.post(
+        "/api/model-sources/",
+        json={
+            "name": "luna-policy-source",
+            "baseUrl": "https://luna-policy.invalid/v1",
+            "apiKey": "sk-luna-policy",
+            "supportsResponses": True,
+            "models": [
+                {
+                    "model": "vip/gpt-6-luna-inherited",
+                    "supportsStreaming": True,
+                    "rawMetadataJson": json.dumps({"upstream_model": "gpt-6-luna"}),
+                },
+                {
+                    "model": "vip/gpt-6-luna-no-ns",
+                    "supportsStreaming": True,
+                    "rawMetadataJson": json.dumps(
+                        {
+                            "upstream_model": "gpt-6-luna",
+                            "disabled_tool_types": ["namespace"],
+                        }
+                    ),
+                },
+                {
+                    "model": "vip/gpt-6-luna-no-search",
+                    "supportsStreaming": True,
+                    "rawMetadataJson": json.dumps(
+                        {
+                            "upstream_model": "gpt-6-luna",
+                            "supports_search_tool": False,
+                        }
+                    ),
+                },
+                {
+                    "model": "vip/gpt-6-luna-block-subagents",
+                    "supportsStreaming": True,
+                    "rawMetadataJson": json.dumps(
+                        {
+                            "upstream_model": "gpt-6-luna",
+                            "block_subagents": True,
+                        }
+                    ),
+                },
+                {
+                    "model": "vip/gpt-6-luna-max-128k",
+                    "supportsStreaming": True,
+                    "rawMetadataJson": json.dumps(
+                        {
+                            "upstream_model": "gpt-6-luna",
+                            "max_context_window": 128_000,
+                        }
+                    ),
+                },
+                {
+                    "model": "vip/gpt-6-luna-max-300k",
+                    "supportsStreaming": True,
+                    "rawMetadataJson": json.dumps(
+                        {
+                            "upstream_model": "gpt-6-luna",
+                            "max_context_window": 300_000,
+                        }
+                    ),
+                },
+                {
+                    "model": "vip/gpt-6-luna-web-exp-only",
+                    "supportsStreaming": True,
+                    "rawMetadataJson": json.dumps(
+                        {
+                            "upstream_model": "gpt-6-luna",
+                            "supports_search_tool": False,
+                            "experimental_supported_tools": ["web_search"],
+                        }
+                    ),
+                },
+                {
+                    "model": "vip/gpt-6-luna-web-preview-only",
+                    "supportsStreaming": True,
+                    "rawMetadataJson": json.dumps(
+                        {
+                            "upstream_model": "gpt-6-luna",
+                            "supports_search_tool": False,
+                            "experimental_supported_tools": ["web_search_preview"],
+                        }
+                    ),
+                },
+                {
+                    "model": "vip/gpt-6-luna-override-preview-choice",
+                    "supportsStreaming": True,
+                    "rawMetadataJson": json.dumps(
+                        {
+                            "upstream_model": "gpt-6-luna",
+                            "supports_search_tool": True,
+                            "source_request_overrides": {
+                                "tools": [
+                                    {"type": "web_search_preview"},
+                                    {"type": "file_search"},
+                                ],
+                                "tool_choice": {"type": "web_search_preview"},
+                            },
+                        }
+                    ),
+                },
+            ],
+        },
+    )
+    assert created_source.status_code == 200, created_source.text
+    source_id = created_source.json()["id"]
+
+    # 1. Explicit max_context_window < registry default caps BOTH native and /v1/models representations.
+    codex_resp = await async_client.get("/backend-api/codex/models")
+    assert codex_resp.status_code == 200
+    codex_by_slug = {item["slug"]: item for item in codex_resp.json()["models"]}
+    assert codex_by_slug["vip/gpt-6-luna-max-128k"]["context_window"] == 128_000
+    assert codex_by_slug["vip/gpt-6-luna-max-128k"]["max_context_window"] == 128_000
+    assert "auto_compact_token_limit" not in codex_by_slug["vip/gpt-6-luna-max-128k"]
+    assert codex_by_slug["vip/gpt-6-luna-inherited"]["supports_search_tool"] is True
+    assert codex_by_slug["vip/gpt-6-luna-no-ns"]["use_responses_lite"] is True
+
+    v1_resp = await async_client.get("/v1/models")
+    assert v1_resp.status_code == 200
+    v1_by_id = {item["id"]: item for item in v1_resp.json()["data"]}
+    assert v1_by_id["vip/gpt-6-luna-max-128k"]["context_length"] == 128_000
+    assert v1_by_id["vip/gpt-6-luna-max-128k"]["metadata"]["input_context_window"] == 128_000
+
+    # 2. Wire-level tool_search & Responses-Lite bundle shaping.
+    fixture_path = Path(__file__).resolve().parents[1] / "fixtures" / "codex_bodies" / "gpt56_lite_bundle.json"
+    lite_body = json.loads(fixture_path.read_text(encoding="utf-8"))
+
+    async with SessionLocal() as session:
+        source_row = await ModelSourcesRepository(session).get_by_id(source_id)
+        assert source_row is not None
+
+        # 2a. Inherited supports_search_tool forwards wire-level tool_search; explicit false drops it.
+        search_req = ResponsesRequest.model_validate(
+            {
+                "model": "vip/gpt-6-luna-inherited",
+                "instructions": "",
+                "input": [],
+                "stream": True,
+                "tools": [
+                    {"type": "function", "name": "ping", "parameters": {"type": "object"}},
+                    {"type": "tool_search", "description": "Search deferred tools"},
+                ],
+            }
+        )
+        shaped_inherited = proxy_api._shape_source_responses_payload(search_req, source_row, api_key=None)
+        assert [tool["type"] for tool in shaped_inherited["tools"]] == ["function", "tool_search"]
+
+        no_search_req = ResponsesRequest.model_validate(
+            {
+                "model": "vip/gpt-6-luna-no-search",
+                "instructions": "",
+                "input": [],
+                "stream": True,
+                "tools": [
+                    {"type": "function", "name": "ping", "parameters": {"type": "object"}},
+                    {"type": "tool_search", "description": "Search deferred tools"},
+                ],
+            }
+        )
+        shaped_no_search = proxy_api._shape_source_responses_payload(no_search_req, source_row, api_key=None)
+        assert [tool["type"] for tool in shaped_no_search["tools"]] == ["function"]
+
+        # 2b. Lite bundle from gpt56_lite_bundle.json: disabled_tool_types=["namespace"] drops
+        # all three namespaces (functions, web, image_gen) while preserving the bundle ownership id
+        # and unrelated non-namespace declarations & messages.
+        lite_with_func = json.loads(json.dumps(lite_body))
+        lite_with_func["model"] = "vip/gpt-6-luna-no-ns"
+        lite_with_func["input"][0]["tools"].append(
+            {"type": "function", "name": "local_ping", "parameters": {"type": "object"}}
+        )
+        lite_req = ResponsesRequest.model_validate(lite_with_func)
+        shaped_lite = proxy_api._shape_source_responses_payload(lite_req, source_row, api_key=None)
+        bundle = shaped_lite["input"][0]
+        assert bundle["type"] == "additional_tools"
+        assert bundle["id"] == "at_019a6b2d3e4f5a6b7c8d9e0f1a2b3c4d"
+        assert [tool["type"] for tool in bundle["tools"]] == ["function"]
+        assert bundle["tools"][0]["name"] == "local_ping"
+        assert len(shaped_lite["input"]) == len(lite_body["input"])
+
+        # 2c. Pure gpt56_lite_bundle.json (only namespaces) with tool_choice="required" and
+        # parallel_tool_calls=True leaves tools=[], preserves bundle id, AND drops tool_choice + parallel_tool_calls.
+        pure_lite = json.loads(json.dumps(lite_body))
+        pure_lite["model"] = "vip/gpt-6-luna-no-ns"
+        pure_lite["tool_choice"] = "required"
+        pure_lite["parallel_tool_calls"] = True
+        shaped_pure = proxy_api._shape_source_responses_payload(
+            ResponsesRequest.model_validate(pure_lite), source_row, api_key=None
+        )
+        assert shaped_pure["input"][0]["id"] == "at_019a6b2d3e4f5a6b7c8d9e0f1a2b3c4d"
+        assert shaped_pure["input"][0]["tools"] == []
+        assert "tool_choice" not in shaped_pure
+        assert "parallel_tool_calls" not in shaped_pure
+
+        # 2d. block_subagents strips collaboration/multi_agent_v1 inside Lite bundles while keeping other namespaces,
+        # and drops tool_choice + parallel_tool_calls when collaboration was the only surviving tool.
+        subagent_lite = json.loads(json.dumps(lite_body))
+        subagent_lite["model"] = "vip/gpt-6-luna-block-subagents"
+        subagent_lite["input"][0]["tools"].append(
+            {"type": "namespace", "name": "collaboration", "description": "Subagents", "tools": []}
+        )
+        shaped_sub = proxy_api._shape_source_responses_payload(
+            ResponsesRequest.model_validate(subagent_lite), source_row, api_key=None
+        )
+        assert shaped_sub["input"][0]["id"] == "at_019a6b2d3e4f5a6b7c8d9e0f1a2b3c4d"
+        assert [tool["name"] for tool in shaped_sub["input"][0]["tools"]] == ["functions", "web", "image_gen"]
+
+        only_collab_lite = json.loads(json.dumps(lite_body))
+        only_collab_lite["model"] = "vip/gpt-6-luna-block-subagents"
+        only_collab_lite["tool_choice"] = "required"
+        only_collab_lite["parallel_tool_calls"] = True
+        only_collab_lite["input"][0]["tools"] = [
+            {"type": "namespace", "name": "collaboration", "description": "Subagents", "tools": []}
+        ]
+        shaped_only_collab = proxy_api._shape_source_responses_payload(
+            ResponsesRequest.model_validate(only_collab_lite), source_row, api_key=None
+        )
+        assert shaped_only_collab["input"][0]["id"] == "at_019a6b2d3e4f5a6b7c8d9e0f1a2b3c4d"
+        assert shaped_only_collab["input"][0]["tools"] == []
+        assert "tool_choice" not in shaped_only_collab
+        assert "parallel_tool_calls" not in shaped_only_collab
+
+        # 2e. Both stored spellings (web_search & web_search_preview) preserve both wire spellings
+        # (web_search & web_search_preview) in top-level tools AND Lite bundles, canonicalized to web_search.
+        for model_slug in ("vip/gpt-6-luna-web-exp-only", "vip/gpt-6-luna-web-preview-only"):
+            for wire_type in ("web_search", "web_search_preview"):
+                top_req = ResponsesRequest.model_validate(
+                    {
+                        "model": model_slug,
+                        "instructions": "",
+                        "input": [],
+                        "stream": True,
+                        "tools": [{"type": wire_type, "search_context_size": "high"}],
+                    }
+                )
+                shaped_top = proxy_api._shape_source_responses_payload(top_req, source_row, api_key=None)
+                assert shaped_top["tools"] == [{"type": "web_search", "search_context_size": "high"}]
+
+                preview_lite = json.loads(json.dumps(lite_body))
+                preview_lite["model"] = model_slug
+                preview_lite["input"][0]["tools"] = [
+                    {"type": wire_type, "search_context_size": "high"},
+                ]
+                shaped_preview = proxy_api._shape_source_responses_payload(
+                    ResponsesRequest.model_validate(preview_lite), source_row, api_key=None
+                )
+                assert shaped_preview["input"][0]["id"] == "at_019a6b2d3e4f5a6b7c8d9e0f1a2b3c4d"
+                assert shaped_preview["input"][0]["tools"] == [{"type": "web_search", "search_context_size": "high"}]
+
+        # 2f. Source request overrides supplying web_search_preview + matching direct forced tool_choice
+        # preserve the canonicalized forced choice even when an unrelated unsupported tool (file_search) is dropped.
+        override_req = ResponsesRequest.model_validate(
+            {
+                "model": "vip/gpt-6-luna-override-preview-choice",
+                "instructions": "",
+                "input": [],
+                "stream": True,
+            }
+        )
+        shaped_override = proxy_api._shape_source_responses_payload(override_req, source_row, api_key=None)
+        assert shaped_override["tools"] == [{"type": "web_search"}]
+        assert shaped_override["tool_choice"] == {"type": "web_search"}
+
+    # 3. Runtime model_context_window_overrides clamp monotonically against explicit source max_context_window
+    # (even when explicit max_context_window <= default context_window made them equal).
+    patched_settings = get_settings().model_copy(
+        update={
+            "model_context_window_overrides": {
+                "vip/gpt-6-luna-max-300k": 515_000,
+                "vip/gpt-6-luna-max-128k": 515_000,
+            }
+        }
+    )
+    monkeypatch.setattr(proxy_api, "get_settings", lambda: patched_settings)
+    codex_overridden = await async_client.get("/backend-api/codex/models")
+    assert codex_overridden.status_code == 200
+    overridden_codex = {item["slug"]: item for item in codex_overridden.json()["models"]}
+    assert overridden_codex["vip/gpt-6-luna-max-300k"]["context_window"] == 300_000
+    assert overridden_codex["vip/gpt-6-luna-max-300k"]["max_context_window"] == 300_000
+    assert overridden_codex["vip/gpt-6-luna-max-128k"]["context_window"] == 128_000
+    assert overridden_codex["vip/gpt-6-luna-max-128k"]["max_context_window"] == 128_000
+
+    v1_overridden = await async_client.get("/v1/models")
+    assert v1_overridden.status_code == 200
+    overridden_v1 = {item["id"]: item for item in v1_overridden.json()["data"]}
+    assert overridden_v1["vip/gpt-6-luna-max-300k"]["context_length"] == 300_000
+    assert overridden_v1["vip/gpt-6-luna-max-128k"]["context_length"] == 128_000
+    assert overridden_v1["vip/gpt-6-luna-max-128k"]["metadata"]["input_context_window"] == 128_000

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from app.core.config.settings_cache import get_settings_cache
 from app.db.models import ModelSource
 from app.db.session import get_background_session
@@ -43,6 +45,19 @@ def source_websocket_capabilities(
     return capabilities
 
 
+def source_only_key_handshake_allows_websockets(capabilities: Mapping[str, bool], api_key: ApiKeyData) -> bool:
+    """Whether a source-only key's handshake policy permits WebSocket upgrades."""
+    if not (api_key.assigned_source_ids and not api_key.assigned_account_ids):
+        return True
+    if api_key.enforced_model:
+        scoped = {name: flag for name, flag in capabilities.items() if name == api_key.enforced_model}
+    elif api_key.allowed_models:
+        scoped = {name: flag for name, flag in capabilities.items() if name in api_key.allowed_models}
+    else:
+        scoped = dict(capabilities)
+    return bool(scoped) and all(scoped.values())
+
+
 async def source_only_key_supports_websockets(api_key: ApiKeyData) -> bool:
     if not (api_key.assigned_source_ids and not api_key.assigned_account_ids):
         return True
@@ -52,8 +67,4 @@ async def source_only_key_supports_websockets(api_key: ApiKeyData) -> bool:
     async with get_background_session() as session:
         sources = await ModelSourcesRepository(session).list_enabled_sources()
         models = source_websocket_capabilities(sources, api_key, prohibit_fast_mode=settings.prohibit_fast_mode)
-    if api_key.enforced_model:
-        models = {name: flag for name, flag in models.items() if name == api_key.enforced_model}
-    elif api_key.allowed_models:
-        models = {name: flag for name, flag in models.items() if name in api_key.allowed_models}
-    return bool(models) and all(models.values())
+    return source_only_key_handshake_allows_websockets(models, api_key)
