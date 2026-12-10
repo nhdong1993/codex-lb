@@ -4,14 +4,17 @@ import { AuthSessionSchema } from "../src/features/auth/schemas";
 import { DashboardProjectionsSchema } from "../src/features/dashboard/schemas";
 import {
   createAccountSummary,
+  createApiKey,
   createDashboardAuthSession,
   createDashboardOverview,
   createDashboardProjections,
   createDashboardSettings,
+  createModelSource,
   createRequestLogEntry,
   createRequestLogFilterOptions,
   createRequestLogsResponse,
   createTelemetryConsent,
+  createUpstreamProxyAdmin,
 } from "../src/test/mocks/factories";
 
 const REQUIRED_API_PATHS = [
@@ -36,7 +39,7 @@ async function installMobileContainmentFixtures(page: Page, accounts = [
       displayName: "secondary-operator@northstar",
       usage: { primaryRemainingPercent: 45, secondaryRemainingPercent: 12 },
     }),
-  ]): Promise<void> {
+  ], extraFixtures: Record<string, unknown> = {}): Promise<void> {
   const fixtures: Record<string, unknown> = {
     "/api/dashboard-auth/session": createDashboardAuthSession({ authenticated: true, passwordRequired: true }),
     "/api/dashboard/overview": createDashboardOverview({ accounts }),
@@ -46,6 +49,7 @@ async function installMobileContainmentFixtures(page: Page, accounts = [
     "/api/settings/telemetry": createTelemetryConsent({ state: "enabled", source: "persisted", active: true }),
     "/api/settings": createDashboardSettings(),
     "/api/accounts": { accounts },
+    ...extraFixtures,
   };
 
   await page.route("**/api/**", async (route) => {
@@ -81,13 +85,10 @@ async function acceptTelemetryConsentIfShown(page: Page): Promise<void> {
 }
 
 async function openLongSettingsPage(page: Page, scrollTop: number): Promise<void> {
-  await page.goto("/settings", { waitUntil: "domcontentloaded" });
+  await page.goto("/settings?section=routing", { waitUntil: "domcontentloaded" });
   await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
   await acceptTelemetryConsentIfShown(page);
-
-  const advancedTrigger = page.getByRole("button", { name: "Show advanced settings" });
-  await advancedTrigger.click();
-  await expect(page.getByRole("heading", { name: "Firewall", exact: true })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Subscription model" })).toBeVisible();
 
   await page.evaluate((top) => window.scrollTo({ top, behavior: "instant" }), scrollTop);
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(scrollTop);
@@ -251,7 +252,7 @@ test("dashboard usage donuts stay within supported viewports", async ({ page }) 
 
 test("desktop route navigation resets new pages without overriding query, history, or hash scrolling", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await openLongSettingsPage(page, 1400);
+  await openLongSettingsPage(page, 400);
 
   const settingsHeadingTop = await page
     .getByRole("heading", { name: "Settings", exact: true })
@@ -283,20 +284,19 @@ test("desktop route navigation resets new pages without overriding query, histor
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(queryScrollTop);
 
   await page.goBack();
-  await expect(page).toHaveURL(/\/settings$/);
+  await expect(page).toHaveURL(/\/settings\?section=routing$/);
   await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(1400);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(400);
 
   await page.goto("/firewall", { waitUntil: "domcontentloaded" });
   await expect(page).toHaveURL(/\/settings\?advanced=1#firewall$/);
   const firewallHeading = page.getByRole("heading", { name: "Firewall", exact: true });
   await expect(firewallHeading).toBeInViewport();
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
 });
 
 test("mobile top-level navigation opens the destination heading at the top", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await openLongSettingsPage(page, 1400);
+  await openLongSettingsPage(page, 400);
 
   await page.getByRole("button", { name: "Open menu" }).click();
   await page.getByRole("link", { name: "Dashboard", exact: true }).click();
@@ -563,7 +563,8 @@ test("the model source edit dialog keeps tool forwarding and save reachable", as
     { width: 390, height: 844 },
   ]) {
     await page.setViewportSize(size);
-    await openLongSettingsPage(page, 0);
+    await page.goto("/settings?section=models", { waitUntil: "domcontentloaded" });
+    await acceptTelemetryConsentIfShown(page);
     await page.getByRole("button", { name: "Edit smoke-relay model source" }).click();
     const dialog = page.getByRole("dialog", { name: "Edit model source" });
     await expect(dialog).toBeVisible();
@@ -591,8 +592,87 @@ test("the model source edit dialog keeps tool forwarding and save reachable", as
     const sent = response.request().postDataJSON() as { models: { rawMetadataJson: string | null }[] };
     expect(sent.models).toHaveLength(8);
     for (const model of sent.models) {
-      expect((model.rawMetadataJson ?? "").includes("web_search")).toBe(enableWebSearch);
+      // Turning a tool off is stored as an explicit denial, not as its absence.
+      const { disabled_tool_types: denied = [], ...declared } = JSON.parse(model.rawMetadataJson ?? "{}") as {
+        disabled_tool_types?: string[];
+      };
+      expect(JSON.stringify(declared).includes("web_search")).toBe(enableWebSearch);
+      expect(denied.includes("web_search")).toBe(!enableWebSearch);
     }
     await expect(dialog).toBeHidden();
+  }
+});
+
+test("long Settings lists scroll inside a bounded frame instead of lengthening the page", async ({ page }) => {
+  const longLists = (count: number): Record<string, unknown> => {
+    const rows = Array.from({ length: count }, (_, index) => String(index + 1).padStart(3, "0"));
+    const at = "2026-12-01T00:00:00Z";
+    const proxies = createUpstreamProxyAdmin();
+    return {
+      "/api/settings": createDashboardSettings({
+        modelPlanRoutingPolicies: Object.fromEntries(rows.map((row) => [`gpt-smoke-${row}`, ["free"]])),
+      }),
+      "/api/models": { models: [] },
+      "/api/api-keys/": rows.map((row) => createApiKey({ id: `key_${row}`, name: `Key ${row}` })),
+      "/api/model-sources/": {
+        sources: rows.map((row) => createModelSource({ id: `src_${row}`, name: `Source ${row}` })),
+      },
+      "/api/firewall/ips": {
+        mode: "allowlist_active",
+        entries: rows.map((row) => ({ ipAddress: `10.0.0.${Number(row)}`, createdAt: at })),
+      },
+      "/api/settings/upstream-proxy": {
+        ...proxies,
+        endpoints: rows.map((row) => ({ ...proxies.endpoints[0], id: `ep_${row}`, name: `Endpoint ${row}` })),
+        pools: rows.map((row) => ({ id: `pool_${row}`, name: `Pool ${row}`, isActive: true, endpointIds: [] })),
+      },
+    };
+  };
+  // Destination and how many bounded lists it must show.
+  const destinations = { "api-keys": 1, routing: 1, network: 3, models: 1 };
+  await page.emulateMedia({ reducedMotion: "reduce" });
+
+  for (const size of [{ width: 390, height: 844 }, { width: 768, height: 1024 }, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(size);
+    const heights: Record<number, number[]> = {};
+    for (const count of [60, 120]) {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await installMobileContainmentFixtures(page, undefined, longLists(count));
+      heights[count] = [];
+      for (const [section, lists] of Object.entries(destinations)) {
+        await page.goto(`/settings?section=${section}`, { waitUntil: "networkidle" });
+        // Only frames that overflow: an additional-quota list may be short.
+        const overflowing = () =>
+          page.locator(".scroll-frame:visible").evaluateAll((frames) =>
+            frames.flatMap((frame) => {
+              if (frame.scrollHeight <= frame.clientHeight) return [];
+              const header = frame.querySelector("thead");
+              const headerTop = header?.getBoundingClientRect().top;
+              const pageTop = window.scrollY;
+              frame.scrollTop = 120;
+              return [{
+                height: frame.getBoundingClientRect().height,
+                scrolled: frame.scrollTop,
+                headerShift: header ? Math.abs(header.getBoundingClientRect().top - headerTop!) : 0,
+                pageShift: window.scrollY - pageTop,
+              }];
+            }),
+          );
+        await expect.poll(async () => (await overflowing()).length, { message: `${section} frames` }).toBe(lists);
+        for (const frame of await overflowing()) {
+          expect(frame.height).toBeLessThanOrEqual(Math.min(size.height / 2, 448) + 1);
+          expect(frame.scrolled).toBe(120);
+          expect(frame.headerShift).toBeLessThanOrEqual(1);
+          expect(frame.pageShift).toBe(0);
+        }
+        const layout = await page.evaluate(() => ({
+          height: document.documentElement.scrollHeight,
+          overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        }));
+        expect(layout.overflow, `${section} at ${size.width}px`).toBeLessThanOrEqual(0);
+        heights[count].push(layout.height);
+      }
+    }
+    expect(heights[120]).toEqual(heights[60]);
   }
 });

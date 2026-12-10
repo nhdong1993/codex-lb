@@ -159,4 +159,33 @@ describe("UpstreamTimeoutSettings", () => {
     expect(screen.queryByText(/Inherited from environment/)).not.toBeInTheDocument();
     expect(screen.queryByText(/^Default \(/)).not.toBeInTheDocument();
   });
+
+  it("keeps a draft across unrelated saves, resets it on request, and re-seeds it after a timeout save", async () => {
+    const user = userEvent.setup();
+    const settings = settingsWithProvenance();
+    const ui = (next: DashboardSettings) => <UpstreamTimeoutSettings settings={next} busy={false} onSave={vi.fn()} />;
+    const { rerender } = render(ui(settings));
+    const connect = () => screen.getByRole("spinbutton", { name: "Upstream connect timeout" });
+    expect(screen.getByRole("button", { name: "Reset" })).toBeDisabled();
+
+    await user.type(connect(), "12");
+    rerender(ui({ ...settings, version: (settings.version ?? 0) + 1, showResetCreditBadges: !settings.showResetCreditBadges }));
+    expect(connect()).toHaveValue(12);
+
+    await user.click(screen.getByRole("button", { name: "Reset" }));
+    expect(connect()).toHaveValue(null);
+
+    await user.type(connect(), "12");
+    await user.type(screen.getByRole("spinbutton", { name: "Stream idle timeout" }), "900");
+    rerender(
+      ui(
+        settingsWithProvenance(
+          { upstreamConnectTimeoutSeconds: 15 },
+          { upstream_connect_timeout_seconds: { source: "dashboard", envValue: 8, default: 8 } },
+        ),
+      ),
+    );
+    expect(connect()).toHaveValue(15);
+    expect(screen.getByRole("spinbutton", { name: "Stream idle timeout" })).toHaveValue(900);
+  });
 });

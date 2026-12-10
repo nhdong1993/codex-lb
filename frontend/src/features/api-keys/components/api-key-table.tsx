@@ -20,7 +20,9 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { ApiKey, LimitRule, LimitType } from "@/features/api-keys/schemas";
+import { PaginationControls } from "@/features/dashboard/components/filters/pagination-controls";
 import { useDateDisplayFormatStore, type DateDisplayFormat } from "@/hooks/use-date-format";
+import { usePagedRows } from "@/hooks/use-paged-rows";
 import { formatCompactNumber, formatCurrency, formatTimeLong } from "@/utils/formatters";
 
 function formatExpiry(value: string | null, neverLabel: string, displayFormat: DateDisplayFormat): string {
@@ -105,13 +107,15 @@ export type ApiKeyTableProps = {
 export function ApiKeyTable({ keys, busy, onEdit, onDelete, onRegenerate }: ApiKeyTableProps) {
   const { t } = useTranslation();
   const dateDisplayFormat = useDateDisplayFormatStore((state) => state.dateDisplayFormat);
+  const paged = usePagedRows(keys);
   if (keys.length === 0) {
     return <EmptyState icon={KeyRound} title={t("apiKeys.table.empty")} />;
   }
 
   return (
-    <div className="overflow-x-auto rounded-xl border">
-    <Table className="table-fixed">
+    <div className="space-y-2">
+    <div className="overflow-hidden rounded-xl border">
+    <Table className="min-w-[64rem] table-fixed" containerClassName="scroll-frame">
       <TableHeader>
         <TableRow>
           <TableHead className="w-[20%] min-w-[12rem] pl-4 text-[11px] uppercase tracking-wider text-muted-foreground/80">{t("apiKeys.table.name")}</TableHead>
@@ -126,7 +130,7 @@ export function ApiKeyTable({ keys, busy, onEdit, onDelete, onRegenerate }: ApiK
         </TableRow>
       </TableHeader>
       <TableBody>
-        {keys.map((apiKey) => {
+        {paged.rows.map((apiKey) => {
           const models = apiKey.allowedModels?.join(", ") || t("common.options.all");
           const trafficClass = apiKey.trafficClass === "opportunistic" ? t("common.traffic.opportunistic") : t("common.traffic.foreground");
 
@@ -174,6 +178,8 @@ export function ApiKeyTable({ keys, busy, onEdit, onDelete, onRegenerate }: ApiK
         })}
       </TableBody>
     </Table>
+    </div>
+    {paged.pagination ? <PaginationControls {...paged.pagination} /> : null}
     </div>
   );
 }

@@ -269,4 +269,23 @@ describe("DataRetentionSettings", () => {
     expect(screen.getByLabelText("Usage history retention days")).toBeDisabled();
     expect(screen.getByRole("button", { name: "Save retention" })).toBeDisabled();
   });
+
+  it("re-seeds only the saved field", async () => {
+    const user = userEvent.setup();
+    const ui = (days: number | null) => (
+      <DataRetentionSettings
+        settings={{ ...baseSettings, requestLogRetentionOverrideDays: days }}
+        busy={false}
+        onSave={vi.fn()}
+      />
+    );
+    const { rerender } = render(ui(30));
+
+    await user.clear(screen.getByLabelText("Usage history retention days"));
+    await user.type(screen.getByLabelText("Usage history retention days"), "90");
+    rerender(ui(60));
+
+    expect(screen.getByLabelText("Request log retention days")).toHaveValue(60);
+    expect(screen.getByLabelText("Usage history retention days")).toHaveValue(90);
+  });
 });

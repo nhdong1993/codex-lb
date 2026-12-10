@@ -13,7 +13,7 @@ Clients can use `/v1/responses` or `/backend-api/codex/responses`, with or witho
 
 The provider must actually serve WebSocket on its Responses endpoint; HTTP/SSE streaming is insufficient.
 
-1. Open **Settings → Advanced settings → Model sources** and edit the source.
+1. Open **Settings → Advanced → Models → Model sources** and edit the source.
 2. Enable **Responses WebSocket**, **Responses** and **Streaming** for its model.
 3. Save. For `https://provider.example/v1`, the proxy connects to `wss://provider.example/v1/responses` using the configured source credential.
 

@@ -1,4 +1,5 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
@@ -49,7 +50,21 @@ describe("ModelSourcesSettings context window warning", () => {
     );
     renderWithProviders(<ModelSourcesSettings />);
 
-    expect(await screen.findByText("http/old")).toBeInTheDocument();
-    expect(screen.queryByText(/No context window set/)).not.toBeInTheDocument();
+    await userEvent.setup().click(await screen.findByRole("button", { name: "View ch-relay model source" }));
+    expect(within(screen.getByRole("dialog", { name: "ch-relay" })).getByText("http/old")).toBeInTheDocument();
+    expect(screen.queryByText(/No explicit context window set/)).not.toBeInTheDocument();
+  });
+
+  it("shows the warning, address and models to read-only sessions in the details dialog", async () => {
+    const source = sourceWithModels([{ model: "http/gpt-6-astra", contextWindow: null, isEnabled: true }]);
+    serveSources(source);
+    renderWithProviders(<ModelSourcesSettings disabled />);
+
+    await userEvent.setup().click(await screen.findByRole("button", { name: "View ch-relay model source" }));
+
+    const dialog = within(screen.getByRole("dialog", { name: "ch-relay" }));
+    expect(dialog.getByText(source.baseUrl)).toBeInTheDocument();
+    expect(dialog.getByText("http/gpt-6-astra")).toBeInTheDocument();
+    expect(dialog.getByText(/No explicit context window set for http\/gpt-6-astra/)).toBeInTheDocument();
   });
 });

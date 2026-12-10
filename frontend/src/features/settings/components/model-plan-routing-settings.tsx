@@ -5,7 +5,9 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useModels } from "@/features/api-keys/hooks/use-models";
+import { PaginationControls } from "@/features/dashboard/components/filters/pagination-controls";
 import { AccountRoutingPlanSchema, type ModelPlanRoutingPolicies } from "@/features/settings/schemas";
+import { usePagedRows } from "@/hooks/use-paged-rows";
 
 export function ModelPlanRoutingSettings({
   policies,
@@ -20,6 +22,7 @@ export function ModelPlanRoutingSettings({
   const models = useModels();
   const [model, setModel] = useState("");
   const [plans, setPlans] = useState<ModelPlanRoutingPolicies[string]>(["free"]);
+  const paged = usePagedRows(Object.entries(policies));
   const nativeIds = new Set(
     models.data?.filter((item) => !item.sourceOnly && !item.imageOnly).map((item) => item.id),
   );
@@ -45,7 +48,8 @@ export function ModelPlanRoutingSettings({
         <p className="text-sm font-medium">{t("settings.routing.modelPlans.title")}</p>
         <p className="text-xs text-muted-foreground">{t("settings.routing.modelPlans.description")}</p>
       </div>
-      {Object.entries(policies).map(([id, allowed]) => (
+      <div className="scroll-frame space-y-2">
+      {paged.rows.map(([id, allowed]) => (
         <div key={id} className="flex flex-wrap items-center gap-2 rounded-md border p-2 text-xs">
           <span className="min-w-0 flex-1 break-all font-mono">{id}</span>
           <span>{allowed.join(", ")}</span>
@@ -80,6 +84,8 @@ export function ModelPlanRoutingSettings({
           </Button>
         </div>
       ))}
+      </div>
+      {paged.pagination ? <PaginationControls {...paged.pagination} /> : null}
       {Object.keys(policies).length === 0 && (
         <p className="text-xs text-muted-foreground">{t("settings.routing.modelPlans.empty")}</p>
       )}

@@ -35,8 +35,8 @@ export function PaginationControls({
   const rangeEnd = Math.min(offset + limit, total);
 
   return (
-    <div className="flex items-center gap-2 text-xs">
-      <span className="text-muted-foreground">{t("dashboard.pagination.rows")}</span>
+    <div className="flex flex-wrap items-center justify-end gap-1 text-xs sm:gap-2">
+      <span className="max-sm:sr-only text-muted-foreground">{t("dashboard.pagination.rows")}</span>
       <Select value={String(limit)} onValueChange={(value) => onLimitChange(Number(value))}>
         <SelectTrigger size="sm" className="w-20">
           <SelectValue />
@@ -50,7 +50,8 @@ export function PaginationControls({
         </SelectContent>
       </Select>
 
-      <span className="tabular-nums text-muted-foreground">
+      {/* Its own line on phones, so a longer total never adds one. */}
+      <span className="tabular-nums text-muted-foreground max-sm:order-first max-sm:basis-full max-sm:text-right">
         {t("dashboard.pagination.range", { start: rangeStart, end: rangeEnd, total })}
       </span>
 

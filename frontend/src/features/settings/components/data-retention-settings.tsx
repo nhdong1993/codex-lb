@@ -1,9 +1,9 @@
-import { useState } from "react";
 import { DatabaseZap } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useSeededDraft } from "@/features/settings/hooks/use-seeded-draft";
 import { buildSettingsUpdateRequest } from "@/features/settings/payload";
 import type { DashboardSettings, SettingsUpdateRequest } from "@/features/settings/schemas";
 
@@ -50,10 +50,10 @@ function overrideToInput(override: number | null): string {
 
 export function DataRetentionSettings({ settings, busy, onSave }: DataRetentionSettingsProps) {
   const { t } = useTranslation();
-  const [requestLogDays, setRequestLogDays] = useState(overrideToInput(settings.requestLogRetentionOverrideDays));
-  const [usageHistoryDays, setUsageHistoryDays] = useState(
-    overrideToInput(settings.usageHistoryRetentionOverrideDays),
-  );
+  const [{ requestLogDays, usageHistoryDays }, updateDraft] = useSeededDraft({
+    requestLogDays: overrideToInput(settings.requestLogRetentionOverrideDays),
+    usageHistoryDays: overrideToInput(settings.usageHistoryRetentionOverrideDays),
+  });
 
   const parsedRequestLog = parseOverride(requestLogDays, REQUEST_LOG_FLOOR_DAYS);
   const parsedUsageHistory = parseOverride(usageHistoryDays, USAGE_HISTORY_FLOOR_DAYS);
@@ -120,7 +120,7 @@ export function DataRetentionSettings({ settings, busy, onSave }: DataRetentionS
                     className="h-7 px-2.5 text-xs"
                     disabled={busy}
                     aria-pressed={selected}
-                    onClick={() => setRequestLogDays(String(days))}
+                    onClick={() => updateDraft({ requestLogDays: String(days) })}
                   >
                     {t("settings.retention.requestLogs.presetButton", { days })}
                   </Button>
@@ -151,7 +151,7 @@ export function DataRetentionSettings({ settings, busy, onSave }: DataRetentionS
                 value={requestLogDays}
                 disabled={busy}
                 placeholder={t("settings.retention.inheritPlaceholder")}
-                onChange={(event) => setRequestLogDays(event.target.value)}
+                onChange={(event) => updateDraft({ requestLogDays: event.target.value })}
                 className="h-8 w-24 text-xs"
                 aria-label={t("settings.retention.requestLogs.ariaLabel")}
               />
@@ -178,7 +178,7 @@ export function DataRetentionSettings({ settings, busy, onSave }: DataRetentionS
                 value={usageHistoryDays}
                 disabled={busy}
                 placeholder={t("settings.retention.inheritPlaceholder")}
-                onChange={(event) => setUsageHistoryDays(event.target.value)}
+                onChange={(event) => updateDraft({ usageHistoryDays: event.target.value })}
                 className="h-8 w-24 text-xs"
                 aria-label={t("settings.retention.usageHistory.ariaLabel")}
               />

@@ -4,7 +4,7 @@ The contract is [spec.md](spec.md). This capability serves Responses WebSocket c
 
 ## Configuration and example
 
-In **Settings → Advanced settings → Model sources**, enable **Responses WebSocket** together with **Responses** and model **Streaming**. The management API field is `supportsResponsesWebsocket`; omission on PATCH preserves the value. Setting it true while Responses is false is rejected. Selecting WebSocket in the dashboard also enables the dependencies; disabling either dependency clears the checkbox.
+In **Settings → Advanced → Models → Model sources**, enable **Responses WebSocket** together with **Responses** and model **Streaming**. The management API field is `supportsResponsesWebsocket`; omission on PATCH preserves the value. Setting it true while Responses is false is rejected. Selecting WebSocket in the dashboard also enables the dependencies; disabling either dependency clears the checkbox.
 
 A source with base URL `https://provider.example/custom/v1` and public alias `team/model` pointing to `provider-model` connects to `wss://provider.example/custom/v1/responses`. Only that source's API key is sent upstream. Both `/v1/responses` and `/backend-api/codex/responses` support explicit trailing slashes.
 

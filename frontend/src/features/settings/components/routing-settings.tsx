@@ -1,4 +1,3 @@
-import { useReducer } from "react";
 import { Route, Zap } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -14,17 +13,21 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { AccountSummary } from "@/features/accounts/schemas";
+import { PaginationControls } from "@/features/dashboard/components/filters/pagination-controls";
 import type { ModelSource } from "@/features/model-sources/schemas";
 import { ModelPlanRoutingSettings } from "@/features/settings/components/model-plan-routing-settings";
 import { InheritBadge } from "@/features/settings/components/inherit-badge";
 import { SubscriptionOverflowSettings } from "@/features/settings/components/subscription-overflow-settings";
+import { useSeededDraft } from "@/features/settings/hooks/use-seeded-draft";
 import { buildSettingsUpdateRequest } from "@/features/settings/payload";
 import type {
   AdditionalQuotaRoutingPolicy,
   DashboardSettings,
   SettingsUpdateRequest,
 } from "@/features/settings/schemas";
+import { usePagedRows } from "@/hooks/use-paged-rows";
 import { formatCompactAccountId } from "@/utils/account-identifiers";
 import { isSingleAccountRoutingSelectable } from "@/utils/account-status";
 import { cn } from "@/lib/utils";
@@ -84,6 +87,9 @@ export type RoutingSettingsProps = {
   busy: boolean;
   onSave: (payload: SettingsUpdateRequest) => Promise<void>;
 };
+
+const ROUTING_TABS = ["strategy", "capacity", "affinity", "warmup"] as const;
+const ROUTING_PANEL_CLASS = "divide-y rounded-lg border data-[state=inactive]:hidden";
 
 const EMPTY_ACCOUNTS: AccountSummary[] = [];
 
@@ -152,13 +158,6 @@ function createRoutingSettingsDraft(settings: DashboardSettings): RoutingSetting
     additionalQuotaKey: "",
     additionalQuotaPolicy: "inherit",
   };
-}
-
-function routingSettingsDraftReducer(
-  state: RoutingSettingsDraft,
-  patch: Partial<RoutingSettingsDraft>,
-): RoutingSettingsDraft {
-  return { ...state, ...patch };
 }
 
 function parseNonnegativeInteger(value: string): number | null {
@@ -243,11 +242,7 @@ export function RoutingSettings({
   onSave,
 }: RoutingSettingsProps) {
   const { t } = useTranslation();
-  const [draft, updateDraft] = useReducer(
-    routingSettingsDraftReducer,
-    settings,
-    createRoutingSettingsDraft,
-  );
+  const [draft, updateDraft] = useSeededDraft(createRoutingSettingsDraft(settings));
 
   const save = (patch: Partial<SettingsUpdateRequest>) =>
     void onSave(buildSettingsUpdateRequest(settings, patch));
@@ -465,6 +460,7 @@ export function RoutingSettings({
       return rows;
     }, []),
   ];
+  const pagedQuotaRows = usePagedRows(additionalQuotaRows);
   const parsedStickyPrimaryThreshold = Number.parseFloat(draft.stickyPrimaryThreshold);
   const stickyPrimaryThresholdValid =
     Number.isFinite(parsedStickyPrimaryThreshold) &&
@@ -507,38 +503,15 @@ export function RoutingSettings({
           </div>
         </div>
 
-        <div className="divide-y rounded-lg border">
-          <div className="space-y-3 p-3">
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <p className="text-sm font-medium">{t("settings.routing.warmupModel.label")}</p>
-                <p className="text-xs text-muted-foreground">
-                  {t("settings.routing.warmupModel.description")}
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <Input
-                value={draft.warmupModel}
-                disabled={busy}
-                maxLength={WARMUP_MODEL_MAX_LENGTH}
-                onChange={(event) => updateDraft({ warmupModel: event.target.value })}
-                className="h-8 text-xs"
-                aria-label={t("settings.routing.warmupModel.label")}
-              />
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-8 text-xs sm:w-24"
-                disabled={busy || !warmupModelChanged || !warmupModelValid}
-                onClick={() => void save({ warmupModel: draft.warmupModel.trim() })}
-              >
-                {t("settings.routing.warmupModel.save")}
-              </Button>
-            </div>
-          </div>
-
+        <Tabs defaultValue="strategy">
+          <TabsList aria-label={t("settings.routing.title")} className="overflow-x-auto">
+            {ROUTING_TABS.map((value) => (
+              <TabsTrigger key={value} value={value} className="whitespace-nowrap">
+                {t(`settings.routing.tabs.${value}`)}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          <TabsContent value="strategy" forceMount className={ROUTING_PANEL_CLASS}>
           <div className="flex items-center justify-between gap-4 p-3">
             <div>
               <p className="text-sm font-medium">{t("settings.routing.upstream.label")}</p>
@@ -674,7 +647,8 @@ export function RoutingSettings({
               <p className="text-xs text-muted-foreground">{t("settings.routing.additionalQuota.description")}</p>
             </div>
             <div className="space-y-2">
-              {additionalQuotaRows.map(({ quotaKey, label, policy, hasOverride }) => (
+              <div className="scroll-frame space-y-2">
+              {pagedQuotaRows.rows.map(({ quotaKey, label, policy, hasOverride }) => (
                 <div key={quotaKey} className="flex flex-col gap-2 sm:flex-row sm:items-center">
                   <div className="min-w-0 flex-1 truncate rounded-md border bg-muted/20 px-2 py-1.5 text-xs">
                     {label}
@@ -713,6 +687,8 @@ export function RoutingSettings({
                   ) : null}
                 </div>
               ))}
+              </div>
+              {pagedQuotaRows.pagination ? <PaginationControls {...pagedQuotaRows.pagination} /> : null}
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                 <Input
                   value={draft.additionalQuotaKey}
@@ -876,7 +852,8 @@ export function RoutingSettings({
               ) : null}
             </div>
           ) : null}
-
+          </TabsContent>
+          <TabsContent value="capacity" forceMount className={ROUTING_PANEL_CLASS}>
           <div className="space-y-3 p-3">
             <div>
               <p className="text-sm font-medium">{t("settings.routing.overload.title")}</p>
@@ -1168,7 +1145,8 @@ export function RoutingSettings({
               {t("settings.routing.accountCapacity.save")}
             </Button>
           </div>
-
+          </TabsContent>
+          <TabsContent value="affinity" forceMount className={ROUTING_PANEL_CLASS}>
           <div className="space-y-2 p-3">
             <div className="flex items-center justify-between gap-4">
               <div>
@@ -1185,6 +1163,43 @@ export function RoutingSettings({
             <p className="text-xs text-muted-foreground">
               {t("settings.routing.stickyThreads.hardAffinityNote")}
             </p>
+          </div>
+
+          <div className="flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="text-sm font-medium">{t("settings.routing.promptCacheTtl.label")}</p>
+              <p className="text-xs text-muted-foreground">
+                {t("settings.routing.promptCacheTtl.description")}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Input
+                aria-label={t("settings.routing.promptCacheTtl.label")}
+                type="number"
+                min={1}
+                step={1}
+                inputMode="numeric"
+                value={draft.cacheAffinityTtl}
+                disabled={busy}
+                onChange={(event) => updateDraft({ cacheAffinityTtl: event.target.value })}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && cacheAffinityTtlChanged) {
+                    void save({ openaiCacheAffinityMaxAgeSeconds: parsedCacheAffinityTtl });
+                  }
+                }}
+                className="h-8 w-28 text-xs"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-8 text-xs"
+                disabled={busy || !cacheAffinityTtlChanged}
+                onClick={() => void save({ openaiCacheAffinityMaxAgeSeconds: parsedCacheAffinityTtl })}
+              >
+                {t("settings.routing.promptCacheTtl.save")}
+              </Button>
+            </div>
           </div>
 
           <div className="space-y-1 p-3">
@@ -1375,6 +1390,38 @@ export function RoutingSettings({
               </SelectContent>
             </Select>
           </div>
+          </TabsContent>
+          <TabsContent value="warmup" forceMount className={ROUTING_PANEL_CLASS}>
+          <div className="space-y-3 p-3">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-medium">{t("settings.routing.warmupModel.label")}</p>
+                <p className="text-xs text-muted-foreground">
+                  {t("settings.routing.warmupModel.description")}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Input
+                value={draft.warmupModel}
+                disabled={busy}
+                maxLength={WARMUP_MODEL_MAX_LENGTH}
+                onChange={(event) => updateDraft({ warmupModel: event.target.value })}
+                className="h-8 text-xs"
+                aria-label={t("settings.routing.warmupModel.label")}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-8 text-xs sm:w-24"
+                disabled={busy || !warmupModelChanged || !warmupModelValid}
+                onClick={() => void save({ warmupModel: draft.warmupModel.trim() })}
+              >
+                {t("settings.routing.warmupModel.save")}
+              </Button>
+            </div>
+          </div>
 
           <div className="space-y-4 p-3">
             {/* --- Section header --- */}
@@ -1562,45 +1609,8 @@ export function RoutingSettings({
                 </div>
               </>
           </div>
-
-          <div className="flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <p className="text-sm font-medium">{t("settings.routing.promptCacheTtl.label")}</p>
-              <p className="text-xs text-muted-foreground">
-                {t("settings.routing.promptCacheTtl.description")}
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <Input
-                aria-label={t("settings.routing.promptCacheTtl.label")}
-                type="number"
-                min={1}
-                step={1}
-                inputMode="numeric"
-                value={draft.cacheAffinityTtl}
-                disabled={busy}
-                onChange={(event) => updateDraft({ cacheAffinityTtl: event.target.value })}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && cacheAffinityTtlChanged) {
-                    void save({ openaiCacheAffinityMaxAgeSeconds: parsedCacheAffinityTtl });
-                  }
-                }}
-                className="h-8 w-28 text-xs"
-              />
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-8 text-xs"
-                disabled={busy || !cacheAffinityTtlChanged}
-                onClick={() => void save({ openaiCacheAffinityMaxAgeSeconds: parsedCacheAffinityTtl })}
-              >
-                {t("settings.routing.promptCacheTtl.save")}
-              </Button>
-            </div>
-          </div>
-
-        </div>
+          </TabsContent>
+        </Tabs>
       </div>
     </section>
   );

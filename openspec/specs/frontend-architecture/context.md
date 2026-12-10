@@ -16,42 +16,40 @@ interaction away.
 
 - **Core vs Advanced split.** Nav: Dashboard, Reports, Accounts, APIs,
   Settings are core; Automations (scheduled warm-up jobs) is the only advanced
-  destination today. Settings: Appearance, Import, Guest Access, Password,
-  Session, TOTP, and API Keys stay flat; Routing tuning, Upstream Proxy pools,
-  Model Sources, Firewall, Quota Planner, and Sticky Sessions collapse into
-  the Advanced group.
+  destination today. The Settings section navigation has the same split:
+  General, Access, and API keys under Basics; Routing, Reliability, Network,
+  Models, Quota planner, Sessions, and Data under Advanced.
 - **One-item Advanced menu is intentional, not over-engineering.** The menu is
   the mandated landing zone for future power features per PRINCIPLES.md P3: a
   new page-level destination defaults to the Advanced menu unless a spec
   explicitly designates it core.
-- **Advanced sections fetch on expand, not on page load — intentional.** The
-  Advanced settings group unmounts its children while collapsed (Radix
-  Collapsible default, no `forceMount`). Sections that issue queries on mount
-  (firewall entries, quota planner, sticky sessions, model sources) therefore
-  do not fire network requests when an operator merely opens `/settings`; the
-  requests fire on the first expand. This trims first-paint work for the
-  common path and must not be flagged as a data-loading regression.
+- **Settings sections fetch on first visit, not on page load — intentional.** A
+  section mounts when it is first opened, then stays mounted so drafts survive.
+  Sections that issue queries on mount (API keys, firewall entries, quota
+  planner, sticky sessions) therefore do not fire network requests when an
+  operator merely opens `/settings`. This trims first-paint work for the common
+  path and must not be flagged as a data-loading regression.
 - **Arrays stay in `app-header.tsx`.** `CORE_NAV_ITEMS` and
   `ADVANCED_NAV_ITEMS` are flat `as const` arrays in the header component (no
   separate nav-items module); the CI simplicity budget manifest
   (`.github/simplicity-budgets.toml`, `[core_nav]`) points at this file.
 - **No new routes.** `/automations` deep links stay as-is. The legacy
   `/firewall` compatibility route redirects to `/settings?advanced=1#firewall`
-  so Advanced expands and the firewall section is in view; plain `/settings`
-  stays collapsed by default. Regression tests cover both.
+  so the Network section opens with the firewall card in view; plain `/settings`
+  opens General. Regression tests cover both.
 
 ### Example
 
-A read-only guest opens `/settings`: they see Appearance, Import, and API Keys
-cards plus a collapsed "Advanced settings" row. No firewall/quota/sticky-session
-requests have been issued. One click on the row mounts all six advanced
-sections with their controls disabled by the existing `canWrite` gating.
+A read-only guest opens `/settings`: they see the General cards and a section
+navigation without Access. No API-key, firewall, quota, or sticky-session requests
+have been issued. Opening Network mounts its cards with their controls disabled by
+the existing `canWrite` gating.
 
 ### Testing notes
 
-- Tests that asserted advanced sections on load (settings-page unit test,
-  firewall integration flow, header Automations link) expand/open first —
-  asserting through the same one-interaction path an operator uses.
+- Tests of advanced surfaces (settings-page unit test, firewall integration
+  flow, header Automations link) open the section or menu first — asserting
+  through the same one-interaction path an operator uses.
 - The accounts reset-credits badge stays on the core Accounts item in both
   desktop and mobile navs.
 

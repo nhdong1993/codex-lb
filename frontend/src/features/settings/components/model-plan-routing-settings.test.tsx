@@ -172,4 +172,25 @@ describe("ModelPlanRoutingSettings", () => {
     expect(onSave).toHaveBeenCalledTimes(2);
     expect(onSave).toHaveBeenLastCalledWith({ "retired-native": ["free", "plus"] });
   });
+
+  it("edits and removes a policy on the second page without losing the first page", async () => {
+    mockCatalog();
+    const user = userEvent.setup();
+    const policies: ModelPlanRoutingPolicies = Object.fromEntries(
+      Array.from({ length: 26 }, (_, index) => [`model-${String(index + 1).padStart(2, "0")}`, ["free"]]),
+    );
+    const { onSave } = renderEditor(policies);
+    expect(screen.queryByRole("button", { name: "Edit plans for model-26" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Next page" }));
+    await user.click(screen.getByRole("button", { name: "Edit plans for model-26" }));
+    await user.click(screen.getByRole("checkbox", { name: "plus" }));
+    await user.click(saveButton());
+    expect(onSave).toHaveBeenLastCalledWith({ ...policies, "model-26": ["free", "plus"] });
+
+    await user.click(screen.getByRole("button", { name: "Remove plans for model-26" }));
+    expect(onSave).toHaveBeenLastCalledWith(
+      Object.fromEntries(Object.entries(policies).filter(([id]) => id !== "model-26")),
+    );
+  });
 });

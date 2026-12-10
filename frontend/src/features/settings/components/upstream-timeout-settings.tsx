@@ -1,10 +1,10 @@
-import { useState } from "react";
 import { Timer } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { InheritBadge } from "@/features/settings/components/inherit-badge";
+import { useSeededDraft } from "@/features/settings/hooks/use-seeded-draft";
 import { buildSettingsUpdateRequest } from "@/features/settings/payload";
 import type { DashboardSettings, SettingsUpdateRequest } from "@/features/settings/schemas";
 
@@ -89,7 +89,9 @@ function inheritedValue(settings: DashboardSettings, field: TimeoutField, name: 
 
 export function UpstreamTimeoutSettings({ settings, busy, onSave }: UpstreamTimeoutSettingsProps) {
   const { t } = useTranslation();
-  const [draft, setDraft] = useState<Draft>(() => initialDraft(settings));
+  const saved = initialDraft(settings);
+  const [draft, updateDraft] = useSeededDraft(saved);
+  const edited = TIMEOUT_FIELDS.some(({ field }) => draft[field] !== saved[field]);
 
   const parsed = Object.fromEntries(
     TIMEOUT_FIELDS.map(({ field }) => [field, parseSeconds(draft[field], field)]),
@@ -163,7 +165,7 @@ export function UpstreamTimeoutSettings({ settings, busy, onSave }: UpstreamTime
                   value={draft[field]}
                   disabled={busy}
                   placeholder={String(settings[field])}
-                  onChange={(event) => setDraft((current) => ({ ...current, [field]: event.target.value }))}
+                  onChange={(event) => updateDraft({ [field]: event.target.value })}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && canSave) {
                       save();
@@ -200,11 +202,20 @@ export function UpstreamTimeoutSettings({ settings, busy, onSave }: UpstreamTime
           </div>
         ))}
 
-        <div className="flex justify-end">
+        <div className="sticky bottom-(--status-bar-height) z-10 flex justify-end gap-2 border-t bg-card py-2">
           <Button
             type="button"
             size="sm"
             variant="outline"
+            className="h-8 text-xs"
+            disabled={busy || !edited}
+            onClick={() => updateDraft(saved)}
+          >
+            {t("common.actions.reset")}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
             className="h-8 text-xs"
             disabled={busy || !canSave}
             onClick={save}
