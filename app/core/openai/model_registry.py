@@ -45,6 +45,8 @@ class UpstreamModel:
     source_kind: str = MODEL_SOURCE_KIND_SUBSCRIPTION
     source_id: str | None = None
     raw: dict[str, JsonValue] = field(default_factory=dict, hash=False, compare=False)
+    auto_compact_token_limit_inherited: bool = False
+    max_context_window_explicit: bool = False
 
 
 @dataclass

@@ -28,6 +28,9 @@ def _normalize_weekly_pace_working_days(value: str | None) -> str | None:
     return ",".join(str(day) for day in days)
 
 
+_MAX_CLIENT_INSTALL_VERSION = 2_147_483_647
+
+
 class AdditionalQuotaPolicy(DashboardModel):
     quota_key: str
     display_label: str
@@ -54,6 +57,7 @@ class DashboardSettingsResponse(DashboardModel):
     sticky_threads_enabled: bool
     upstream_stream_transport: str = Field(pattern=r"^(auto|http|websocket)$")
     prohibit_fast_mode: bool
+    min_client_install_version: int = Field(default=0, ge=0, le=_MAX_CLIENT_INSTALL_VERSION)
     http_downstream_transport_policy: str = Field(pattern=_HTTP_DOWNSTREAM_TRANSPORT_POLICY_PATTERN)
     proxy_account_response_create_limit: int = Field(ge=0)
     proxy_account_response_create_limit_environment_value: int = Field(ge=0)
@@ -175,6 +179,7 @@ class DashboardSettingsUpdateRequest(DashboardModel):
         pattern=r"^(auto|http|websocket)$",
     )
     prohibit_fast_mode: bool | None = None
+    min_client_install_version: int | None = Field(default=None, ge=0, le=_MAX_CLIENT_INSTALL_VERSION)
     http_downstream_transport_policy: str | None = Field(
         default=None,
         pattern=_HTTP_DOWNSTREAM_TRANSPORT_POLICY_PATTERN,

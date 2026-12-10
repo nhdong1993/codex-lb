@@ -48,28 +48,58 @@ export function SourceToolForwardingFields({ draft, updateDraft, lockedToolTypes
         {SOURCE_TOOL_TYPES.map((type) => {
           const locked = lockedToolTypes?.[type] ?? false;
           const label = t(TOOL_TYPE_TEXT[type].labelKey);
+          const state = draft.toolTypeStates[type];
+          const showReset = !locked && state !== "inherit";
           return (
-            <label key={type} className="flex items-start gap-2 rounded-md border p-2 text-sm">
-              <Checkbox
-                className="mt-0.5"
-                aria-label={label}
-                checked={draft.toolTypes[type]}
-                disabled={locked}
-                onCheckedChange={(checked) =>
-                  updateDraft({
-                    toolTypes: { ...draft.toolTypes, [type]: checked === true },
-                    ...(checked === true ? { supportsTools: true } : {}),
-                  })
-                }
-              />
-              <span>
-                <span className="block">{label}</span>
-                <span className="block font-mono text-xs text-muted-foreground">{TOOL_TYPE_TEXT[type].wireType}</span>
-                {locked ? (
-                  <span className="block text-xs text-muted-foreground">{t("modelSources.tools.locked")}</span>
-                ) : null}
-              </span>
-            </label>
+            <div key={type} className="flex items-start justify-between gap-2 rounded-md border p-2 text-sm">
+              <label className="flex cursor-pointer items-start gap-2">
+                <Checkbox
+                  className="mt-0.5"
+                  aria-label={label}
+                  checked={draft.toolTypes[type]}
+                  disabled={locked}
+                  onCheckedChange={(checked) =>
+                    updateDraft({
+                      toolTypes: { ...draft.toolTypes, [type]: checked === true },
+                      ...(checked === true ? { supportsTools: true } : {}),
+                    })
+                  }
+                />
+                <span>
+                  <span className="block">{label}</span>
+                  <span className="block font-mono text-xs text-muted-foreground">{TOOL_TYPE_TEXT[type].wireType}</span>
+                  {locked ? (
+                    <span className="block text-xs text-muted-foreground">{t("modelSources.tools.locked")}</span>
+                  ) : !draft.toolTypes[type] ? (
+                    <span className="block text-xs text-muted-foreground">
+                      {state === "disabled"
+                        ? t("modelSources.tools.disabledHint")
+                        : state === "excluded"
+                          ? t("modelSources.tools.excludedHint")
+                          : state === "mixed"
+                            ? t("modelSources.tools.mixedHint")
+                            : t("modelSources.tools.inheritHint")}
+                    </span>
+                  ) : null}
+                </span>
+              </label>
+              {showReset ? (
+                <button
+                  type="button"
+                  className="shrink-0 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                  aria-label={t("modelSources.tools.resetAutoAria", { tool: label })}
+                  onClick={() =>
+                    updateDraft({
+                      toolTypes: { ...draft.toolTypes, [type]: false },
+                      toolTypeStates: { ...draft.toolTypeStates, [type]: "inherit" },
+                      toolTypesTouched: { ...draft.toolTypesTouched, [type]: true },
+                    })
+                  }
+                >
+                  {t("modelSources.capabilities.resetToAuto")}
+                </button>
+              ) : null}
+            </div>
           );
         })}
       </div>

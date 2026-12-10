@@ -35,7 +35,7 @@ describe("ModelSourcesSettings context window warning", () => {
 
     expect(
       await screen.findByText(
-        "No context window set for http/gpt-6-astra. Codex is told this model accepts 128,000 tokens, so longer threads fail to compact. Set the real window in Edit.",
+        "No explicit context window set for http/gpt-6-astra. Matching registry models inherit their upstream window; unmatched models fall back to 128,000 tokens. Set a value in Edit only if you need to override or clamp it.",
       ),
     ).toBeInTheDocument();
   });

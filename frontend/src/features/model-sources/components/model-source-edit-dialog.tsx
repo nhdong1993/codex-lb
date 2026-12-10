@@ -28,6 +28,7 @@ import {
   parseNonNegativeFloat,
   parsePositiveInt,
   sourceToolTypeStates,
+  unanimousExtraExperimentalTools,
   type ModelRow,
   type ModelSourceDraft,
   type ModelSourceFormValues,
@@ -70,13 +71,17 @@ function getModelDraftChangeFlags(
     supportsVision: draft.supportsVision !== initialDraft.supportsVision,
     supportsReasoning:
       draft.supportsReasoning !== initialDraft.supportsReasoning ||
+      draft.reasoningState !== initialDraft.reasoningState ||
+      draft.reasoningTouched ||
       JSON.stringify(draft.reasoningEfforts) !== JSON.stringify(initialDraft.reasoningEfforts) ||
       draft.defaultReasoningEffort !== initialDraft.defaultReasoningEffort,
     toolTypes: Object.fromEntries(
-      SOURCE_TOOL_TYPES.filter((type) => draft.toolTypes[type] !== initialDraft.toolTypes[type]).map((type) => [
-        type,
-        draft.toolTypes[type],
-      ]),
+      SOURCE_TOOL_TYPES.filter(
+        (type) =>
+          draft.toolTypes[type] !== initialDraft.toolTypes[type] ||
+          draft.toolTypeStates[type] !== initialDraft.toolTypeStates[type] ||
+          draft.toolTypesTouched[type],
+      ).map((type) => [type, draft.toolTypes[type]]),
     ),
   };
 }
@@ -85,7 +90,7 @@ function hasAnyModelDraftChange(flags: ModelDraftChangeFlags): boolean {
   return Object.values(flags).some((flag) => (typeof flag === "boolean" ? flag : Object.keys(flag).length > 0));
 }
 
-// A row with no stored model takes every current source-wide setting.
+// A row with no stored model takes every unanimous source-wide setting.
 function newRowChangeFlags(draft: ModelSourceDraft): ModelDraftChangeFlags {
   return {
     contextWindow: true,
@@ -97,9 +102,34 @@ function newRowChangeFlags(draft: ModelSourceDraft): ModelDraftChangeFlags {
     supportsStreaming: true,
     supportsTools: true,
     supportsVision: true,
-    supportsReasoning: true,
-    toolTypes: draft.toolTypes,
+    supportsReasoning: draft.reasoningState !== "mixed",
+    toolTypes: Object.fromEntries(
+      SOURCE_TOOL_TYPES.filter(
+        (type) => draft.toolTypeStates[type] === "enabled" || draft.toolTypeStates[type] === "disabled",
+      ).map((type) => [type, draft.toolTypes[type]]),
+    ),
   };
+}
+
+// Seed an unmatched new row with an explicit experimental_supported_tools list
+// whenever every existing row declares an explicit experimental_supported_tools
+// list (even when it contains only dashboard-owned tools, so extra registry
+// entries such as ``tool_search`` stay excluded). Preserves unanimous extra
+// grants and list exclusions without turning exclusions into blanket disables.
+function seedNewRowToolMetadata(
+  draft: ModelSourceDraft,
+  existingModels: Pick<ModelSourceModel, "rawMetadataJson">[],
+): string | null {
+  const extraExperimental = unanimousExtraExperimentalTools(existingModels);
+  if (extraExperimental === null) return null;
+  const inheritTools = SOURCE_TOOL_TYPES.filter(
+    (type) => draft.toolTypeStates[type] === "inherit" || draft.toolTypeStates[type] === "mixed",
+  );
+  const metadata: Record<string, unknown> = { experimental_supported_tools: extraExperimental };
+  if (inheritTools.length > 0) {
+    metadata.inherit_tool_types = inheritTools;
+  }
+  return JSON.stringify(metadata);
 }
 
 function rowSignature(rows: ModelRow[]): string {
@@ -121,6 +151,22 @@ function buildModelInputs(
   draftChangeFlags: ModelDraftChangeFlags,
   existingModelsByName: Map<string, ModelSourceModel>,
 ): ModelSourceModelInput[] {
+  let newRowSeedComputed = false;
+  let newRowSeed: string | null = null;
+  let cachedNewRowFlags: ModelDraftChangeFlags | null = null;
+  const getNewRowSeed = (): string | null => {
+    if (!newRowSeedComputed) {
+      newRowSeedComputed = true;
+      newRowSeed = seedNewRowToolMetadata(draft, Array.from(existingModelsByName.values()));
+    }
+    return newRowSeed;
+  };
+  const getNewRowFlags = (): ModelDraftChangeFlags => {
+    if (cachedNewRowFlags === null) {
+      cachedNewRowFlags = newRowChangeFlags(draft);
+    }
+    return cachedNewRowFlags;
+  };
   return rows.map((row) => {
     const model = row.model.trim();
     const upstreamModel = row.upstreamModel.trim();
@@ -130,18 +176,37 @@ function buildModelInputs(
       (row.originModel ? existingModelsByName.get(row.originModel) : undefined) ??
       existingModelsByName.get(model) ??
       (upstreamModel ? existingModelsByName.get(upstreamModel) : undefined);
-    const flags = existingModel ? draftChangeFlags : newRowChangeFlags(draft);
+    const flags = existingModel ? draftChangeFlags : getNewRowFlags();
 
-    let rawMetadataJson = existingModel?.rawMetadataJson ?? null;
+    let rawMetadataJson = existingModel ? (existingModel.rawMetadataJson ?? null) : getNewRowSeed();
     if (flags.supportsReasoning) {
+      const resetReasoningToInherit = draft.reasoningState === "inherit" && draft.reasoningTouched;
       rawMetadataJson = mergeReasoningMetadata(
         rawMetadataJson,
         draft.supportsReasoning,
         draft.reasoningEfforts,
         draft.defaultReasoningEffort,
+        {
+          resetToInherit: resetReasoningToInherit,
+          explicitDisable: !resetReasoningToInherit && !draft.supportsReasoning && draft.reasoningState === "disabled",
+        },
       );
     }
-    rawMetadataJson = mergeToolTypeMetadata(rawMetadataJson, flags.toolTypes);
+    const resetToolsToInherit: Partial<SourceToolTypeFlags> = {};
+    const explicitDisableTools: Partial<SourceToolTypeFlags> = {};
+    for (const type of SOURCE_TOOL_TYPES) {
+      if (type in flags.toolTypes) {
+        if (draft.toolTypeStates[type] === "inherit" && draft.toolTypesTouched[type]) {
+          resetToolsToInherit[type] = true;
+        } else if (!draft.toolTypes[type] && draft.toolTypeStates[type] === "disabled") {
+          explicitDisableTools[type] = true;
+        }
+      }
+    }
+    rawMetadataJson = mergeToolTypeMetadata(rawMetadataJson, flags.toolTypes, {
+      explicitDisable: explicitDisableTools,
+      resetToInherit: resetToolsToInherit,
+    });
     rawMetadataJson = mergeSubagentMetadata(rawMetadataJson, row.subagentsAllowed);
     rawMetadataJson = mergeFastModeMetadata(rawMetadataJson, row.fastMode);
 

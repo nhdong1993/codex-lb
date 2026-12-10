@@ -13,7 +13,7 @@ from app.db.migrate import _build_alembic_config, check_schema_drift, run_upgrad
 pytestmark = pytest.mark.integration
 
 PARENT = "20260910_010000_merge_beta6_and_key_groups"
-HEAD = "20261011_020000_add_model_plan_routing_policies"
+HEAD = "20261210_000000_add_min_client_install_version"
 
 
 def test_reset_credit_migration_preserves_legacy_pins(tmp_path: Path) -> None:
@@ -43,9 +43,7 @@ def test_reset_credit_migration_preserves_legacy_pins(tmp_path: Path) -> None:
                 )
             )
         run_upgrade(url, "head", bootstrap_legacy=False)
-        assert ScriptDirectory.from_config(_build_alembic_config(url)).get_heads() == [
-            "20261031_000000_add_account_reserved_api_key"
-        ]
+        assert ScriptDirectory.from_config(_build_alembic_config(url)).get_heads() == [HEAD]
         assert check_schema_drift(url) == ()
         with engine.connect() as connection:
             row = connection.execute(

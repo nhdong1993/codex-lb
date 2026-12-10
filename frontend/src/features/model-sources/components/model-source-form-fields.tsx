@@ -183,36 +183,76 @@ export function ModelSourceFormFields({
       </div>
 
       <div className="grid gap-2 sm:grid-cols-2">
-	        {CAPABILITY_TOGGLES.map(([key, labelKey]) => (
-          <label key={key} className="flex items-center gap-2 rounded-md border p-2 text-sm">
-            <Checkbox
-              checked={draft[key]}
-              onCheckedChange={(checked) =>
-                updateDraft({
-                  [key]: checked === true,
-                  ...(key === "supportsResponsesWebsocket" && checked === true
-                    ? { supportsResponses: true, supportsStreaming: true }
-                    : {}),
-                  ...((key === "supportsResponses" || key === "supportsStreaming") && checked !== true
-                    ? { supportsResponsesWebsocket: false }
-                    : {}),
-                  ...(key === "supportsReasoning" && checked === true
-                    ? {
-                        reasoningEffortsInput:
-                          draft.reasoningEffortsInput || DEFAULT_REASONING_EFFORTS.join(", "),
-                        reasoningEfforts:
-                          draft.reasoningEfforts.length > 0
-                            ? draft.reasoningEfforts
-                            : DEFAULT_REASONING_EFFORTS,
-                        defaultReasoningEffort: draft.defaultReasoningEffort || "medium",
-                      }
-                    : {}),
-                })
-              }
-            />
-	            {t(labelKey)}
-          </label>
-        ))}
+        {CAPABILITY_TOGGLES.map(([key, labelKey]) => {
+          const label = t(labelKey);
+          const reasoningHint =
+            key === "supportsReasoning" && !draft.supportsReasoning
+              ? draft.reasoningState === "disabled"
+                ? t("modelSources.capabilities.reasoningDisabledHint")
+                : draft.reasoningState === "mixed"
+                  ? t("modelSources.capabilities.mixedHint")
+                  : t("modelSources.capabilities.reasoningInheritHint")
+              : null;
+          const showReasoningReset = key === "supportsReasoning" && draft.reasoningState !== "inherit";
+          return (
+            <div key={key} className="flex items-start justify-between gap-2 rounded-md border p-2 text-sm">
+              <label className="flex cursor-pointer items-start gap-2">
+                <Checkbox
+                  className="mt-0.5"
+                  aria-label={label}
+                  checked={draft[key]}
+                  onCheckedChange={(checked) =>
+                    updateDraft({
+                      [key]: checked === true,
+                      ...(key === "supportsResponsesWebsocket" && checked === true
+                        ? { supportsResponses: true, supportsStreaming: true }
+                        : {}),
+                      ...((key === "supportsResponses" || key === "supportsStreaming") && checked !== true
+                        ? { supportsResponsesWebsocket: false }
+                        : {}),
+                      ...(key === "supportsReasoning" && checked === true
+                        ? {
+                            reasoningEffortsInput:
+                              draft.reasoningEffortsInput || DEFAULT_REASONING_EFFORTS.join(", "),
+                            reasoningEfforts:
+                              draft.reasoningEfforts.length > 0
+                                ? draft.reasoningEfforts
+                                : DEFAULT_REASONING_EFFORTS,
+                            defaultReasoningEffort: draft.defaultReasoningEffort || "medium",
+                          }
+                        : {}),
+                    })
+                  }
+                />
+                <span>
+                  <span className="block">{label}</span>
+                  {reasoningHint ? (
+                    <span className="block text-xs text-muted-foreground">{reasoningHint}</span>
+                  ) : null}
+                </span>
+              </label>
+              {showReasoningReset ? (
+                <button
+                  type="button"
+                  className="shrink-0 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                  aria-label={t("modelSources.capabilities.resetReasoningAutoAria")}
+                  onClick={() =>
+                    updateDraft({
+                      supportsReasoning: false,
+                      reasoningState: "inherit",
+                      reasoningTouched: true,
+                      reasoningEffortsInput: "",
+                      reasoningEfforts: [],
+                      defaultReasoningEffort: "",
+                    })
+                  }
+                >
+                  {t("modelSources.capabilities.resetToAuto")}
+                </button>
+              ) : null}
+            </div>
+          );
+        })}
       </div>
 
       {draft.supportsReasoning ? (

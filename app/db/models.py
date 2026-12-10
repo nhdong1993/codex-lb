@@ -957,6 +957,12 @@ class DashboardSettings(Base):
         server_default=false(),
         nullable=False,
     )
+    min_client_install_version: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default=text("0"),
+        nullable=False,
+    )
     http_downstream_transport_policy: Mapped[str] = mapped_column(
         String,
         default="smart",

@@ -32,7 +32,7 @@ request = Request(
 )
 try:
     with build_opener(NoRedirect).open(request, timeout=30) as response:
-        catalog = json.load(response)
+        catalog = json.loads(response.read().decode("utf-8"))
 except HTTPError as exc:
     if exc.code == 403:
         sys.exit("Catalog download forbidden (HTTP 403); check HTTPS and proxy or firewall rules. "
@@ -96,13 +96,45 @@ config_path.write_text(config, encoding="utf-8")
 WINDOWS_CATALOG_SETUP = r"""
 $setup = $setupJson | ConvertFrom-Json
 $credential = ($auth | ConvertFrom-Json).OPENAI_API_KEY
+$useLegacyJson = $PSVersionTable.PSVersion.Major -lt 6
+if ($useLegacyJson) { Add-Type -AssemblyName System.Web.Extensions }
 try {
     $catalogResponse = Invoke-WebRequest -UseBasicParsing -Uri $setup.catalog_url `
         -Headers @{ Authorization = ('Bearer ' + $credential); Accept = 'application/json' } `
         -UserAgent 'codex-lb-installer/1.0' `
         -MaximumRedirection 0 -TimeoutSec 30
     if ([int]$catalogResponse.StatusCode -ne 200) { throw 'Unexpected catalog status' }
-    $catalog = $catalogResponse.Content | ConvertFrom-Json
+    $catalogText = $null
+    if ($null -ne $catalogResponse.RawContentStream) {
+        if ($catalogResponse.RawContentStream.CanSeek) { $catalogResponse.RawContentStream.Position = 0 }
+        $buffer = [IO.MemoryStream]::new()
+        try {
+            $catalogResponse.RawContentStream.CopyTo($buffer)
+            $catalogText = [Text.UTF8Encoding]::new($false).GetString($buffer.ToArray())
+        } finally {
+            $buffer.Dispose()
+        }
+    } else {
+        $catalogText = [string]$catalogResponse.Content
+    }
+    if ($useLegacyJson) {
+        $serializer = [Web.Script.Serialization.JavaScriptSerializer]::new()
+        $serializer.MaxJsonLength = [int]::MaxValue
+        $serializer.RecursionLimit = [int]::MaxValue
+        $catalog = $serializer.DeserializeObject($catalogText)
+    } else {
+        $sr = [IO.StringReader]::new($catalogText)
+        $jr = [Newtonsoft.Json.JsonTextReader]::new($sr)
+        try {
+            $jr.MaxDepth = $null
+            $jr.DateParseHandling = [Newtonsoft.Json.DateParseHandling]::None
+            $catalog = [Newtonsoft.Json.Linq.JToken]::ReadFrom($jr)
+            if ($jr.Read()) { throw 'Trailing JSON content' }
+        } finally {
+            $jr.Close()
+            $sr.Dispose()
+        }
+    }
 } catch {
     if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 403) {
         throw ('Catalog download forbidden (HTTP 403); check HTTPS and proxy or firewall rules. ' +
@@ -110,28 +142,81 @@ try {
     }
     throw 'Catalog download failed; check the key, endpoint, and server JSON catalog. Client files were not replaced.'
 }
-if ($null -eq $catalog -or $catalog.models -isnot [Array]) {
-    throw 'Invalid native model catalog; client files were not replaced.'
-}
-$models = @()
 $slugs = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-foreach ($entry in $catalog.models) {
-    if ($entry.slug -isnot [string] -or [string]::IsNullOrEmpty($entry.slug) -or -not $slugs.Add($entry.slug) `
-        -or $entry.visibility -cnotin @('list', 'hide') -or $entry.supported_in_api -isnot [bool] `
-        -or $entry.prefer_websockets -isnot [bool]) {
-        throw 'Invalid native model entry; client files were not replaced.'
+$listed = [Collections.Generic.List[string]]::new()
+if ($useLegacyJson) {
+    if ($catalog -isnot [Collections.Generic.IDictionary[string, object]] -or -not $catalog.ContainsKey('models')) {
+        throw 'Invalid native model catalog; client files were not replaced.'
     }
-    if ($entry.visibility -ceq 'list' -and $entry.supported_in_api) { $models += $entry }
+    $rawModels = $catalog['models']
+    if ($null -eq $rawModels -or $rawModels -isnot [Array]) {
+        throw 'Invalid native model catalog; client files were not replaced.'
+    }
+    $models = [Collections.Generic.List[object]]::new()
+    foreach ($entry in $rawModels) {
+        if ($entry -isnot [Collections.Generic.IDictionary[string, object]] `
+            -or -not $entry.ContainsKey('slug') -or -not $entry.ContainsKey('visibility') `
+            -or -not $entry.ContainsKey('supported_in_api') -or -not $entry.ContainsKey('prefer_websockets')) {
+            throw 'Invalid native model entry; client files were not replaced.'
+        }
+        $entrySlug = $entry['slug']
+        $entryVisibility = $entry['visibility']
+        $entrySupported = $entry['supported_in_api']
+        $entryPreferWs = $entry['prefer_websockets']
+        if ($entrySlug -isnot [string] -or [string]::IsNullOrEmpty($entrySlug) -or -not $slugs.Add($entrySlug) `
+            -or $entryVisibility -isnot [string] -or $entryVisibility -cnotin @('list', 'hide') `
+            -or $entrySupported -isnot [bool] -or $entryPreferWs -isnot [bool]) {
+            throw 'Invalid native model entry; client files were not replaced.'
+        }
+        if ($entryVisibility -ceq 'list' -and $entrySupported) {
+            [void]$models.Add($entry)
+            [void]$listed.Add($entrySlug)
+        }
+    }
+} else {
+    if ($catalog -isnot [Newtonsoft.Json.Linq.JObject] `
+        -or -not $catalog.ContainsKey('models') `
+        -or $catalog['models'] -isnot [Newtonsoft.Json.Linq.JArray]) {
+        throw 'Invalid native model catalog; client files were not replaced.'
+    }
+    $outModels = [Newtonsoft.Json.Linq.JArray]::new()
+    foreach ($entry in $catalog['models']) {
+        if ($entry -isnot [Newtonsoft.Json.Linq.JObject] `
+            -or -not $entry.ContainsKey('slug') -or -not $entry.ContainsKey('visibility') `
+            -or -not $entry.ContainsKey('supported_in_api') -or -not $entry.ContainsKey('prefer_websockets')) {
+            throw 'Invalid native model entry; client files were not replaced.'
+        }
+        $slugTok = $entry['slug']
+        $visTok = $entry['visibility']
+        $supTok = $entry['supported_in_api']
+        $wsTok = $entry['prefer_websockets']
+        if ($slugTok.Type -ne [Newtonsoft.Json.Linq.JTokenType]::String `
+            -or $visTok.Type -ne [Newtonsoft.Json.Linq.JTokenType]::String `
+            -or $supTok.Type -ne [Newtonsoft.Json.Linq.JTokenType]::Boolean `
+            -or $wsTok.Type -ne [Newtonsoft.Json.Linq.JTokenType]::Boolean) {
+            throw 'Invalid native model entry; client files were not replaced.'
+        }
+        $entrySlug = [string]$slugTok
+        $entryVisibility = [string]$visTok
+        $entrySupported = [bool]$supTok
+        if ([string]::IsNullOrEmpty($entrySlug) -or -not $slugs.Add($entrySlug) `
+            -or $entryVisibility -cnotin @('list', 'hide')) {
+            throw 'Invalid native model entry; client files were not replaced.'
+        }
+        if ($entryVisibility -ceq 'list' -and $entrySupported) {
+            [void]$outModels.Add($entry.DeepClone())
+            [void]$listed.Add($entrySlug)
+        }
+    }
 }
-if ($models.Count -eq 0) {
+if ($listed.Count -eq 0) {
     throw 'No usable Codex models for this key; ask the administrator to enable a streaming Responses model.'
 }
-$listed = @($models | ForEach-Object { $_.slug })
-$model = $models[0].slug
-$skipped = @()
+$model = $listed[0]
+$skipped = [Collections.Generic.List[string]]::new()
 foreach ($name in @($setup.preferred_models | Where-Object { $_ -is [string] })) {
-    if ($name -cin $listed) { $model = $name; break }
-    $skipped += $name
+    if ($listed.Contains($name)) { $model = $name; break }
+    [void]$skipped.Add($name)
 }
 if ($skipped.Count -gt 0) {
     $skippedJson = @($skipped | ForEach-Object { ConvertTo-Json -InputObject $_ -Compress }) -join ', '
@@ -139,7 +224,15 @@ if ($skipped.Count -gt 0) {
         (ConvertTo-Json -InputObject $model -Compress) + '.')
 }
 $catalogPath = Join-Path $codexDir 'codex-lb-models.json'
-$catalogJson = ConvertTo-Json -InputObject @{ models = @($models) } -Depth 100
+if ($useLegacyJson) {
+    $outObj = [Collections.Generic.Dictionary[string, object]]::new()
+    $outObj['models'] = $models.ToArray()
+    $catalogJson = $serializer.Serialize($outObj)
+} else {
+    $outRoot = [Newtonsoft.Json.Linq.JObject]::new()
+    $outRoot['models'] = $outModels
+    $catalogJson = $outRoot.ToString([Newtonsoft.Json.Formatting]::Indented) + "`n"
+}
 # ConvertTo-Json safely quotes TOML basic strings, including Windows path separators.
 $modelJson = ConvertTo-Json -InputObject $model -Compress
 $pathJson = ConvertTo-Json -InputObject $catalogPath -Compress

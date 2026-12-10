@@ -284,7 +284,9 @@ def test_build_preflight_warns_on_tools_vision_streaming_pricing_and_context_win
 
     (model,) = preflight.served_models
     assert model.never_overflows is False
-    assert model.undeclared_tool_types == sorted(CODEX_TOOL_TYPES - {"web_search", "custom", "apply_patch"})
+    assert model.undeclared_tool_types == sorted(
+        CODEX_TOOL_TYPES - {"web_search", "tool_search", "custom", "apply_patch"}
+    )
     assert model.priced is False
     assert model.context_window_mismatch is not None
     assert (

@@ -2414,6 +2414,31 @@ def test_filter_inbound_headers_strips_internal_capability_header():
     assert filtered["X-Custom"] == "preserved"
 
 
+def test_filter_inbound_headers_and_upstream_builders_strip_install_version_header():
+    from app.core.clients.proxy import _build_upstream_transcribe_headers, _build_upstream_websocket_headers
+
+    inbound = {
+        "X-Codex-LB-Install-Version": "2",
+        "x-codex-lb-api-key": "sk-clb-secret",
+        "User-Agent": "codex_cli_rs/0.174.0 (Mac OS 26.5.0; arm64) iTerm.app/3.6.10",
+        "X-Custom": "preserved",
+    }
+
+    filtered = filter_inbound_headers(inbound)
+    assert "x-codex-lb-install-version" not in {k.lower() for k in filtered}
+    assert "x-codex-lb-api-key" not in {k.lower() for k in filtered}
+    assert filtered["X-Custom"] == "preserved"
+
+    for built in (
+        _build_upstream_headers(inbound, "tok", "acct-123"),
+        _build_upstream_websocket_headers(inbound, "tok", "acct-123"),
+        _build_upstream_transcribe_headers(inbound, "tok", "acct-123"),
+    ):
+        lowered = {k.lower() for k in built}
+        assert "x-codex-lb-install-version" not in lowered
+        assert "x-codex-lb-api-key" not in lowered
+
+
 def test_request_log_useragent_fields_extract_full_value_and_group() -> None:
     assert proxy_service._request_log_useragent_fields(
         {

@@ -26,7 +26,7 @@ describe("ModelSourceCreateDialog", () => {
     const [model] = onSubmit.mock.calls[0][0].models;
     expect(model).toMatchObject({ model: "http/gpt-6-astra", supportsTools: true, isEnabled: true });
     expect(JSON.parse(model.rawMetadataJson)).toEqual({
-      experimental_supported_tools: ["web_search"],
+      enabled_tool_types: ["web_search"],
       upstream_model: "gpt-6-astra",
     });
   });
@@ -35,11 +35,37 @@ describe("ModelSourceCreateDialog", () => {
     const user = userEvent.setup();
     renderWithProviders(<ModelSourceCreateDialog open busy={false} onOpenChange={vi.fn()} onSubmit={vi.fn()} />);
     const hint =
-      "Blank advertises the default of 128,000 tokens to Codex. Set the model's real window so long threads can compact.";
+      "Blank inherits the context window from a matching registry model, or falls back to 128,000 tokens when no match exists.";
 
     expect(screen.getByText(hint)).toBeInTheDocument();
     await user.type(screen.getByLabelText("Context Window"), "272000");
     expect(screen.queryByText(hint)).not.toBeInTheDocument();
+  });
+
+  it("writes explicit opt-outs when Reasoning or Web search is toggled on then off during create", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    renderWithProviders(<ModelSourceCreateDialog open busy={false} onOpenChange={vi.fn()} onSubmit={onSubmit} />);
+    await fillSource(user);
+    await user.type(screen.getByLabelText("Model ID 1"), "vip/gpt-6.2-astra");
+
+    const reasoning = screen.getByRole("checkbox", { name: "Reasoning" });
+    await user.click(reasoning);
+    await user.click(reasoning);
+
+    const webSearch = screen.getByRole("checkbox", { name: "Web search" });
+    await user.click(webSearch);
+    await user.click(webSearch);
+
+    expect(screen.getAllByText("Explicitly disabled (does not inherit)")).toHaveLength(2);
+
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    const [model] = onSubmit.mock.calls[0][0].models;
+    expect(JSON.parse(model.rawMetadataJson)).toEqual({
+      supports_reasoning: false,
+      disabled_tool_types: ["web_search"],
+    });
   });
 
   it("replaces the blank starter row with pasted models", async () => {

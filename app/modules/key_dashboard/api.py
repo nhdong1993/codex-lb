@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response, Security
 from fastapi.responses import PlainTextResponse
 
 from app.core.auth.dependencies import set_dashboard_error_format, validate_usage_api_key
+from app.core.config.settings_cache import get_settings_cache
 from app.dependencies import KeyDashboardContext, get_key_dashboard_context
 from app.modules.api_keys.service import ApiKeyData
 from app.modules.key_dashboard.install import InstallPlatform, build_install_script
@@ -15,6 +16,7 @@ from app.modules.key_dashboard.schemas import (
     KeyDashboardRequestLogsResponse,
 )
 from app.modules.model_sources.websocket_capability import source_only_key_supports_websockets
+from app.modules.proxy._service.support import configured_upstream_stream_transport
 
 router = APIRouter(
     prefix="/api/key-dashboard",
@@ -48,13 +50,17 @@ async def get_key_dashboard_install_script(
     # A browser can preserve public HTTPS across an HTTP ingress without changing
     # the credential destination or broadening the application's proxy trust.
     base_url = request.base_url.replace(scheme="https") if scheme == "https" else request.base_url
+    settings = await get_settings_cache().get()
+    supports_websockets = configured_upstream_stream_transport(
+        settings
+    ) != "http" and await source_only_key_supports_websockets(api_key)
     script = build_install_script(
         platform=platform,
         api_key=credential,
         base_url=f"{str(base_url).rstrip('/')}/backend-api/codex",
         keep_login=keep_login,
         preferred_models=preferred_models,
-        supports_websockets=await source_only_key_supports_websockets(api_key),
+        supports_websockets=supports_websockets,
     )
     extension = "ps1" if platform == "windows" else "sh"
     return PlainTextResponse(

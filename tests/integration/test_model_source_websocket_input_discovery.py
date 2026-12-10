@@ -367,7 +367,7 @@ async def test_installer_aggregates_only_eligible_responses_models(async_client,
         catalog = await async_client.get("/api/key-dashboard/models", headers=headers)
         assert catalog.status_code == 200
         entry = next(model for model in catalog.json()["models"] if model["slug"] == "source-ws-model")
-        assert entry["prefer_websockets"] is True
+        assert entry["prefer_websockets"] is expected
         assert not await _reservations()
         if expected:
             async with websocket_client(app_instance, "/v1/responses", key["key"]) as ws:

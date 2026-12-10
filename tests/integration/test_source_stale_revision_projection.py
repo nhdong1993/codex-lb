@@ -1,4 +1,4 @@
-"""Conversations continue on the same source after its revision changes."""
+"""Conversations continue after their source is reconfigured or their model moves to another source."""
 
 from __future__ import annotations
 
@@ -15,9 +15,11 @@ from app.core.utils.time import utcnow
 from app.db.models import ModelSourceOwnershipHistory
 from app.db.session import SessionLocal
 from app.modules.model_sources.ownership_repository import SourceOwnershipRepository
+from app.modules.proxy import api as proxy_api
+from app.modules.proxy.source_admission import get_source_bulkhead
 from app.modules.proxy.source_ownership import OwnershipScope
 from tests.integration import test_model_source_pool as pool_fixtures
-from tests.integration.model_source_helpers import stub_source_upstreams
+from tests.integration.model_source_helpers import _create_model_source, stub_source_upstreams
 from tests.integration.test_model_source_pool import MODEL, body
 from tests.integration.test_model_source_websocket import create_key, create_source, websocket_client
 from tests.integration.test_source_reference_scope_gaps import _set_model
@@ -221,7 +223,15 @@ async def test_state_projection_cannot_remove_still_fails_closed(
     elif guard == "reasoning-only":
         payload["input"] = [reasoning(1)]
     elif guard == "foreign-owner":
-        await _seed(pool, "item", "rs_foreign", source_id="src_other", revision="other-revision")
+        # The other owner must stay live: a retired owner's inline state is projected instead.
+        other_id = await _create_model_source(
+            async_client, name="live-other", model=MODEL, base_url="http://127.0.0.1:1/v1", supports_responses=True
+        )
+        assigned = await async_client.patch(
+            f"/api/api-keys/{pool.key_id}", json={"assignedSourceIds": [pool.ids[0], other_id]}
+        )
+        assert assigned.status_code == 200, assigned.text
+        await _seed(pool, "item", "rs_foreign", source_id=other_id, revision="other-revision")
         payload["input"] = [*transcript, {**reasoning(9), "id": "rs_foreign"}, user("u2")]
     elif guard == "unresolved-call":
         payload["input"] = [user("u0"), call_output(1), user("u1")]
@@ -339,3 +349,220 @@ async def test_websocket_reconnect_projects_while_the_bound_socket_must_reconnec
         assert len(received) == 2
         assert received[1]["model"] == "upstream-moved"
         assert received[1]["input"] == [user("u0"), without_id(call(1)), call_output(1)]
+
+
+async def _serve(async_client: Any, pool: Any, how: str, index: int) -> None:
+    """Move MODEL onto pool source `index` only, the way an operator swaps sources."""
+    other = 1 - index
+    if how == "key":
+        changed = await async_client.patch(
+            f"/api/api-keys/{pool.key_id}", json={"assignedSourceIds": [pool.ids[index]]}
+        )
+        assert changed.status_code == 200, changed.text
+        return
+    for source_index, enabled in ((index, True), (other, False)):
+        if how == "source":
+            changed = await async_client.patch(
+                f"/api/model-sources/{pool.ids[source_index]}", json={"isEnabled": enabled}
+            )
+        else:
+            changed = await async_client.patch(
+                f"/api/model-sources/{pool.ids[source_index]}",
+                json={"models": [_model_row(source_index, isEnabled=enabled)]},
+            )
+        assert changed.status_code == 200, changed.text
+
+
+def _model_row(index: int, *, metadata: dict[str, Any] | None = None, **fields: Any) -> dict[str, Any]:
+    # Same upstream model as the fixture, so the source revision does not change.
+    return {
+        "model": MODEL,
+        "supportsStreaming": True,
+        "supportsTools": True,
+        "rawMetadataJson": json.dumps({"upstream_model": f"upstream-{index}", **(metadata or {})}),
+        **fields,
+    }
+
+
+async def _owners(pool: Any, kind: str, value: str) -> set[str]:
+    key = OwnershipScope(pool.key_id, MODEL).key(kind, value)
+    async with SessionLocal() as session:
+        rows = await session.scalars(
+            select(ModelSourceOwnershipHistory).where(ModelSourceOwnershipHistory.reference_key == key)
+        )
+        return {row.source_id for row in rows}
+
+
+@pytest.mark.parametrize("route", CANONICAL_ROUTES)
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("how", ["key", "source", "model"])
+async def test_swapping_a_model_between_sources_keeps_the_conversation(
+    async_client: Any, make_pool: Any, route: str, stream: bool, how: str
+) -> None:
+    upstream = Upstream(outputs=[[reasoning(1), assistant(1)], [reasoning(2), assistant(2)]])
+    pool = await make_pool(2, upstream.handler)
+    await _serve(async_client, pool, how, 0)
+    first = await _first_turn(async_client, pool, route)
+    assert upstream.calls[-1][0] == "pool-0"
+
+    await _serve(async_client, pool, how, 1)
+    turn = [user("u0"), *first["output"], user("u1")]
+    second = await async_client.post(route, headers=pool.headers, json=body(stream=stream, input=turn))
+
+    assert second.status_code == 200, second.text
+    token, sent = upstream.calls[-1]
+    assert token == "pool-1"
+    assert sent["input"] == [user("u0"), without_id(assistant(1)), user("u1")]
+    assert await _owners(pool, "item", "rs_1") == {pool.ids[0]}
+
+    # Swap back: the state pool-1 produced is now the retired owner's.
+    await _serve(async_client, pool, how, 0)
+    turn = [*turn, reasoning(2), assistant(2), user("u2")]
+    third = await async_client.post(route, headers=pool.headers, json=body(stream=stream, input=turn))
+
+    assert third.status_code == 200, third.text
+    token, sent = upstream.calls[-1]
+    assert token == "pool-0"
+    assert sent["input"] == [
+        user("u0"),
+        without_id(assistant(1)),
+        user("u1"),
+        without_id(assistant(2)),
+        user("u2"),
+    ]
+    assert await _owners(pool, "item", "rs_2") == {pool.ids[1]}
+
+
+async def _owned_by_pool_zero(async_client: Any, make_pool: Any) -> tuple[Any, Upstream, list[dict[str, Any]]]:
+    """A conversation owned by pool-0 while pool-1 also offers MODEL to the key."""
+    upstream = Upstream(outputs=[[reasoning(1), assistant(1)]])
+    pool = await make_pool(2, upstream.handler)
+    await _serve(async_client, pool, "model", 0)
+    first = await _first_turn(async_client, pool, "/v1/responses")
+    enabled = await async_client.patch(f"/api/model-sources/{pool.ids[1]}", json={"models": [_model_row(1)]})
+    assert enabled.status_code == 200, enabled.text
+    return pool, upstream, [user("u0"), *first["output"], user("u1")]
+
+
+@pytest.mark.parametrize("owner_state", ["saturated", "cooling", "http-only", "blocks-subagents"])
+async def test_a_live_owner_is_never_switched_away(async_client: Any, make_pool: Any, owner_state: str) -> None:
+    pool, upstream, transcript = await _owned_by_pool_zero(async_client, make_pool)
+    payload = body(input=transcript)
+    slot = None
+    if owner_state == "saturated":
+        limited = await async_client.patch(f"/api/model-sources/{pool.ids[0]}", json={"maxConcurrency": 1})
+        assert limited.status_code == 200, limited.text
+        slot = get_source_bulkhead().try_acquire(pool.ids[0], 1)
+        assert slot is not None
+    elif owner_state == "cooling":
+        upstream.status = 503
+    elif owner_state == "http-only":
+        changed = await async_client.patch(
+            f"/api/model-sources/{pool.ids[0]}", json={"models": [_model_row(0, supportsStreaming=False)]}
+        )
+        assert changed.status_code == 200, changed.text
+        payload["stream"] = True
+    else:
+        changed = await async_client.patch(
+            f"/api/model-sources/{pool.ids[0]}",
+            json={"models": [_model_row(0, metadata={"block_subagents": True})]},
+        )
+        assert changed.status_code == 200, changed.text
+        payload["client_metadata"] = {"x-openai-subagent": "collab_spawn"}
+    before = len(upstream.calls)
+
+    try:
+        response = await async_client.post("/v1/responses", headers=pool.headers, json=payload)
+    finally:
+        if slot is not None:
+            get_source_bulkhead().release(slot)
+
+    assert response.status_code != 200, response.text
+    assert all(token == "pool-0" for token, _ in upstream.calls[before:])
+
+
+async def test_an_anchor_owned_by_a_retired_source_still_fails_closed(async_client: Any, make_pool: Any) -> None:
+    upstream = Upstream(outputs=[[reasoning(1), assistant(1)]])
+    pool = await make_pool(2, upstream.handler)
+    await _serve(async_client, pool, "key", 0)
+    first = await _first_turn(async_client, pool, "/v1/responses")
+    await _serve(async_client, pool, "key", 1)
+    before = len(upstream.calls)
+
+    denied = await async_client.post(
+        "/v1/responses",
+        headers=pool.headers,
+        json=body(input=[user("u1")], previous_response_id=first["id"]),
+    )
+
+    assert denied.status_code == 409, denied.text
+    assert denied.json()["error"]["code"] == "previous_response_owner_unavailable"
+    assert len(upstream.calls) == before
+
+
+async def test_live_source_lookup_failure_fails_closed(
+    async_client: Any, make_pool: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upstream = Upstream(outputs=[[reasoning(1), assistant(1)]])
+    pool = await make_pool(2, upstream.handler)
+    await _serve(async_client, pool, "key", 0)
+    first = await _first_turn(async_client, pool, "/v1/responses")
+    await _serve(async_client, pool, "key", 1)
+
+    async def unavailable(*_args: Any, **_kwargs: Any) -> frozenset[str]:
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(proxy_api, "_live_source_ids", unavailable, raising=False)
+    before = len(upstream.calls)
+    failed = await async_client.post(
+        "/v1/responses", headers=pool.headers, json=body(input=[user("u0"), *first["output"], user("u1")])
+    )
+
+    assert failed.status_code == 502, failed.text
+    assert failed.json()["error"]["code"] == "model_source_lookup_failed"
+    assert len(upstream.calls) == before
+
+
+async def test_websocket_reconnect_continues_on_the_source_the_model_moved_to(async_client, app_instance):
+    received: dict[str, list[dict[str, Any]]] = {"a": [], "b": []}
+    output = [reasoning(1), assistant(1)]
+
+    def handler_for(name: str) -> Any:
+        async def handler(request: web.Request) -> web.WebSocketResponse:
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            async for message in ws:
+                if message.type != WSMsgType.TEXT:
+                    continue
+                received[name].append(json.loads(message.data))
+                response: dict[str, Any] = {
+                    "id": f"resp_{name}_{len(received[name])}",
+                    "model": "source-ws-model",
+                    "status": "completed",
+                    "output": output if name == "a" else [],
+                    "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4},
+                }
+                await ws.send_json({"type": "response.created", "response": {**response, "status": "in_progress"}})
+                await ws.send_json({"type": "response.completed", "response": response})
+            return ws
+
+        return handler
+
+    async with stub_source_upstreams() as start:
+        source_a = await create_source(async_client, await start(handler_for("a"), shutdown_timeout=1))
+        source_b = await create_source(async_client, await start(handler_for("b"), shutdown_timeout=1))
+        key = await create_key(async_client, source_a)
+        create = {"type": "response.create", "model": "source-ws-model", "input": [user("u0")]}
+        async with websocket_client(app_instance, "/v1/responses", key["key"]) as ws:
+            await ws.send(create)
+            assert (await ws.receive())["type"] == "response.created"
+            assert (await ws.receive())["type"] == "response.completed"
+        moved = await async_client.patch(f"/api/api-keys/{key['id']}", json={"assignedSourceIds": [source_b]})
+        assert moved.status_code == 200, moved.text
+
+        async with websocket_client(app_instance, "/v1/responses", key["key"]) as ws:
+            await ws.send({**create, "input": [user("u0"), *output, user("u1")]})
+            assert (await ws.receive())["type"] == "response.created"
+            assert (await ws.receive())["type"] == "response.completed"
+        assert len(received["a"]) == 1
+        assert [sent["input"] for sent in received["b"]] == [[user("u0"), without_id(assistant(1)), user("u1")]]

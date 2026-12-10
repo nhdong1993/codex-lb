@@ -390,3 +390,120 @@ async def test_codex_resumes_old_chat_with_new_endpoint_key_and_offline_restore(
         requests.clear()
         await run("codex", "exec", "resume", "--skip-git-repo-check", "--json", thread, "Continue after restore")
         assert requests[-1][:2] == ("/old/responses", "Bearer old-test-key")
+
+
+@pytest.mark.asyncio
+async def test_exported_installer_syncs_websockets_for_prefer_websockets_opt_out_and_global_http(
+    async_client, tmp_path: Path
+):
+    from app.core.openai.model_registry import UpstreamModel, get_model_registry
+    from app.modules.proxy.schemas import CodexModelEntry
+
+    registry = get_model_registry()
+    await registry.update(
+        {
+            "plus": [
+                UpstreamModel(
+                    slug="gpt-6.2-astra",
+                    display_name="gpt-6.2-astra",
+                    description="GPT-6.2 Astra",
+                    context_window=272_000,
+                    input_modalities=("text", "image"),
+                    supported_reasoning_levels=(),
+                    default_reasoning_level="low",
+                    supports_reasoning_summaries=True,
+                    support_verbosity=True,
+                    default_verbosity="low",
+                    prefer_websockets=True,
+                    supports_parallel_tool_calls=True,
+                    supported_in_api=True,
+                    minimal_client_version=None,
+                    priority=1,
+                    available_in_plans=frozenset({"plus"}),
+                    base_instructions="Inherited Astra instructions",
+                    raw={
+                        "model_messages": {"instructions_template": "Keep {{tools}}"},
+                        "tool_mode": "code_mode_only",
+                        "multi_agent_version": "v2",
+                        "use_responses_lite": True,
+                        "max_context_window": 872_000,
+                        "auto_compact_token_limit": 244_800,
+                    },
+                )
+            ]
+        }
+    )
+
+    opt_out_created = await async_client.post(
+        "/api/model-sources/",
+        json={
+            "name": "opt-out-ws-source",
+            "baseUrl": "https://upstream.invalid/v1",
+            "apiKey": "test-source-token",
+            "supportsResponses": True,
+            "models": [
+                {
+                    "model": "hole2/gpt-6.2-astra",
+                    "rawMetadataJson": json.dumps({"prefer_websockets": False}),
+                }
+            ],
+        },
+    )
+    assert opt_out_created.status_code == 200, opt_out_created.text
+    opt_out_source = opt_out_created.json()["id"]
+    created = await async_client.post(
+        "/api/api-keys/",
+        json={
+            "name": "opt-out-ws-key",
+            "assignedSourceIds": [opt_out_source],
+            "allowedModels": ["hole2/gpt-6.2-astra"],
+            "applyToCodexModel": True,
+            "limits": [],
+        },
+    )
+    assert created.status_code == 200, created.text
+    headers = {"Authorization": f"Bearer {created.json()['key']}"}
+
+    async def bridge(request: web.Request) -> web.Response:
+        response = await async_client.get(request.path, headers=headers)
+        return web.Response(status=response.status_code, body=response.content, content_type="application/json")
+
+    async with stub_source_upstreams() as start:
+        origin = (await start(bridge)).removesuffix("/v1")
+        exported = await async_client.get(origin + "/api/key-dashboard/install-script?platform=linux", headers=headers)
+        assert exported.status_code == 200
+        process = await asyncio.create_subprocess_exec(
+            "bash",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env={**os.environ, "CODEX_HOME": str(tmp_path)},
+        )
+        _, stderr = await asyncio.wait_for(process.communicate(exported.content), timeout=15)
+        assert process.returncode == 0, stderr.decode()
+
+    config = tomllib.loads((tmp_path / "config.toml").read_text())
+    provider = config["model_providers"]["codex-lb"]
+    assert provider["supports_websockets"] is False
+    assert provider["http_headers"] == {"x-codex-lb-install-version": "2"}
+    catalog = json.loads((tmp_path / "codex-lb-models.json").read_text())
+    assert len(catalog["models"]) == 1
+    entry = catalog["models"][0]
+    CodexModelEntry.model_validate(entry)
+    assert entry["slug"] == "hole2/gpt-6.2-astra"
+    assert entry["prefer_websockets"] is False
+    assert entry["tool_mode"] == "code_mode_only"
+    assert entry["use_responses_lite"] is True
+    assert entry["max_context_window"] == 872_000
+    assert entry["base_instructions"] == "Inherited Astra instructions"
+
+    # Global upstreamStreamTransport="http" must also disable supports_websockets on unscoped keys.
+    unscoped = await async_client.post("/api/api-keys/", json={"name": "unscoped-http-key", "limits": []})
+    assert unscoped.status_code == 200
+    assert (await async_client.put("/api/settings", json={"upstreamStreamTransport": "http"})).status_code == 200
+    script = await async_client.get(
+        "/api/key-dashboard/install-script?platform=linux",
+        headers={"Authorization": f"Bearer {unscoped.json()['key']}"},
+    )
+    assert script.status_code == 200
+    assert "supports_websockets = false" in script.text

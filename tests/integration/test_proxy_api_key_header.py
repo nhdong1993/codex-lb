@@ -62,8 +62,11 @@ async def test_keep_login_installer_sends_key_in_dedicated_header(async_client, 
     config = tomllib.loads(response.text.split("<<'CODEX_LB_CONFIG'\n", 1)[1].split("CODEX_LB_CONFIG\n", 1)[0])
     provider = config["model_providers"]["codex-lb"]
     if keep_login:
-        assert provider["http_headers"] == {"x-codex-lb-api-key": key.key}
+        assert provider["http_headers"] == {
+            "x-codex-lb-install-version": "2",
+            "x-codex-lb-api-key": key.key,
+        }
         assert "cli_auth_credentials_store" not in config
     else:
-        assert "http_headers" not in provider
+        assert provider["http_headers"] == {"x-codex-lb-install-version": "2"}
         assert config["cli_auth_credentials_store"] == "file"
