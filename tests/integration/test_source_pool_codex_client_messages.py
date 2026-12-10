@@ -92,7 +92,14 @@ async def test_fresh_client_message_keeps_known_owner_after_expansion_on_another
                 "object": "response",
                 "status": "completed",
                 "model": MODEL,
-                "output": [{"type": "reasoning", "id": "rs_known", "encrypted_content": "cipher-known", "summary": []}],
+                "output": [
+                    {
+                        "type": "reasoning",
+                        "id": f"rs_known_{len(calls)}",
+                        "encrypted_content": f"cipher-known-{len(calls)}",
+                        "summary": [],
+                    }
+                ],
                 "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
             }
         )
@@ -117,9 +124,17 @@ async def test_fresh_client_message_keeps_known_owner_after_expansion_on_another
         assert calls[-1][0] == "Bearer token-pool-0"
         assert calls[-1][1]["input"] == payload["input"]
         assert (await replica.patch(f"/api/model-sources/{pool.ids[0]}", json={"isEnabled": False})).status_code == 200
-        denied = await replica.post(route, headers=pool.headers, json=payload)
-        assert denied.status_code == 409, denied.text
-    assert len(calls) == 2
+        after_disable = await replica.post(route, headers=pool.headers, json=payload)
+    if state == "response":
+        # A response anchor stays on its disabled owner.
+        assert after_disable.status_code == 409, after_disable.text
+        assert len(calls) == 2
+    else:
+        # The disabled owner is retired: its inline reasoning is dropped and the message continues elsewhere.
+        assert after_disable.status_code == 200, after_disable.text
+        assert len(calls) == 3
+        assert calls[-1][0] != "Bearer token-pool-0"
+        assert calls[-1][1]["input"] == payload["input"][1:]
 
 
 @pytest.mark.parametrize("route", ["/v1/responses/", "/backend-api/codex/responses/"])

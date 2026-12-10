@@ -5746,6 +5746,8 @@ async def _resolve_source_response_candidates(
     portable_by_source: dict[str, bool] = {}
     projected_inputs: dict[str, list[JsonValue]] = {}
     input_item_owners: tuple[set[str], _SourceOwners] | None = None
+    candidate_ids = {candidate.id for candidate in candidates}
+    live_ids: frozenset[str] | None = None
     for candidate in candidates:
         if (
             candidate.id in invalid_override_ids
@@ -5779,12 +5781,24 @@ async def _resolve_source_response_candidates(
             or bool(missing & (candidate_keys - request_keys))
             or (not portable and pooled and (missing or not owner_revisions))
         ):
-            # Only this source's own earlier revision conflicts: its opaque
-            # state is invalid on the new transport, but the plain transcript
-            # may still continue on the same source.
-            if not owner_revisions or any(owner_id != candidate.id for owner_id, _ in owner_revisions):
+            # Only this source's own earlier revision, or an owner that no
+            # longer serves this model to the key, conflicts: that opaque state
+            # is unusable here, but the plain transcript may continue. A live
+            # owner keeps its conversation.
+            if not owner_revisions or any(
+                owner_id != candidate.id and owner_id in candidate_ids for owner_id, _ in owner_revisions
+            ):
                 continue
-            if all(owner_revision == revision for _, owner_revision in owner_revisions):
+            if any(owner_id != candidate.id for owner_id, _ in owner_revisions):
+                if live_ids is None:
+                    try:
+                        live_ids = await _live_source_ids(payload.model, api_key)
+                    except Exception:
+                        logger.warning("model_source_pool_lookup_failed", exc_info=True)
+                        raise _model_source_lookup_failed() from None
+                if any(owner_id != candidate.id and owner_id in live_ids for owner_id, _ in owner_revisions):
+                    continue
+            elif all(owner_revision == revision for _, owner_revision in owner_revisions):
                 continue
             if input_item_owners is None:
                 # Overrides may add input items, so their references are loaded too.
@@ -5801,6 +5815,7 @@ async def _resolve_source_response_candidates(
                 api_key=api_key,
                 scope=scope,
                 revision=revision,
+                live_ids=live_ids,
                 owners=owners_by_reference,
                 input_item_owners=input_item_owners[1],
                 loaded_keys=effective_request_keys | input_item_owners[0],
@@ -5811,12 +5826,13 @@ async def _resolve_source_response_candidates(
             effective_payloads[candidate.id] = projection.effective_payload
             effective_keys_by_source[candidate.id] = projection.effective_keys
             projected_inputs[candidate.id] = projection.input
-            # A projected request is pinned to its owner and never fails over.
+            # A projected request is pinned to this source and never fails over.
             portable_by_source[candidate.id] = False
             logger.info(
-                "source_stale_state_projected source_id=%s model=%s projected_items=%d dropped_items=%d",
+                "source_stale_state_projected source_id=%s model=%s reason=%s projected_items=%d dropped_items=%d",
                 candidate.id,
                 payload.model,
+                "retired" if any(owner_id != candidate.id for owner_id, _ in owner_revisions) else "revision",
                 projection.prefix_items,
                 projection.dropped_items,
             )
@@ -5909,9 +5925,21 @@ async def _load_input_item_owners(
     return keys, owners
 
 
-def _owned_by_earlier_revision(keys: Iterable[str], owners: _SourceOwners, source_id: str, revision: str) -> bool:
+async def _live_source_ids(model: str, api_key: ApiKeyData | None) -> frozenset[str]:
+    """Sources that still offer ``model`` to this key, before per-request streaming and sub-agent filters."""
+    async with get_background_session() as session:
+        sources = await ModelSourcesRepository(session).list_responses_sources_for_model(
+            model, allowed_source_ids=_allowed_source_ids_for_api_key(api_key)
+        )
+        return frozenset(source.id for source in sources)
+
+
+def _owned_by_replaced_owner(
+    keys: Iterable[str], owners: _SourceOwners, source_id: str, revision: str, live_ids: frozenset[str] | None
+) -> bool:
+    """Whether an owner is this source's earlier revision or, when known, a source no longer live."""
     return any(
-        owner_id == source_id and owner_revision != revision
+        (owner_id == source_id and owner_revision != revision) or (live_ids is not None and owner_id not in live_ids)
         for key in keys
         for owner_id, owner_revision in owners.get(key, [])
     )
@@ -5941,17 +5969,18 @@ def _project_stale_source_input(
     api_key: ApiKeyData | None,
     scope: OwnershipScope,
     revision: str,
+    live_ids: frozenset[str] | None,
     owners: _SourceOwners,
     input_item_owners: _SourceOwners,
     loaded_keys: set[str],
     pooled: bool,
 ) -> _StaleSourceProjection | None:
-    """Make input produced by this source's earlier revision portable, or return None.
+    """Make input produced by this source's earlier revision or a retired source portable, or return None.
 
-    The prefix ending at the last item carrying earlier-revision references
-    loses its reasoning items and item IDs; later items came from the current
-    revision and are kept. Anchors are not input items, so they survive and
-    fail the re-check below.
+    A source is retired when it is not in ``live_ids``. The prefix ending at the
+    last item carrying such references loses its reasoning items and item IDs;
+    later items came from this source's current revision and are kept. Anchors
+    are not input items, so they survive and fail the re-check below.
     """
     items = payload.model_dump_for_forwarding().get("input")
     if not isinstance(items, list):
@@ -5961,7 +5990,7 @@ def _project_stale_source_input(
             index
             for index, item in enumerate(items)
             if isinstance(item, dict)
-            and _owned_by_earlier_revision(scope.item_keys(item), input_item_owners, source.id, revision)
+            and _owned_by_replaced_owner(scope.item_keys(item), input_item_owners, source.id, revision, live_ids)
         ),
         default=None,
     )
@@ -5983,12 +6012,12 @@ def _project_stale_source_input(
     ):
         return None
     # Call IDs stay so pairs remain complete, but no item ID or encrypted
-    # content from the earlier revision may reach the source, including one
-    # that an input override reintroduces.
+    # content from the earlier revision or a retired source may reach the
+    # source, including one that an input override reintroduces.
     effective_input = effective_payload.get("input")
     if isinstance(effective_input, list) and any(
         isinstance(item, dict)
-        and _owned_by_earlier_revision(_item_state_keys(scope, item), input_item_owners, source.id, revision)
+        and _owned_by_replaced_owner(_item_state_keys(scope, item), input_item_owners, source.id, revision, live_ids)
         for item in effective_input
     ):
         return None
