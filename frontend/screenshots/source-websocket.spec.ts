@@ -15,7 +15,7 @@ test("model source native websocket capability", async ({ page }) => {
       : {};
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(data) });
   });
-  await page.goto(`${process.env.SOURCE_WS_SCREENSHOT_URL ?? "http://127.0.0.1:4189"}/settings?section=models`);
+  await page.goto(`${process.env.SOURCE_WS_SCREENSHOT_URL ?? "http://127.0.0.1:4189"}/settings?section=models&advanced=1`);
   await page.getByRole("button", { name: "Add source", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();

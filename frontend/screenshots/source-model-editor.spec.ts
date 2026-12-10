@@ -42,7 +42,7 @@ test("model source editor rows and tool forwarding", async ({ page }) => {
       : {};
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(data) });
   });
-  await page.goto(`${process.env.SOURCE_EDITOR_SCREENSHOT_URL ?? "http://127.0.0.1:4191"}/settings?section=models`);
+  await page.goto(`${process.env.SOURCE_EDITOR_SCREENSHOT_URL ?? "http://127.0.0.1:4191"}/settings?section=models&advanced=1`);
   await page.getByRole("button", { name: "Edit ch-relay (VPS) model source" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
