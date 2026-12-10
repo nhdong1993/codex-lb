@@ -1589,6 +1589,7 @@ export const handlers = [
       ...state.settings,
       ...payload,
       modelPlanRoutingPolicies: payload.modelPlanRoutingPolicies ?? state.settings.modelPlanRoutingPolicies,
+      version: (state.settings.version ?? 0) + 1,
     });
     if (
       payload.upstreamProxyRoutingEnabled !== undefined ||

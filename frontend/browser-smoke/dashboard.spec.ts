@@ -642,24 +642,26 @@ test("long Settings lists scroll inside a bounded frame instead of lengthening t
       for (const [section, lists] of Object.entries(destinations)) {
         await page.goto(`/settings?section=${section}`, { waitUntil: "networkidle" });
         // Only frames that overflow: an additional-quota list may be short.
+        const frames = page.locator(".scroll-frame:visible");
         const overflowing = () =>
-          page.locator(".scroll-frame:visible").evaluateAll((frames) =>
-            frames.flatMap((frame) => {
-              if (frame.scrollHeight <= frame.clientHeight) return [];
-              const header = frame.querySelector("thead");
-              const headerTop = header?.getBoundingClientRect().top;
-              const pageTop = window.scrollY;
+          frames.evaluateAll((all) => all.filter((frame) => frame.scrollHeight > frame.clientHeight).length);
+        await expect.poll(overflowing, { message: `${section} frames` }).toBe(lists);
+        const scrolledFrames = await frames.evaluateAll((all) =>
+          all
+            .filter((frame) => frame.scrollHeight > frame.clientHeight)
+            .map((frame) => {
+              const headerTop = () => frame.querySelector("thead")?.getBoundingClientRect().top ?? 0;
+              const start = { scrollTop: frame.scrollTop, header: headerTop(), page: window.scrollY };
               frame.scrollTop = 120;
-              return [{
+              return {
                 height: frame.getBoundingClientRect().height,
-                scrolled: frame.scrollTop,
-                headerShift: header ? Math.abs(header.getBoundingClientRect().top - headerTop!) : 0,
-                pageShift: window.scrollY - pageTop,
-              }];
+                scrolled: frame.scrollTop - start.scrollTop,
+                headerShift: Math.abs(headerTop() - start.header),
+                pageShift: window.scrollY - start.page,
+              };
             }),
-          );
-        await expect.poll(async () => (await overflowing()).length, { message: `${section} frames` }).toBe(lists);
-        for (const frame of await overflowing()) {
+        );
+        for (const frame of scrolledFrames) {
           expect(frame.height).toBeLessThanOrEqual(Math.min(size.height / 2, 448) + 1);
           expect(frame.scrolled).toBe(120);
           expect(frame.headerShift).toBeLessThanOrEqual(1);

@@ -11,22 +11,21 @@ import { renderWithProviders } from "@/test/utils";
 describe("settings sections flow integration", () => {
   it("keeps a typed timeout while another section saves a setting", async () => {
     vi.spyOn(window, "scrollTo").mockImplementation(() => {});
-    const saved = vi.fn();
-    server.events.on("response:mocked", ({ request, response }) => {
-      if (request.method === "PUT" && new URL(request.url).pathname === "/api/settings") saved(response.status);
-    });
     const user = userEvent.setup({ delay: null });
     window.history.pushState({}, "", "/settings?section=reliability");
     renderWithProviders(<App />);
 
     await user.type(await screen.findByRole("spinbutton", { name: "Upstream connect timeout" }), "12");
     await user.click(screen.getByRole("link", { name: "General" }));
-    await user.click(await screen.findByRole("switch", { name: "Allow import without overwrite" }));
-    await waitFor(() => expect(saved).toHaveBeenCalledWith(200));
+    const importSwitch = await screen.findByRole("switch", { name: "Allow import without overwrite" });
+    const before = importSwitch.getAttribute("aria-checked");
+    await user.click(importSwitch);
+    // The switch shows the saved settings, so the new version has reached the page.
+    await waitFor(() => expect(importSwitch).not.toHaveAttribute("aria-checked", before));
+    await waitFor(() => expect(importSwitch).toBeEnabled());
     await user.click(screen.getByRole("link", { name: "Reliability" }));
 
     expect(screen.getByRole("spinbutton", { name: "Upstream connect timeout" })).toHaveValue(12);
-    server.events.removeAllListeners();
   });
 
   it("offers the model sources loaded by the page as overflow targets", async () => {
