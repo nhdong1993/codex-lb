@@ -17,9 +17,11 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { PaginationControls } from "@/features/dashboard/components/filters/pagination-controls";
 import { useFirewall } from "@/features/firewall/hooks/use-firewall";
 import { useDialogState } from "@/hooks/use-dialog-state";
 import { useDateDisplayFormatStore } from "@/hooks/use-date-format";
+import { usePagedRows } from "@/hooks/use-paged-rows";
 import { getErrorMessageOrNull } from "@/utils/errors";
 import { formatTimeLong } from "@/utils/formatters";
 
@@ -47,6 +49,7 @@ export function FirewallSection({ disabled = false }: FirewallSectionProps) {
   );
 
   const entries = firewallQuery.data?.entries ?? [];
+  const paged = usePagedRows(entries);
   const mode = firewallQuery.data?.mode ?? "allow_all";
   const busy = disabled || createMutation.isPending || deleteMutation.isPending;
 
@@ -120,8 +123,9 @@ export function FirewallSection({ disabled = false }: FirewallSectionProps) {
 	          description={t("firewall.empty.description")}
 	        />
       ) : (
-        <div className="overflow-x-auto rounded-xl border">
-          <Table>
+        <>
+        <div className="overflow-hidden rounded-xl border">
+          <Table containerClassName="scroll-frame">
             <TableHeader>
               <TableRow>
 	                <TableHead>{t("firewall.table.ipAddress")}</TableHead>
@@ -130,7 +134,7 @@ export function FirewallSection({ disabled = false }: FirewallSectionProps) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {entries.map((entry) => {
+              {paged.rows.map((entry) => {
                 const created = formatTimeLong(entry.createdAt, dateDisplayFormat);
                 return (
                   <TableRow key={entry.ipAddress}>
@@ -156,6 +160,8 @@ export function FirewallSection({ disabled = false }: FirewallSectionProps) {
             </TableBody>
           </Table>
         </div>
+        {paged.pagination ? <PaginationControls {...paged.pagination} /> : null}
+        </>
       )}
 
       <ConfirmDialog

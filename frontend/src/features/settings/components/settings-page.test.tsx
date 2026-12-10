@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useNavigate } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import { SettingsPage } from "@/features/settings/components/settings-page";
@@ -254,22 +254,21 @@ describe("SettingsPage", () => {
     };
   }
 
-  async function expandAdvancedSettings() {
+  async function openSection(name: string) {
     const user = userEvent.setup({ delay: null });
-    await user.click(screen.getByRole("button", { name: "Show advanced settings" }));
+    await user.click(screen.getByRole("link", { name }));
   }
 
-  it("keeps advanced sections collapsed and unmounted by default", () => {
+  it("opens General and leaves every other section unmounted", () => {
     renderSettings();
 
-    expect(screen.getByRole("button", { name: "Show advanced settings" })).toBeInTheDocument();
-    expect(screen.queryByText("Routing Settings")).not.toBeInTheDocument();
-    expect(screen.queryByText("Upstream Proxy Settings")).not.toBeInTheDocument();
-    expect(screen.queryByText("Model Sources Settings")).not.toBeInTheDocument();
-    expect(screen.queryByText("Firewall Section")).not.toBeInTheDocument();
-    expect(screen.queryByText("Quota Planner Section")).not.toBeInTheDocument();
-    expect(screen.queryByText("Sticky Sessions Section")).not.toBeInTheDocument();
-    expect(screen.queryByText("Data Retention Settings")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "General" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByText("Appearance Settings")).toBeInTheDocument();
+    expect(screen.getByText("Import Settings")).toBeInTheDocument();
+    expect(screen.getByText("Telemetry Settings")).toBeInTheDocument();
+
+    expect(apiKeysSectionMock).not.toHaveBeenCalled();
+    expect(guestAccessSettingsMock).not.toHaveBeenCalled();
     expect(routingSettingsMock).not.toHaveBeenCalled();
     expect(upstreamProxySettingsMock).not.toHaveBeenCalled();
     expect(modelSourcesSettingsMock).not.toHaveBeenCalled();
@@ -277,12 +276,6 @@ describe("SettingsPage", () => {
     expect(quotaPlannerSectionMock).not.toHaveBeenCalled();
     expect(stickySessionsSectionMock).not.toHaveBeenCalled();
     expect(dataRetentionSettingsMock).not.toHaveBeenCalled();
-
-    // Core sections stay visible without any interaction.
-    expect(screen.getByText("Appearance Settings")).toBeInTheDocument();
-    expect(screen.getByText("Import Settings")).toBeInTheDocument();
-    expect(screen.getByText("API Keys Section")).toBeInTheDocument();
-    expect(screen.getByText("Telemetry Settings")).toBeInTheDocument();
   });
 
   it("renders the security-bearing controls read-only for an operator (write without security:write)", async () => {
@@ -297,33 +290,100 @@ describe("SettingsPage", () => {
     renderSettings();
 
     expect(screen.queryByText("Read-only access")).not.toBeInTheDocument();
+    await openSection("API keys");
     expect(apiKeysSectionMock).toHaveBeenCalledWith(
       expect.objectContaining({ disabled: false, policyControlsDisabled: true }),
     );
 
-    await expandAdvancedSettings();
-
+    await openSection("Network");
     expect(firewallSectionMock).toHaveBeenCalledWith(expect.objectContaining({ disabled: true }));
     expect(upstreamProxySettingsMock).toHaveBeenCalledWith(
       expect.objectContaining({ busy: false, canCreateEndpoint: false }),
     );
+    await openSection("Models");
     expect(modelSourcesSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ disabled: false }));
   });
 
-  it("mounts every advanced section after one expand interaction", async () => {
+  it.each([
+    ["Routing", ["Routing Settings"]],
+    [
+      "Reliability",
+      ["Resilience Settings", "Session Bridge Settings", "Background Jobs Settings", "Upstream Timeout Settings"],
+    ],
+    ["Network", ["Firewall Section", "Upstream Proxy Settings"]],
+    ["Models", ["Model Sources Settings", "Model Catalogue Settings"]],
+    ["Quota planner", ["Quota Planner Section"]],
+    ["Sessions", ["Sticky Sessions Section"]],
+    ["Data", ["Data Retention Settings", "Conversation Archive Settings"]],
+    ["API keys", ["API Keys Section"]],
+    ["Access", ["Guest Access Settings", "Password Settings", "Session Settings"]],
+  ])("shows only the %s cards after one click", async (name, cards) => {
     renderSettings();
 
-    await expandAdvancedSettings();
+    await openSection(name);
 
-    expect(screen.getByText("Routing Settings")).toBeInTheDocument();
-    expect(screen.getByText("Upstream Proxy Settings")).toBeInTheDocument();
-    expect(screen.getByText("Model Sources Settings")).toBeInTheDocument();
-    expect(screen.getByText("Firewall Section")).toBeInTheDocument();
-    expect(screen.getByText("Quota Planner Section")).toBeInTheDocument();
-    expect(screen.getByText("Sticky Sessions Section")).toBeInTheDocument();
-    expect(screen.getByText("Data Retention Settings")).toBeInTheDocument();
-    expect(screen.getByText("Conversation Archive Settings")).toBeInTheDocument();
-    expect(screen.getByText("Upstream Timeout Settings")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "General" })).not.toHaveAttribute("aria-current");
+    for (const card of cards) {
+      expect(screen.getByText(card)).toBeVisible();
+    }
+    // General was visited, so it is still mounted, but hidden.
+    expect(screen.getByText("Appearance Settings")).not.toBeVisible();
+  });
+
+  it("falls back to General for an unknown or forbidden section", () => {
+    const unknown = renderSettings("/settings?section=nope");
+    expect(screen.getByText("Appearance Settings")).toBeVisible();
+    unknown.unmount();
+
+    useAuthStore.setState({ canWrite: false, permissions: [], passwordManagementEnabled: false, user: null });
+    renderSettings("/settings?section=api-keys");
+    expect(screen.getByText("Appearance Settings")).toBeVisible();
+    expect(screen.queryByRole("link", { name: "API keys" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Access" })).not.toBeInTheDocument();
+    expect(apiKeysSectionMock).not.toHaveBeenCalled();
+  });
+
+  it("drops a visited section when the session loses the permission for it", async () => {
+    renderSettings();
+    await openSection("API keys");
+    await openSection("Network");
+    expect(screen.getByText("Upstream Proxy Settings")).toBeVisible();
+
+    act(() => useAuthStore.setState({ canWrite: false, permissions: VIEWER_PERMISSIONS }));
+
+    expect(screen.queryByText("API Keys Section")).not.toBeInTheDocument();
+    expect(screen.queryByText("Upstream Proxy Settings")).not.toBeInTheDocument();
+    expect(screen.getByText("Firewall Section")).toBeVisible();
+  });
+
+  it("starts a newly chosen section at the top but leaves the position alone on Back", async () => {
+    const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    function BackButton() {
+      const navigate = useNavigate();
+      return (
+        <button type="button" onClick={() => void navigate(-1)}>
+          back
+        </button>
+      );
+    }
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/settings"]}>
+          <BackButton />
+          <SettingsPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    await openSection("Routing");
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "back" }));
+    expect(screen.getByText("Appearance Settings")).toBeVisible();
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+    scrollTo.mockRestore();
   });
 
   it("disables write-capable sections and hides restricted surfaces for read-only guests", async () => {
@@ -353,7 +413,9 @@ describe("SettingsPage", () => {
     expect(useUpstreamProxyAdminMock).toHaveBeenCalledWith({ enabled: false });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
-    await expandAdvancedSettings();
+    for (const name of ["Routing", "Reliability", "Network", "Models", "Quota planner", "Data"]) {
+      await openSection(name);
+    }
 
     expect(routingSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ busy: true }));
     expect(firewallSectionMock).toHaveBeenCalledWith(expect.objectContaining({ disabled: true }));
@@ -379,23 +441,24 @@ describe("SettingsPage", () => {
     });
 
     renderSettings();
-    await expandAdvancedSettings();
+    await openSection("Network");
 
-    expect(screen.getByText("Routing Settings")).toBeInTheDocument();
+    expect(screen.getByText("Firewall Section")).toBeInTheDocument();
     expect(screen.queryByText("Upstream Proxy Settings")).not.toBeInTheDocument();
     expect(upstreamProxySettingsMock).not.toHaveBeenCalled();
   });
 
   it("mounts API key and sticky-session sections and enables the upstream-proxy query for writers", async () => {
     renderSettings();
-
-    expect(screen.getByText("API Keys Section")).toBeInTheDocument();
-    expect(apiKeysSectionMock).toHaveBeenCalledWith(expect.objectContaining({ disabled: false }));
     expect(useUpstreamProxyAdminMock).toHaveBeenCalledWith({ enabled: true });
 
-    await expandAdvancedSettings();
+    await openSection("API keys");
+    expect(screen.getByText("API Keys Section")).toBeInTheDocument();
+    expect(apiKeysSectionMock).toHaveBeenCalledWith(expect.objectContaining({ disabled: false }));
 
+    await openSection("Network");
     expect(screen.getByText("Upstream Proxy Settings")).toBeInTheDocument();
+    await openSection("Sessions");
     expect(screen.getByText("Sticky Sessions Section")).toBeInTheDocument();
     expect(stickySessionsSectionMock).toHaveBeenCalledWith(expect.objectContaining({ disabled: false }));
   });
@@ -408,7 +471,7 @@ describe("SettingsPage", () => {
       user: createSessionUser({ id: "user_viewer", username: "viewer" }),
     });
 
-    renderSettings();
+    renderSettings("/settings?section=access");
 
     expect(screen.getByRole("heading", { name: "Access" })).toBeInTheDocument();
     expect(await screen.findByText("Password Settings")).toBeInTheDocument();
@@ -420,7 +483,7 @@ describe("SettingsPage", () => {
 
   it("folds guest access, password, session and TOTP into the Access card in today's order", async () => {
     useAuthStore.setState({ passwordSessionActive: true });
-    renderSettings();
+    renderSettings("/settings?section=access");
 
     const card = document.getElementById("access");
     expect(card).not.toBeNull();
@@ -434,12 +497,10 @@ describe("SettingsPage", () => {
     expect(
       labels.slice(1).every((node, index) => Boolean(labels[index].compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)),
     ).toBe(true);
-    // Cards outside the Access card keep their place: Access sits between Reset credits and API keys.
-    expect(screen.getByText("API Keys Section").compareDocumentPosition(card!) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
   });
 
   it("keeps guest access settings available for writable sessions", async () => {
-    renderSettings();
+    renderSettings("/settings?section=access");
 
     expect(screen.getByText("Guest Access Settings")).toBeInTheDocument();
     expect(guestAccessSettingsMock).toHaveBeenCalledWith(
@@ -449,7 +510,7 @@ describe("SettingsPage", () => {
       }),
     );
 
-    await expandAdvancedSettings();
+    await openSection("Routing");
 
     expect(routingSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ busy: false }));
   });
@@ -576,30 +637,27 @@ describe("SettingsPage", () => {
 
     expect(screen.getByText("refresh failed")).toBeInTheDocument();
     expect(screen.getByText("Import Settings")).toBeInTheDocument();
-    expect(screen.getByText("API Keys Section")).toBeInTheDocument();
     expect(screen.queryByTestId("settings-skeleton")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   });
 
-  it("expands Advanced and mounts firewall on the advanced deeplink", () => {
+  it("opens Network on the legacy firewall link", () => {
     renderSettings("/settings?advanced=1#firewall");
 
-    expect(screen.getByText("Firewall Section")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Hide advanced settings" })).toBeInTheDocument();
+    expect(screen.getByText("Firewall Section")).toBeVisible();
+    expect(screen.getByRole("link", { name: "Network" })).toHaveAttribute("aria-current", "page");
     expect(firewallSectionMock).toHaveBeenCalled();
   });
 
-  it("waits for the model catalogue query before scrolling to firewall", async () => {
-    // The Model catalogue card sits above Firewall and grows by a table row per
-    // override, so a late overrides response would otherwise land after the
-    // one-shot #firewall scroll and push the target back out of view.
+  it("waits for the model sources above it before scrolling to the model catalogue", async () => {
+    // A late model-sources response would push the one-shot scroll target away.
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    let resolveOverrides: ((value: unknown) => void) | undefined;
-    const overridesQuery = queryClient.fetchQuery({
-      queryKey: ["settings", "model-context-window-overrides"],
+    let resolveSources: ((value: unknown) => void) | undefined;
+    const sourcesQuery = queryClient.fetchQuery({
+      queryKey: ["model-sources", "list"],
       queryFn: () =>
         new Promise((resolve) => {
-          resolveOverrides = resolve;
+          resolveSources = resolve;
         }),
     });
     const scrollIntoView = vi.fn();
@@ -613,7 +671,7 @@ describe("SettingsPage", () => {
 
     const view = render(
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/settings?advanced=1#firewall"]}>
+        <MemoryRouter initialEntries={["/settings#model-catalogue"]}>
           <SettingsPage />
         </MemoryRouter>
       </QueryClientProvider>,
@@ -622,8 +680,8 @@ describe("SettingsPage", () => {
     expect(scrollIntoView).not.toHaveBeenCalled();
 
     await act(async () => {
-      resolveOverrides?.({ overrides: [] });
-      await overridesQuery;
+      resolveSources?.({ sources: [] });
+      await sourcesQuery;
     });
 
     await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
@@ -644,8 +702,8 @@ describe("SettingsPage", () => {
       user: createSessionUser({ id: "user_viewer", username: "viewer" }),
     });
 
-    renderSettings();
+    renderSettings("/settings?section=access");
 
-    expect(await screen.findByText("Access")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Access" })).toBeInTheDocument();
   });
 });

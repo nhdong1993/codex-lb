@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { PaginationControls } from "@/features/dashboard/components/filters/pagination-controls";
 import type { AuthProvider, RoleMapping } from "@/features/organisation/api";
 import {
   organisationErrorMessage,
@@ -24,6 +25,7 @@ import {
 } from "@/features/organisation/rules";
 import { RolePicker, RoleSelectItems } from "@/features/settings/components/access/role-picker";
 import { RefusedSignInsSheet } from "@/features/settings/components/organisation/refused-sign-ins-sheet";
+import { usePagedRows } from "@/hooks/use-paged-rows";
 
 const CLAIMS = [CLAIM_GROUPS, CLAIM_EMAIL_DOMAIN] as const;
 
@@ -99,6 +101,8 @@ export function GroupRulesCard({
       })
       .catch(() => undefined);
   };
+
+  const paged = usePagedRows(rules);
 
   const applyOrder = (ordered: readonly RoleMapping[]) => {
     void mutations.reorderMappings
@@ -212,8 +216,8 @@ export function GroupRulesCard({
       ) : (
         <>
           {addForm}
-          <div className="overflow-x-auto rounded-xl border">
-            <Table>
+          <div className="overflow-hidden rounded-xl border">
+            <Table containerClassName="scroll-frame">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-[120px]">{t("organisation.rules.table.order")}</TableHead>
@@ -223,7 +227,10 @@ export function GroupRulesCard({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {rules.map((rule, index) => (
+                {paged.rows.map((rule, pageIndex) => {
+                  // Moves act on the complete order, not on the visible page.
+                  const index = paged.offset + pageIndex;
+                  return (
                   <TableRow
                     key={rule.id}
                     data-testid={`organisation-rule-${rule.claimValue}`}
@@ -302,10 +309,12 @@ export function GroupRulesCard({
                       </Button>
                     </TableCell>
                   </TableRow>
-                ))}
+                  );
+                })}
               </TableBody>
             </Table>
           </div>
+          {paged.pagination ? <PaginationControls {...paged.pagination} /> : null}
         </>
       )}
 

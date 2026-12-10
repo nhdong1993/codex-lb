@@ -10,9 +10,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SpinnerBlock } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { PaginationControls } from "@/features/dashboard/components/filters/pagination-controls";
 import { useModelContextWindowOverrides } from "@/features/settings/hooks/use-settings";
 import type { ModelContextWindowOverride } from "@/features/settings/schemas";
 import { useDialogState } from "@/hooks/use-dialog-state";
+import { usePagedRows } from "@/hooks/use-paged-rows";
 import { getErrorMessageOrNull } from "@/utils/errors";
 
 export type ModelCatalogueSettingsProps = {
@@ -61,6 +63,7 @@ export function ModelCatalogueSettings({ disabled = false }: ModelCatalogueSetti
   );
 
   const overrides = overridesQuery.data?.overrides ?? [];
+  const paged = usePagedRows(overrides);
   const busy = disabled || upsertMutation.isPending || deleteMutation.isPending;
   const slug = (draft.editing ?? draft.slug).trim();
   const contextWindow = parseContextWindow(draft.contextWindow);
@@ -81,10 +84,10 @@ export function ModelCatalogueSettings({ disabled = false }: ModelCatalogueSetti
   return (
     <section id="model-catalogue" className="scroll-mt-16 space-y-3 rounded-xl border bg-card p-5">
       <div className="flex items-center gap-2.5">
-        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10">
           <BookOpen className="h-4 w-4 text-primary" aria-hidden="true" />
         </div>
-        <div>
+        <div className="min-w-0 wrap-anywhere">
           <h3 className="text-sm font-semibold">{t("settings.modelCatalogue.title")}</h3>
           <p className="text-xs text-muted-foreground">{t("settings.modelCatalogue.description")}</p>
         </div>
@@ -144,8 +147,9 @@ export function ModelCatalogueSettings({ disabled = false }: ModelCatalogueSetti
           description={t("settings.modelCatalogue.empty.description")}
         />
       ) : (
-        <div className="overflow-x-auto rounded-xl border">
-          <Table>
+        <>
+        <div className="overflow-hidden rounded-xl border">
+          <Table containerClassName="scroll-frame">
             <TableHeader>
               <TableRow>
                 <TableHead>{t("settings.modelCatalogue.table.model")}</TableHead>
@@ -155,7 +159,7 @@ export function ModelCatalogueSettings({ disabled = false }: ModelCatalogueSetti
               </TableRow>
             </TableHeader>
             <TableBody>
-              {overrides.map((override) => (
+              {paged.rows.map((override) => (
                 <TableRow key={override.slug}>
                   <TableCell className="font-mono text-xs">{override.slug}</TableCell>
                   <TableCell className="text-xs tabular-nums">{override.contextWindow.toLocaleString()}</TableCell>
@@ -219,6 +223,8 @@ export function ModelCatalogueSettings({ disabled = false }: ModelCatalogueSetti
             </TableBody>
           </Table>
         </div>
+        {paged.pagination ? <PaginationControls {...paged.pagination} /> : null}
+        </>
       )}
 
       <ConfirmDialog

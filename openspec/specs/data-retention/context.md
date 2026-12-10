@@ -1,6 +1,6 @@
 ## Overview
 
-Retention bounds the growth of `request_logs`, `usage_history`, and `additional_usage_history`. It is **disabled by default**; operators opt in from the dashboard (Settings → Advanced → Data retention):
+Retention bounds the growth of `request_logs`, `usage_history`, and `additional_usage_history`. It is **disabled by default**; operators opt in from the dashboard (Settings → Advanced → Data → Data retention):
 
 - request logs — 0 (off) or ≥ 30 days
 - usage history — 0 (off) or ≥ 45 days (covers both usage-history tables)
@@ -45,4 +45,4 @@ The scheduler always starts and re-resolves the effective retention at the top o
 
 ## Example
 
-An operator upgrading with `CODEX_LB_REQUEST_LOG_RETENTION_DAYS=90` still in `.env.local` sees the startup warning naming it, opens Settings → Advanced → Data retention (effective value 0 = disabled, input empty), and stores 30. Within one scheduler tick the leader prunes request logs older than 30 days — no restart. With a fold watermark at `now − 24h`, a row requested 31 days ago is deleted (older than cutoff, below watermark), while a row requested 2 hours ago is kept at any retention setting (above the watermark, unfolded).
+An operator upgrading with `CODEX_LB_REQUEST_LOG_RETENTION_DAYS=90` still in `.env.local` sees the startup warning naming it, opens Settings → Advanced → Data → Data retention (effective value 0 = disabled, input empty), and stores 30. Within one scheduler tick the leader prunes request logs older than 30 days — no restart. With a fold watermark at `now − 24h`, a row requested 31 days ago is deleted (older than cutoff, below watermark), while a row requested 2 hours ago is kept at any retention setting (above the watermark, unfolded).

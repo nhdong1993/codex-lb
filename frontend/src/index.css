@@ -264,6 +264,24 @@
   }
 }
 
+/* Bounded viewport for a long list; a table inside keeps its header in view. */
+@utility scroll-frame {
+  max-block-size: min(50dvh, 28rem);
+  overflow-y: auto;
+
+  & thead {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    background: var(--card);
+    box-shadow: 0 1px 0 var(--border);
+  }
+  /* Collapsed borders scroll away from a sticky header; the shadow above replaces this one. */
+  & thead tr {
+    border-block-end: 0;
+  }
+}
+
 /* Scrollbar styling */
 ::-webkit-scrollbar {
   width: 6px;
