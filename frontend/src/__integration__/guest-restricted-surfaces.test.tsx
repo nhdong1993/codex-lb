@@ -1,5 +1,5 @@
 import { HttpResponse, http } from "msw";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -130,7 +130,21 @@ describe("guest restricted surfaces integration", () => {
         "You are viewing the dashboard with read-only guest access. Admin controls are disabled.",
       ),
     ).toBeInTheDocument();
-    // Advanced is expanded via the deep link; allowed self-fetching sections still load.
+    // Visit every section on offer; allowed self-fetching cards still load.
+    const user = userEvent.setup({ delay: null });
+    const sections = within(screen.getByRole("navigation", { name: "Settings sections" })).getAllByRole("link");
+    expect(sections.map((link) => link.textContent)).toEqual([
+      "General",
+      "Routing",
+      "Reliability",
+      "Network",
+      "Models",
+      "Quota planner",
+      "Data",
+    ]);
+    for (const link of sections) {
+      await user.click(link);
+    }
     await waitFor(() => expect(paths).toContain("/api/firewall/ips"));
     await waitFor(() => expect(paths).toContain("/api/model-sources/"));
 
@@ -212,9 +226,14 @@ describe("guest restricted surfaces integration", () => {
     renderWithProviders(<App />);
 
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
-    await waitFor(() => expect(paths).toContain("/api/api-keys/"));
     await waitFor(() => expect(paths).toContain("/api/settings/upstream-proxy"));
+    // Sections that fetch for themselves stay silent until they are opened.
+    expect(paths).not.toContain("/api/sticky-sessions");
+    const user = userEvent.setup({ delay: null });
+    await user.click(screen.getByRole("link", { name: "Sessions" }));
     await waitFor(() => expect(paths).toContain("/api/sticky-sessions"));
+    await user.click(screen.getByRole("link", { name: "API keys" }));
+    await waitFor(() => expect(paths).toContain("/api/api-keys/"));
     expect(await screen.findByRole("button", { name: "Create key" })).toBeInTheDocument();
   });
 
@@ -255,7 +274,7 @@ describe("guest restricted surfaces integration", () => {
     const paths = spyRequestPaths();
     const cached = createUpstreamProxyAdmin();
 
-    window.history.pushState({}, "", "/settings?advanced=1");
+    window.history.pushState({}, "", "/settings?section=network");
     const settingsRender = renderWithProviders(<App />);
     // Simulates an admin's response still sitting in the cache after the
     // session was downgraded; the disabled guest query still exposes it.

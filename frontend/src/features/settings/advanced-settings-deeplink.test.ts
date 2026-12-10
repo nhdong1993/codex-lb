@@ -3,15 +3,35 @@ import { describe, expect, it } from "vitest";
 import {
   accessTabFromHash,
   ORGANISATION_SETTINGS_RETURN_URL,
-  shouldExpandAdvancedSettings,
+  resolveSettingsSection,
   shouldExpandOrganisationSettings,
 } from "@/features/settings/advanced-settings-deeplink";
 
-describe("advanced settings deep links", () => {
-  it("expands the group for ?advanced=1 and #firewall only", () => {
-    expect(shouldExpandAdvancedSettings("?advanced=1", "")).toBe(true);
-    expect(shouldExpandAdvancedSettings("", "#firewall")).toBe(true);
-    expect(shouldExpandAdvancedSettings("", "#access")).toBe(false);
+describe("settings deep links", () => {
+  it.each([
+    ["", "", "general"],
+    ["?section=routing", "", "routing"],
+    ["?section=nope", "", "general"],
+    ["?section=constructor", "", "general"],
+    ["?advanced=1", "", "routing"],
+    ["?advanced=1&section=data", "", "data"],
+    ["?advanced=1", "#firewall", "network"],
+    ["", "#firewall", "network"],
+    ["?advanced=1", "#model-catalogue", "models"],
+    ["", "#access", "access"],
+    ["", "#access-people", "access"],
+    ["", "#totp", "access"],
+    ["?org=1", "", "access"],
+    ["?org=1", "#oidc", "access"],
+    ["", "#oidc", "access"],
+    ["", "#organisation", "access"],
+    ["", "#organisation-refused", "access"],
+    ["", "#organisation-login-policy", "access"],
+    ["", "#organisation-automatic-accounts", "access"],
+    ["?section=routing", "#access", "access"],
+    ["?section=routing", "#unknown", "routing"],
+  ])("resolves /settings%s%s to the %s section", (search, hash, section) => {
+    expect(resolveSettingsSection(search, hash)).toBe(section);
   });
 
   it("expands the Organisation group for its own anchors", () => {

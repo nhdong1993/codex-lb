@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { PaginationControls } from "@/features/dashboard/components/filters/pagination-controls";
 import { ProxyEndpointCreateDialog } from "@/features/settings/components/proxy-endpoint-create-dialog";
 import { ProxyPoolCreateDialog } from "@/features/settings/components/proxy-pool-create-dialog";
 import { ProxyPoolMemberDialog } from "@/features/settings/components/proxy-pool-member-dialog";
@@ -16,6 +17,7 @@ import type {
   UpstreamProxyPoolMemberRequest,
 } from "@/features/settings/schemas";
 import { useDialogState } from "@/hooks/use-dialog-state";
+import { usePagedRows } from "@/hooks/use-paged-rows";
 
 const NO_POOL_VALUE = "__none__";
 
@@ -48,6 +50,8 @@ export function UpstreamProxySettings({
   const [testingEndpointId, setTestingEndpointId] = useState<string | null>(null);
   const [endpointTestResults, setEndpointTestResults] = useState<Record<string, UpstreamProxyEndpointTestResponse>>({});
 
+  const pagedEndpoints = usePagedRows(admin.endpoints);
+  const pagedPools = usePagedRows(admin.pools);
   const hasEndpoints = admin.endpoints.length > 0;
   const hasPools = admin.pools.length > 0;
 
@@ -161,9 +165,9 @@ export function UpstreamProxySettings({
               </p>
               <span className="text-xs tabular-nums text-muted-foreground">{admin.endpoints.length}</span>
             </div>
-            <div className="mt-2 space-y-1.5">
+            <div className="scroll-frame my-2 space-y-1.5">
               {hasEndpoints ? (
-                admin.endpoints.map((endpoint) => {
+                pagedEndpoints.rows.map((endpoint) => {
                   const result = endpointTestResults[endpoint.id];
                   return (
                     <div key={endpoint.id} className="space-y-1 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs">
@@ -228,6 +232,7 @@ export function UpstreamProxySettings({
 	                <p className="text-xs text-muted-foreground">{t("upstreamProxy.endpoints.empty")}</p>
               )}
             </div>
+            {pagedEndpoints.pagination ? <PaginationControls {...pagedEndpoints.pagination} /> : null}
           </div>
 
           <div className="rounded-lg border p-3">
@@ -238,9 +243,15 @@ export function UpstreamProxySettings({
               </p>
               <span className="text-xs tabular-nums text-muted-foreground">{admin.pools.length}</span>
             </div>
-            <div className="mt-2 space-y-1.5">
+            {/* No control inside to focus, so the frame itself takes keyboard scrolling. */}
+            <div
+              role="region"
+              aria-label={t("upstreamProxy.pools.title")}
+              tabIndex={0}
+              className="scroll-frame my-2 space-y-1.5"
+            >
               {hasPools ? (
-                admin.pools.map((pool) => (
+                pagedPools.rows.map((pool) => (
                   <div
                     key={pool.id}
                     className="flex items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs"
@@ -255,6 +266,7 @@ export function UpstreamProxySettings({
 	                <p className="text-xs text-muted-foreground">{t("upstreamProxy.pools.empty")}</p>
               )}
             </div>
+            {pagedPools.pagination ? <PaginationControls {...pagedPools.pagination} /> : null}
           </div>
         </div>
       </div>

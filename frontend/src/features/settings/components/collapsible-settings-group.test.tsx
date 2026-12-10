@@ -1,24 +1,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 
-import { shouldExpandAdvancedSettings } from "@/features/settings/advanced-settings-deeplink";
-import { AdvancedSettingsGroup } from "@/features/settings/components/advanced-settings-group";
+import { CollapsibleSettingsGroup } from "@/features/settings/components/collapsible-settings-group";
 
-describe("shouldExpandAdvancedSettings", () => {
-  it("stays collapsed for a plain settings URL", () => {
-    expect(shouldExpandAdvancedSettings("", "")).toBe(false);
-    expect(shouldExpandAdvancedSettings("?view=guest", "")).toBe(false);
-  });
+const LABELS = { title: "Group", description: "Group description", show: "Show group", hide: "Hide group" };
 
-  it("opens for the advanced query or firewall hash", () => {
-    expect(shouldExpandAdvancedSettings("?advanced=1", "")).toBe(true);
-    expect(shouldExpandAdvancedSettings("", "#firewall")).toBe(true);
-    expect(shouldExpandAdvancedSettings("?advanced=1", "#firewall")).toBe(true);
-  });
-});
-
-describe("AdvancedSettingsGroup", () => {
+describe("CollapsibleSettingsGroup", () => {
   it("scrolls once after preceding layout queries settle", async () => {
     let resolveLayoutQuery: ((value: string) => void) | undefined;
     let resolveUnrelatedQuery: ((value: string) => void) | undefined;
@@ -52,14 +41,16 @@ describe("AdvancedSettingsGroup", () => {
 
     const view = render(
       <QueryClientProvider client={queryClient}>
-        <AdvancedSettingsGroup
+        <CollapsibleSettingsGroup
           defaultOpen
+          labels={LABELS}
           scrollToId="firewall"
           waitForQueryKeys={[["advanced-settings-layout"]]}
         >
           <div id="firewall">Firewall</div>
-        </AdvancedSettingsGroup>
+        </CollapsibleSettingsGroup>
       </QueryClientProvider>,
+      { wrapper: MemoryRouter },
     );
 
     expect(scrollIntoView).not.toHaveBeenCalled();

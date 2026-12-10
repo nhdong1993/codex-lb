@@ -244,8 +244,8 @@ export function StickySessionsSection({ disabled = false }: StickySessionsSectio
       ) : (
         <>
           {hasEntries ? (
-            <div className="overflow-x-auto rounded-xl border">
-              <Table className="table-fixed">
+            <div className="overflow-hidden rounded-xl border">
+              <Table className="min-w-[56rem] table-fixed" containerClassName="scroll-frame">
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-[5%] min-w-[3rem] pl-4 text-[11px] uppercase tracking-wider text-muted-foreground/80">
@@ -256,7 +256,7 @@ export function StickySessionsSection({ disabled = false }: StickySessionsSectio
                         onCheckedChange={(checked) => setAllVisibleSelected(checked === true)}
                       />
                     </TableHead>
-                    <TableHead className="w-[25%] min-w-[14rem] text-[11px] uppercase tracking-wider text-muted-foreground/80">
+                    <TableHead className="w-[21%] min-w-[14rem] text-[11px] uppercase tracking-wider text-muted-foreground/80">
                       <button
                         type="button"
                         className="cursor-pointer text-left transition-colors hover:text-foreground"
@@ -291,7 +291,7 @@ export function StickySessionsSection({ disabled = false }: StickySessionsSectio
                     <TableHead className="w-[16%] min-w-[9rem] text-[11px] uppercase tracking-wider text-muted-foreground/80">
 	                      {t("apiKeys.table.expiry")}
                     </TableHead>
-                    <TableHead className="w-[6%] min-w-[4.5rem] pr-4 text-right align-middle text-[11px] uppercase tracking-wider text-muted-foreground/80">
+                    <TableHead className="w-[10%] min-w-[4.5rem] pr-4 text-right align-middle text-[11px] uppercase tracking-wider text-muted-foreground/80">
 	                      {t("apiKeys.table.actions")}
                     </TableHead>
                   </TableRow>

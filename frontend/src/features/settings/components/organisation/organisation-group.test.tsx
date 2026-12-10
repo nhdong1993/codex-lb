@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
+import { Link } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
@@ -910,6 +911,36 @@ describe("OrganisationSettingsGroup", () => {
       );
     });
 
+    it("moves a rule across the page boundary within the complete order", async () => {
+      const user = userEvent.setup();
+      const orders: Array<{ ids: string[] }> = [];
+      const rules = Array.from({ length: 30 }, (_, index) =>
+        createRoleMapping({ id: `rule_${index + 1}`, claimValue: `team-${index + 1}`, priority: 30 - index }),
+      );
+      useRules(...rules);
+      server.use(
+        http.put("/api/role-mappings/order", async ({ request }) => {
+          orders.push((await request.json()) as { ids: string[] });
+          return HttpResponse.json(rules);
+        }),
+      );
+      renderAt(<OrganisationSettingsGroup />);
+      await expand(user);
+
+      const ids = rules.map((rule) => rule.id);
+      const swapped = [...ids.slice(0, 24), "rule_26", "rule_25", ...ids.slice(26)];
+      await user.click(await screen.findByRole("button", { name: "Move team-25 down" }));
+      await waitFor(() => expect(orders.map((order) => order.ids)).toEqual([swapped]));
+
+      // The same exchange, asked for from the second page.
+      const next = screen.getByRole("button", { name: "Next page" });
+      await user.click(next);
+      const up = await screen.findByRole("button", { name: "Move team-26 up" });
+      await waitFor(() => expect(up).toBeEnabled());
+      await user.click(up);
+      await waitFor(() => expect(orders.map((order) => order.ids)).toEqual([swapped, swapped]));
+    });
+
     it("cannot move the winner up or the last rule down", async () => {
       const user = userEvent.setup();
       useRules(createRoleMapping({ id: "mapping_platform", claimValue: "platform", priority: 2 }), createRoleMapping());
@@ -1511,4 +1542,24 @@ describe("OrganisationSettingsGroup", () => {
     });
   });
 
+  it("stays open when the person leaves for another section, and a new link opens it again", async () => {
+    const user = userEvent.setup();
+    renderAt(
+      <>
+        <OrganisationSettingsGroup />
+        <Link to="/settings?section=routing">leave</Link>
+        <Link to="/settings#organisation">return</Link>
+      </>,
+      "/settings#organisation",
+    );
+    const heading = await screen.findByRole("heading", { name: "Sign-in rules" });
+
+    await user.click(screen.getByRole("link", { name: "leave" }));
+    expect(heading).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Hide organisation settings" }));
+    expect(heading).not.toBeInTheDocument();
+    await user.click(screen.getByRole("link", { name: "return" }));
+    expect(await screen.findByRole("heading", { name: "Sign-in rules" })).toBeInTheDocument();
+  });
 });

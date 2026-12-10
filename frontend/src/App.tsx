@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useState, type CSSProperties } from "react";
 import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 
 import { AppHeader } from "@/components/layout/app-header";
@@ -75,7 +75,7 @@ function AppLayout() {
     <div
       className="flex min-h-screen flex-col bg-background"
       data-time-format={timeFormat}
-      style={{ paddingBottom: statusBarHeight }}
+      style={{ paddingBottom: statusBarHeight, "--status-bar-height": `${statusBarHeight}px` } as CSSProperties}
     >
       <RouteScrollRestoration />
       <AppHeader

@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
@@ -30,11 +30,18 @@ const TODAYS_ORDER = ["Guest Access Settings", "Password Settings", "Session Set
 // Guest access and session length are security settings; without `security:write` only the personal controls render.
 const PERSONAL_ORDER = ["Password Settings", "TOTP Settings"];
 
+function BackButton() {
+  const navigate = useNavigate();
+  return <button onClick={() => navigate(-1)}>go back</button>;
+}
+
 function renderCard(initialEntry = "/settings") {
   return renderAt(
     <>
       <AccessCard settings={settings} busy={false} onSave={vi.fn().mockResolvedValue(undefined)} onRefresh={vi.fn()} />
       <Link to="/settings#access-people">go to people</Link>
+      <Link to="/settings?section=general">go to general</Link>
+      <BackButton />
     </>,
     initialEntry,
   );
@@ -191,6 +198,33 @@ describe("AccessCard", () => {
     scrollIntoView.mockRestore();
   });
 
+  it("#totp shows the Access card to a principal without a TOTP section", async () => {
+    const scrollIntoView = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    signInAsTeamAdmin({ user: null, passwordManagementEnabled: false, passwordSessionActive: false });
+    renderCard("/settings#totp");
+    await vi.waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
+    expect((scrollIntoView.mock.contexts[0] as HTMLElement).id).toBe("access");
+    scrollIntoView.mockRestore();
+  });
+
+  it("scrolls to the card once per history entry, so Back keeps the reader's position", async () => {
+    const user = userEvent.setup();
+    const scrollIntoView = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    signInAsTeamAdmin();
+    renderCard("/settings#access-people");
+    await vi.waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
+
+    await user.click(screen.getByRole("link", { name: "go to general" }));
+    await user.click(screen.getByRole("button", { name: "go back" }));
+    expect(screen.getByTestId("location")).toHaveTextContent("/settings#access-people");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("link", { name: "go to people" }));
+    await vi.waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(2));
+    scrollIntoView.mockRestore();
+  });
+
   it("a clicked tab holds only until the next navigation, even to the same hash", async () => {
     const user = userEvent.setup();
     signInAsTeamAdmin();
@@ -202,5 +236,34 @@ describe("AccessCard", () => {
     await user.click(screen.getByRole("link", { name: "go to people" }));
     expect(screen.getByTestId("location")).toHaveTextContent("/settings#access-people");
     await waitFor(() => expect(tabState("People")).toBe("true"));
+  });
+
+  it("remembers the clicked tab of every history entry", async () => {
+    const user = userEvent.setup();
+    signInAsTeamAdmin();
+    renderCard("/settings#access-people");
+    await user.click(screen.getByRole("tab", { name: "My sign-in" }));
+
+    await user.click(screen.getByRole("link", { name: "go to general" }));
+    await user.click(screen.getByRole("tab", { name: "My sign-in" }));
+    await user.click(screen.getByRole("tab", { name: "People" }));
+    await user.click(screen.getByRole("button", { name: "go back" }));
+    expect(tabState("My sign-in")).toBe("true");
+  });
+
+  it("keeps My sign-in mounted once opened, so its drafts survive leaving and coming back", async () => {
+    const user = userEvent.setup();
+    signInAsTeamAdmin();
+    renderCard("/settings#access-people");
+    expect(screen.queryByText("Session Settings")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "My sign-in" }));
+    const control = await screen.findByText("Session Settings");
+
+    await user.click(screen.getByRole("link", { name: "go to people" }));
+    await waitFor(() => expect(tabState("People")).toBe("true"));
+    expect(control).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "My sign-in" }));
+    expect(screen.getByText("Session Settings")).toBe(control);
   });
 });

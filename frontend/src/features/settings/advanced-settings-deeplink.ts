@@ -1,11 +1,3 @@
-export function shouldExpandAdvancedSettings(search: string, hash: string): boolean {
-  const query = search.startsWith("?") ? search.slice(1) : search;
-  if (new URLSearchParams(query).get("advanced") === "1") {
-    return true;
-  }
-  return hash === "#firewall";
-}
-
 // Access card deep links: `/settings#access` opens the card on the signed-in
 // person's own controls, `/settings#access-people` opens the People tab. The
 // TOTP card's own anchor (`#totp`) sits inside those controls, so it selects
@@ -62,4 +54,46 @@ export function shouldExpandOrganisationSettings(search: string, hash: string): 
     return true;
   }
   return ORGANISATION_HASHES.has(hash);
+}
+
+export const SETTINGS_SECTION_IDS = [
+  "general",
+  "access",
+  "api-keys",
+  "routing",
+  "reliability",
+  "network",
+  "models",
+  "quota-planner",
+  "sessions",
+  "data",
+] as const;
+
+export type SettingsSectionId = (typeof SETTINGS_SECTION_IDS)[number];
+
+/** Cards outside Access that can be linked to: the hash names both the section and the card's id. */
+const CARD_HASH_SECTIONS = new Map<string, SettingsSectionId>([
+  ["#firewall", "network"],
+  ["#model-catalogue", "models"],
+]);
+
+export function settingsCardAnchorId(hash: string): string | undefined {
+  return CARD_HASH_SECTIONS.has(hash) ? hash.slice(1) : undefined;
+}
+
+/**
+ * The section a Settings URL opens. A recognised hash names a card, so it wins
+ * over `?section=`; `?advanced=1` is the old link to the expanded Advanced group.
+ */
+export function resolveSettingsSection(search: string, hash: string): SettingsSectionId {
+  const cardSection = CARD_HASH_SECTIONS.get(hash);
+  if (cardSection) {
+    return cardSection;
+  }
+  if (accessTabFromHash(hash) !== null || shouldExpandOrganisationSettings(search, hash)) {
+    return "access";
+  }
+  const params = new URLSearchParams(search);
+  const requested = SETTINGS_SECTION_IDS.find((id) => id === params.get("section"));
+  return requested ?? (params.get("advanced") === "1" ? "routing" : "general");
 }

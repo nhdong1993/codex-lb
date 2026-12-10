@@ -1,8 +1,10 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation } from "react-router-dom";
 
 import { SpinnerBlock } from "@/components/ui/spinner";
 import { useDashboardUsers } from "@/features/access/hooks";
+import { INVITES_QUERY_KEY, USERS_QUERY_KEY } from "@/features/access/hooks";
 import { useAuthStore, usePermission } from "@/features/auth/hooks/use-auth";
 import {
   ASSIGNABLE_ROLES_QUERY_KEY,
@@ -37,9 +39,9 @@ import {
   shouldExpandOrganisationSettings,
 } from "@/features/settings/advanced-settings-deeplink";
 import {
-  AdvancedSettingsGroup,
+  CollapsibleSettingsGroup,
   type SettingsGroupLabelKeys,
-} from "@/features/settings/components/advanced-settings-group";
+} from "@/features/settings/components/collapsible-settings-group";
 import { AutomaticAccountsCard } from "@/features/settings/components/organisation/automatic-accounts-card";
 import { GroupRulesCard } from "@/features/settings/components/organisation/group-rules-card";
 import { LoginPolicyCard } from "@/features/settings/components/organisation/login-policy-card";
@@ -113,13 +115,13 @@ function labelsFor({
   return restricted ? RESTRICTED_LABELS : CONFIGURED_LABELS;
 }
 
-// The three queries `OrganisationGroupBody` holds its spinner for. The group
-// scrolls to its target on one animation frame and never retries, and
-// `#organisation-login-policy` is an id *inside* that spinner — so on a cold
-// deep link the lookup would find nothing and the page would stay where it
-// was. `#organisation` itself is on the wrapper below and exists either way;
-// waiting costs it a frame and keeps one rule for both anchors.
+// What a deep link waits for before it scrolls: the People list and its invites
+// in the Access card above, then the three queries `OrganisationGroupBody` holds
+// its spinner for. `#organisation-login-policy` is an id *inside* that spinner;
+// `#organisation` is on the wrapper below and exists either way.
 const ORGANISATION_LAYOUT_QUERY_KEYS = [
+  USERS_QUERY_KEY,
+  INVITES_QUERY_KEY,
   PROVIDERS_QUERY_KEY,
   MAPPINGS_QUERY_KEY,
   ASSIGNABLE_ROLES_QUERY_KEY,
@@ -212,7 +214,7 @@ function OrganisationGroupBody({ refusedOpen, disabled }: { refusedOpen: boolean
 }
 
 /**
- * The second collapsed group at the bottom of Settings, for the things a
+ * The one collapsed group in Settings, below the Access card, for the things a
  * company install needs and a single-person install never meets. Collapsed it
  * is one line and costs nothing: its children — and therefore every request
  * they make — only exist once it is open.
@@ -222,7 +224,14 @@ function OrganisationGroupBody({ refusedOpen, disabled }: { refusedOpen: boolean
  * carries rather than a request of its own.
  */
 export function OrganisationSettingsGroup({ disabled = false }: { disabled?: boolean }) {
-  const { search, hash } = useLocation();
+  const { search, hash, key: locationKey } = useLocation();
+  // The last navigation that targeted this group. Leaving for another section
+  // must not remount an open group; a new link to it must open it again.
+  const [target, setTarget] = useState<{ hash: string; key: string } | null>(null);
+  const targeted = shouldExpandOrganisationSettings(search, hash);
+  if (targeted && target?.key !== locationKey) {
+    setTarget({ hash, key: locationKey });
+  }
   const canWriteSecurity = usePermission("security:write");
   const accessSummary = useAuthStore((state) => state.accessSummary);
   const providers = useAuthStore((state) => state.loginHint.providers);
@@ -242,21 +251,20 @@ export function OrganisationSettingsGroup({ disabled = false }: { disabled?: boo
     restricted: isLocalLoginRestricted(accessSummary),
     named: providerLabel !== null,
   });
-  const expand = shouldExpandOrganisationSettings(search, hash);
 
   return (
     <div id={ORGANISATION_GROUP_ID} className="scroll-mt-16">
-      <AdvancedSettingsGroup
-        key={expand ? `open:${hash}` : "closed"}
-        defaultOpen={expand}
-        scrollToId={expand ? CARD_ANCHORS[hash] ?? ORGANISATION_GROUP_ID : undefined}
+      <CollapsibleSettingsGroup
+        key={target?.key ?? "closed"}
+        defaultOpen={target !== null}
+        scrollToId={targeted ? CARD_ANCHORS[hash] ?? ORGANISATION_GROUP_ID : undefined}
         waitForQueryKeys={ORGANISATION_LAYOUT_QUERY_KEYS}
         labels={labels}
         descriptionValues={{ count: accessSummary?.roleMappings ?? 0, provider: providerLabel ?? "" }}
         descriptionTestId="organisation-group-line"
       >
-        <OrganisationGroupBody refusedOpen={hash === ORGANISATION_REFUSED_HASH} disabled={disabled} />
-      </AdvancedSettingsGroup>
+        <OrganisationGroupBody refusedOpen={target?.hash === ORGANISATION_REFUSED_HASH} disabled={disabled} />
+      </CollapsibleSettingsGroup>
     </div>
   );
 }

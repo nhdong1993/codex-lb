@@ -81,13 +81,10 @@ async function acceptTelemetryConsentIfShown(page: Page): Promise<void> {
 }
 
 async function openLongSettingsPage(page: Page, scrollTop: number): Promise<void> {
-  await page.goto("/settings", { waitUntil: "domcontentloaded" });
+  await page.goto("/settings?section=reliability", { waitUntil: "domcontentloaded" });
   await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
   await acceptTelemetryConsentIfShown(page);
-
-  const advancedTrigger = page.getByRole("button", { name: "Show advanced settings" });
-  await advancedTrigger.click();
-  await expect(page.getByRole("heading", { name: "Firewall", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Upstream timeouts", exact: true })).toBeVisible();
 
   await page.evaluate((top) => window.scrollTo({ top, behavior: "instant" }), scrollTop);
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(scrollTop);
@@ -281,7 +278,7 @@ test("dashboard usage donuts stay within supported viewports", async ({ page }) 
 
 test("desktop route navigation resets new pages without overriding query, history, or hash scrolling", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await openLongSettingsPage(page, 1400);
+  await openLongSettingsPage(page, 600);
 
   const settingsHeadingTop = await page
     .getByRole("heading", { name: "Settings", exact: true })
@@ -313,20 +310,19 @@ test("desktop route navigation resets new pages without overriding query, histor
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(queryScrollTop);
 
   await page.goBack();
-  await expect(page).toHaveURL(/\/settings$/);
+  await expect(page).toHaveURL(/\/settings\?section=reliability$/);
   await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(1400);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(600);
 
   await page.goto("/firewall", { waitUntil: "domcontentloaded" });
   await expect(page).toHaveURL(/\/settings\?advanced=1#firewall$/);
   const firewallHeading = page.getByRole("heading", { name: "Firewall", exact: true });
   await expect(firewallHeading).toBeInViewport();
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
 });
 
 test("mobile top-level navigation opens the destination heading at the top", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await openLongSettingsPage(page, 1400);
+  await openLongSettingsPage(page, 600);
 
   await page.getByRole("button", { name: "Open menu" }).click();
   await page.getByRole("link", { name: "Dashboard", exact: true }).click();
@@ -459,7 +455,7 @@ test("the model source dialogs stay inside supported viewports", async ({ page }
   await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
   await acceptTelemetryConsentIfShown(page);
 
-  await page.getByRole("button", { name: "Show advanced settings" }).click();
+  await page.getByRole("link", { name: "Models", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Model sources", exact: true })).toBeVisible();
 
   const openDialogButton = page.getByRole("button", { name: "Add source" });
@@ -547,7 +543,7 @@ test("the model source edit dialog keeps Save visible in compact viewports", asy
   try {
     await page.goto("/settings", { waitUntil: "domcontentloaded" });
     await acceptTelemetryConsentIfShown(page);
-    await page.getByRole("button", { name: "Show advanced settings" }).click();
+    await page.getByRole("link", { name: "Models", exact: true }).click();
     for (const size of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { width: 1440, height: 900 }]) {
       await page.setViewportSize(size);
       await page.getByRole("button", { name: "Edit Viewport regression source model source", exact: true }).click();

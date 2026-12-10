@@ -1,5 +1,7 @@
 import { ShieldCheck } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { PaginationControls } from "@/features/dashboard/components/filters/pagination-controls";
+import { usePagedRows } from "@/hooks/use-paged-rows";
 import { ApiError } from "@/lib/api-client";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -150,6 +152,7 @@ export function AccessPeopleTab({ fullPage = false, onOpenMySignIn, onInvite, on
   });
 
   const users = usersQuery.data ?? [];
+  const paged = usePagedRows(users);
   const roles = rolesQuery.data ?? [];
   const descriptors = permissionsQuery.data ?? [];
   const pendingCount = invitesQuery.data?.length ?? 0;
@@ -178,8 +181,8 @@ export function AccessPeopleTab({ fullPage = false, onOpenMySignIn, onInvite, on
       ) : null}
       {loadError ? <AlertMessage variant="error">{accessErrorMessage(loadError, t)}</AlertMessage> : null}
 
-      <div className="overflow-x-auto rounded-lg border">
-        <Table>
+      <div className="overflow-hidden rounded-lg border">
+        <Table containerClassName="scroll-frame">
           <TableHeader>
             <TableRow>
               <TableHead>{t("access.people.columns.name")}</TableHead>
@@ -200,7 +203,7 @@ export function AccessPeopleTab({ fullPage = false, onOpenMySignIn, onInvite, on
                 </TableCell>
               </TableRow>
             ) : null}
-            {users.map((user) => {
+            {paged.rows.map((user) => {
               const isSelf = user.id === selfId;
               return (
                 <TableRow key={user.id} data-testid={`people-row-${user.username}`}>
@@ -258,6 +261,7 @@ export function AccessPeopleTab({ fullPage = false, onOpenMySignIn, onInvite, on
           </TableBody>
         </Table>
       </div>
+      {paged.pagination ? <PaginationControls {...paged.pagination} /> : null}
 
       {canWriteSecurity && settingsQuery.data ? <AdminTotpRequirement settings={settingsQuery.data} /> : null}
 

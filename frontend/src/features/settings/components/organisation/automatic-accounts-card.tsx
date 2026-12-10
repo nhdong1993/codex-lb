@@ -16,10 +16,12 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SpinnerBlock } from "@/components/ui/spinner";
+import { PaginationControls } from "@/features/dashboard/components/filters/pagination-controls";
 import type { AuthProvider, ScimTokenIssued } from "@/features/organisation/api";
 import { organisationErrorMessage, useOrganisationMutations, useScimTokens } from "@/features/organisation/hooks";
 import { companyLoginProvider } from "@/features/organisation/rules";
 import { ORGANISATION_SCIM_ID } from "@/features/settings/advanced-settings-deeplink";
+import { usePagedRows } from "@/hooks/use-paged-rows";
 
 const MAX_LABEL_LENGTH = 64;
 
@@ -64,6 +66,7 @@ export function AutomaticAccountsCard({
   const usable = companyLogin !== null;
   const busy = disabled || mutations.busy;
   const tokens = tokensQuery.data?.tokens ?? [];
+  const paged = usePagedRows(tokens);
   // Only the loaded answer knows where this install serves the endpoint. Until
   // it does — and after a failed load, which never will — the site origin on
   // its own is not an address, and a copy control offering it hands the
@@ -176,11 +179,12 @@ export function AutomaticAccountsCard({
           <SpinnerBlock />
         )
       ) : (
-        <div className="space-y-2" data-testid="scim-token-list">
+        <>
+        <div className="scroll-frame space-y-2" data-testid="scim-token-list">
           {tokens.length === 0 ? (
             <p className="text-xs text-muted-foreground">{t("organisation.automaticAccounts.empty")}</p>
           ) : (
-            tokens.map((token) => (
+            paged.rows.map((token) => (
               <div key={token.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
                 <div className="min-w-0 space-y-0.5">
                   <p className="truncate text-sm font-medium">{token.label}</p>
@@ -217,6 +221,8 @@ export function AutomaticAccountsCard({
             ))
           )}
         </div>
+        {paged.pagination ? <PaginationControls {...paged.pagination} /> : null}
+        </>
       )}
 
       <div className="space-y-1">

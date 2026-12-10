@@ -941,4 +941,21 @@ describe("RoutingSettings", () => {
       ),
     );
   });
+
+  it("re-seeds only the saved field and keeps the open tab", async () => {
+    const user = userEvent.setup();
+    const ui = (settings: DashboardSettings) => <RoutingSettings settings={settings} busy={false} onSave={vi.fn()} />;
+    const { rerender } = render(ui(BASE_SETTINGS));
+
+    await user.click(screen.getByRole("tab", { name: "Warm-up" }));
+    await user.clear(screen.getByRole("textbox", { name: "Warmup model" }));
+    await user.type(screen.getByRole("textbox", { name: "Warmup model" }), "draft-not-saved");
+    await user.click(screen.getByRole("tab", { name: "Affinity and pace" }));
+    rerender(ui({ ...BASE_SETTINGS, openaiCacheAffinityMaxAgeSeconds: 777 }));
+
+    expect(screen.getByRole("tab", { name: "Affinity and pace" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("spinbutton", { name: "Prompt-cache affinity TTL" })).toHaveValue(777);
+    await user.click(screen.getByRole("tab", { name: "Warm-up" }));
+    expect(screen.getByRole("textbox", { name: "Warmup model" })).toHaveValue("draft-not-saved");
+  });
 });

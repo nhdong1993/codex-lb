@@ -1,5 +1,5 @@
 import { Users } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation } from "react-router-dom";
 
@@ -16,6 +16,7 @@ import { AccessMySignInTab, type AccessMySignInTabProps } from "@/features/setti
 import { AccessPeopleTab } from "@/features/settings/components/access/access-people-tab";
 import { AccessSoloBody } from "@/features/settings/components/access/access-solo-body";
 import { InviteDialog, IssuedLinkDialog, type IssuedLink } from "@/features/settings/components/access/invite-dialog";
+import { useScrollToAnchor } from "@/features/settings/hooks/use-scroll-to-anchor";
 
 /**
  * The one Settings card for "who can open this dashboard". Its body follows the
@@ -35,9 +36,10 @@ export function AccessCard(props: AccessMySignInTabProps) {
   const canManageUsers = usePermission("users:manage");
   const hashTab = accessTabFromHash(hash);
   // The hash wins on every navigation; a click overrides it only for the
-  // current history entry (remembered together with the location key).
-  const [choice, setChoice] = useState<{ key: string; tab: AccessTab } | null>(null);
-  const tab: AccessTab = choice?.key === locationKey ? choice.tab : (hashTab ?? "people");
+  // current history entry (remembered by location key, so Back finds it again).
+  const [choices, setChoices] = useState<Record<string, AccessTab>>({});
+  const chooseTab = (next: AccessTab) => setChoices((current) => ({ ...current, [locationKey]: next }));
+  const tab: AccessTab = choices[locationKey] ?? hashTab ?? "people";
   const [inviteOpen, setInviteOpen] = useState(false);
   const [issued, setIssued] = useState<IssuedLink | null>(null);
   // People needs a team, the permission, and an account the backend can
@@ -46,17 +48,20 @@ export function AccessCard(props: AccessMySignInTabProps) {
   // sign-in controls only. A reverse-proxy account is an account.
   const showPeople = tier !== "individual" && canManageUsers && user !== null;
 
-  useEffect(() => {
-    if (hashTab === null) {
-      return;
-    }
-    // `#totp` targets the TOTP section itself once the tab has mounted it.
-    const targetId = hash === ACCESS_HASH || hash === ACCESS_PEOPLE_HASH ? ACCESS_CARD_ID : hash.slice(1);
-    const frame = window.requestAnimationFrame(() => {
-      document.getElementById(targetId)?.scrollIntoView({ block: "start" });
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [hash, hashTab, locationKey]);
+  // Once opened, My sign-in stays mounted: switching tabs or Settings sections
+  // must not drop what was typed into it.
+  const [signInVisited, setSignInVisited] = useState(false);
+  if (tab === "my-sign-in" && !signInVisited) {
+    setSignInVisited(true);
+  }
+
+  // `#totp` targets the TOTP section itself, which loads after the tab and only
+  // for an account with its own sign-in (the gate in AccessMySignInTab).
+  const hasTotpSection = useAuthStore(
+    (state) => state.passwordManagementEnabled && (state.passwordSessionActive || state.user !== null),
+  );
+  const totpTargeted = hasTotpSection && hash !== ACCESS_HASH && hash !== ACCESS_PEOPLE_HASH;
+  useScrollToAnchor(hashTab === null ? undefined : totpTargeted ? hash.slice(1) : ACCESS_CARD_ID);
 
   const openInvite = () => setInviteOpen(true);
   const closeIssued = () => {
@@ -79,19 +84,23 @@ export function AccessCard(props: AccessMySignInTabProps) {
         </div>
 
         {showPeople ? (
-          <Tabs value={tab} onValueChange={(next) => setChoice({ key: locationKey, tab: next as AccessTab })}>
+          <Tabs value={tab} onValueChange={(next) => chooseTab(next as AccessTab)}>
             <TabsList aria-label={t("access.card.title")}>
               <TabsTrigger value="people">{t("access.tabs.people")}</TabsTrigger>
               <TabsTrigger value="my-sign-in">{t("access.tabs.mySignIn")}</TabsTrigger>
             </TabsList>
             <TabsContent value="people">
               <AccessPeopleTab
-                onOpenMySignIn={() => setChoice({ key: locationKey, tab: "my-sign-in" })}
+                onOpenMySignIn={() => chooseTab("my-sign-in")}
                 onInvite={openInvite}
                 onIssued={setIssued}
               />
             </TabsContent>
-            <TabsContent value="my-sign-in">
+            <TabsContent
+              value="my-sign-in"
+              forceMount={signInVisited || undefined}
+              className="data-[state=inactive]:hidden"
+            >
               <AccessMySignInTab {...props} />
             </TabsContent>
           </Tabs>

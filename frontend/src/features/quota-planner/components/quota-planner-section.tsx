@@ -337,6 +337,33 @@ export function QuotaPlannerSection({ disabled = false }: QuotaPlannerSectionPro
                   />
                 </label>
               </div>
+
+              <div className="sticky bottom-(--status-bar-height) z-10 flex justify-end gap-2 rounded-b-lg bg-card p-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-8 text-xs"
+                  disabled={settingsBusy || !changed || !settings}
+                  onClick={() => setDraft(null)}
+                >
+	                {t("common.actions.reset")}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-8 text-xs"
+                  disabled={settingsBusy || !changed}
+                  onClick={() => {
+                    if (!effectiveDraft) {
+                      return;
+                    }
+                    updateSettingsMutation.mutate(effectiveDraft, { onSuccess: () => setDraft(null) });
+                  }}
+                >
+	                {t("quotaPlanner.actions.save")}
+                </Button>
+              </div>
             </div>
 
             <div className="space-y-3 rounded-lg border p-3">
@@ -378,7 +405,7 @@ export function QuotaPlannerSection({ disabled = false }: QuotaPlannerSectionPro
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <Input
 	              aria-label={t("quotaPlanner.actions.warmAccountAria")}
 	              className="h-8 w-48 text-xs"
@@ -412,30 +439,6 @@ export function QuotaPlannerSection({ disabled = false }: QuotaPlannerSectionPro
             >
 	              {t("quotaPlanner.actions.warmNow")}
             </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-8 text-xs"
-              disabled={settingsBusy || !changed || !settings}
-              onClick={() => setDraft(null)}
-            >
-	              {t("common.actions.reset")}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              className="h-8 text-xs"
-              disabled={settingsBusy || !changed}
-              onClick={() => {
-                if (!effectiveDraft) {
-                  return;
-                }
-                updateSettingsMutation.mutate(effectiveDraft, { onSuccess: () => setDraft(null) });
-              }}
-            >
-	              {t("quotaPlanner.actions.save")}
-            </Button>
           </div>
 
           <div className="space-y-2">
@@ -443,14 +446,14 @@ export function QuotaPlannerSection({ disabled = false }: QuotaPlannerSectionPro
 	              <h4 className="text-xs font-semibold uppercase text-muted-foreground">{t("quotaPlanner.decisions.title")}</h4>
 	              <span className="text-xs text-muted-foreground">{t("quotaPlanner.decisions.shown", { count: decisions.length })}</span>
             </div>
-            <div className="overflow-hidden rounded-lg border">
+            <div className="scroll-frame rounded-lg border">
               {decisions.length === 0 ? (
                 <div className="px-3 py-5 text-center text-xs text-muted-foreground">
 	                  {t("quotaPlanner.decisions.empty")}
                 </div>
               ) : (
                 <div className="divide-y">
-                  {decisions.slice(0, 8).map((decision) => {
+                  {decisions.map((decision) => {
                     const targetPeakAt = decision.details?.target_peak_at;
                     const targetPeak = typeof targetPeakAt === "string" && targetPeakAt
                       ? formatInlineTime(targetPeakAt, dateDisplayFormat)

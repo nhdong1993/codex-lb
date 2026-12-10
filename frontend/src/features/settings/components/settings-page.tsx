@@ -1,7 +1,19 @@
-import { useState } from "react";
-import { Settings } from "lucide-react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Archive,
+  CalendarClock,
+  Database,
+  KeySquare,
+  LifeBuoy,
+  Network,
+  Pin,
+  Route,
+  Settings,
+  SlidersHorizontal,
+  Users,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useLocation } from "react-router-dom";
+import { NavigationType, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
 import { AlertMessage } from "@/components/alert-message";
 import { LoadingOverlay } from "@/components/layout/loading-overlay";
@@ -12,9 +24,12 @@ import { FirewallSection } from "@/features/firewall/components/firewall-section
 import { ModelSourcesSettings } from "@/features/model-sources/components/model-sources-settings";
 import { QuotaPlannerSection } from "@/features/quota-planner/components/quota-planner-section";
 import { buildSettingsUpdateRequest } from "@/features/settings/payload";
-import { shouldExpandAdvancedSettings } from "@/features/settings/advanced-settings-deeplink";
+import {
+  resolveSettingsSection,
+  settingsCardAnchorId,
+  type SettingsSectionId,
+} from "@/features/settings/advanced-settings-deeplink";
 import { AccessCard } from "@/features/settings/components/access/access-card";
-import { AdvancedSettingsGroup } from "@/features/settings/components/advanced-settings-group";
 import { OrganisationSettingsGroup } from "@/features/settings/components/organisation/organisation-group";
 import { AppearanceSettings } from "@/features/settings/components/appearance-settings";
 import { ConversationArchiveSettings } from "@/features/settings/components/conversation-archive-settings";
@@ -27,40 +42,30 @@ import { SessionBridgeSettings } from "@/features/settings/components/session-br
 import { BackgroundJobsSettings } from "@/features/settings/components/background-jobs-settings";
 import { RoutingSettings } from "@/features/settings/components/routing-settings";
 import { UpstreamTimeoutSettings } from "@/features/settings/components/upstream-timeout-settings";
+import { SettingsNav, type SettingsNavItem } from "@/features/settings/components/settings-nav";
 import { SettingsSkeleton } from "@/features/settings/components/settings-skeleton";
 import { TelemetrySettings } from "@/features/settings/components/telemetry-settings";
 import { UpstreamProxySettings } from "@/features/settings/components/upstream-proxy-settings";
 import { CacheIsolationProbeSection } from "@/features/cache-probe/components/cache-isolation-probe-section";
 import { StickySessionsSection } from "@/features/sticky-sessions/components/sticky-sessions-section";
 import { useAuthStore, usePermission } from "@/features/auth/hooks/use-auth";
+import { useScrollToAnchor } from "@/features/settings/hooks/use-scroll-to-anchor";
 import { useSettings, useUpstreamProxyAdmin } from "@/features/settings/hooks/use-settings";
 import type { SettingsUpdateRequest } from "@/features/settings/schemas";
 import { getErrorMessageOrNull } from "@/utils/errors";
 
-// C2-2 routing/overload: a layer move (dashboard <-> inherited) without a
-// value change must still reset the routing form's drafts.
-const ROUTING_OVERLOAD_PROVENANCE_KEYS = [
-  "proxy_overload_isolation_seconds",
-  "proxy_account_error_rate_weighting_enabled",
-  "proxy_account_inflight_penalty_pct",
-  "proxy_account_lease_token_weight",
-  "proxy_account_lease_ttl_seconds",
-] as const;
+// Model sources load above the Model catalogue card and would push it away.
+const MODEL_CATALOGUE_LAYOUT_QUERY_KEYS = [["model-sources", "list"]] as const;
 
-const FIREWALL_LAYOUT_QUERY_KEYS = [
-  ["accounts", "list"],
-  ["settings", "upstream-proxy"],
-  ["model-sources", "list"],
-  // M4 model catalogue: the card sits above Firewall and grows by a table row
-  // per override, so a late response would push a #firewall scroll out of view.
-  ["settings", "model-context-window-overrides"],
-] as const;
+type SettingsSection = SettingsNavItem & { visible?: boolean; content: ReactNode };
 
 export function SettingsPage() {
   const { t } = useTranslation();
   const location = useLocation();
-  const expandAdvanced = shouldExpandAdvancedSettings(location.search, location.hash);
-  const advancedScrollToId = location.hash.replace(/^#/, "") || undefined;
+  const { search, hash } = location;
+  const navigate = useNavigate();
+  const navigationType = useNavigationType();
+  const requestedId = resolveSettingsSection(search, hash);
   const { settingsQuery, updateSettingsMutation } = useSettings();
   const [initialRetryError, setInitialRetryError] = useState<string | null>(null);
   const { accountsQuery } = useAccounts();
@@ -100,6 +105,7 @@ export function SettingsPage() {
     addPoolMemberMutation.isPending ||
     testEndpointMutation.isPending;
   const controlsDisabled = busy || !canWrite;
+  const showAccessCard = canWrite || personalSignIn;
   const settingsLoadError = getErrorMessageOrNull(
     settingsQuery.error,
     t("settings.toasts.loadFailed"),
@@ -119,6 +125,194 @@ export function SettingsPage() {
   const handleSave = async (payload: SettingsUpdateRequest) => {
     await updateSettingsMutation.mutateAsync(payload);
   };
+
+  const sections: SettingsSection[] = settings
+    ? [
+        {
+          id: "general",
+          group: "basics",
+          icon: SlidersHorizontal,
+          content: (
+            <>
+              <AppearanceSettings />
+              <ImportSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
+              <ResetCreditSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
+              <TelemetrySettings disabled={controlsDisabled} />
+            </>
+          ),
+        },
+        {
+          id: "access",
+          group: "basics",
+          icon: Users,
+          visible: showAccessCard || canWriteSecurity,
+          content: (
+            <>
+              {/* Guest access, password, session and TOTP live inside the Access
+                  card. It mounts for `write` holders and for any fully signed-in
+                  account (its own password/TOTP); guests never see it. */}
+              {showAccessCard ? (
+                <AccessCard
+                  settings={settings}
+                  busy={busy}
+                  onSave={handleSave}
+                  onRefresh={() => settingsQuery.refetch()}
+                />
+              ) : null}
+              <OrganisationSettingsGroup disabled={controlsDisabled} />
+            </>
+          ),
+        },
+        {
+          id: "api-keys",
+          group: "basics",
+          icon: KeySquare,
+          visible: canWrite,
+          content: (
+            <ApiKeysSection
+              apiKeyAuthEnabled={settings.apiKeyAuthEnabled}
+              hideUpstreamQuotaFromApiKeys={settings.hideUpstreamQuotaFromApiKeys}
+              disabled={controlsDisabled}
+              policyControlsDisabled={controlsDisabled || !canWriteSecurity}
+              onApiKeyAuthEnabledChange={(enabled) =>
+                void handleSave(buildSettingsUpdateRequest(settings, { apiKeyAuthEnabled: enabled }))
+              }
+              onHideUpstreamQuotaFromApiKeysChange={(enabled) =>
+                void handleSave(buildSettingsUpdateRequest(settings, { hideUpstreamQuotaFromApiKeys: enabled }))
+              }
+            />
+          ),
+        },
+        {
+          id: "routing",
+          group: "advanced",
+          icon: Route,
+          content: (
+            <RoutingSettings
+              settings={settings}
+              accounts={accountsQuery.data ?? []}
+              accountsLoading={accountsQuery.isLoading}
+              busy={controlsDisabled}
+              onSave={handleSave}
+            />
+          ),
+        },
+        {
+          id: "reliability",
+          group: "advanced",
+          icon: LifeBuoy,
+          content: (
+            <>
+              <ResilienceSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
+              <SessionBridgeSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
+              <BackgroundJobsSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
+              <UpstreamTimeoutSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
+            </>
+          ),
+        },
+        {
+          id: "network",
+          group: "advanced",
+          icon: Network,
+          content: (
+            <>
+              {/* First, so `/firewall` lands on it whatever the other card loads. */}
+              <FirewallSection disabled={controlsDisabled || !canWriteSecurity} />
+              {canWrite && upstreamProxyQuery.data ? (
+                <UpstreamProxySettings
+                  admin={upstreamProxyQuery.data}
+                  busy={controlsDisabled}
+                  canCreateEndpoint={canWriteSecurity}
+                  onSaveSettings={handleSave}
+                  onCreateEndpoint={(payload) => createEndpointMutation.mutateAsync(payload)}
+                  onTestEndpoint={(endpointId) => testEndpointMutation.mutateAsync(endpointId)}
+                  onCreatePool={(payload) => createPoolMutation.mutateAsync(payload)}
+                  onAddPoolMember={(poolId, payload) =>
+                    addPoolMemberMutation.mutateAsync({ poolId, payload })
+                  }
+                />
+              ) : null}
+            </>
+          ),
+        },
+        {
+          id: "models",
+          group: "advanced",
+          icon: Database,
+          content: (
+            <>
+              <ModelSourcesSettings disabled={controlsDisabled} />
+              <ModelCatalogueSettings disabled={controlsDisabled} />
+            </>
+          ),
+        },
+        {
+          id: "quota-planner",
+          group: "advanced",
+          icon: CalendarClock,
+          content: <QuotaPlannerSection disabled={controlsDisabled} />,
+        },
+        {
+          id: "sessions",
+          group: "advanced",
+          icon: Pin,
+          visible: canWrite || canWriteOps,
+          content: (
+            <>
+              {canWrite ? <StickySessionsSection disabled={controlsDisabled} /> : null}
+              {/* Next to sticky sessions: both answer "which account served this, and what did it reuse?" */}
+              {canWriteOps ? <CacheIsolationProbeSection disabled={controlsDisabled} /> : null}
+            </>
+          ),
+        },
+        {
+          id: "data",
+          group: "advanced",
+          icon: Archive,
+          content: (
+            <>
+              <DataRetentionSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
+              <ConversationArchiveSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
+            </>
+          ),
+        },
+      ]
+    : [];
+  const visibleSections = sections.filter((section) => section.visible !== false);
+  const activeId = visibleSections.some((section) => section.id === requestedId) ? requestedId : "general";
+
+  // A section mounts on its first visit and then only hides, so drafts and
+  // operations in flight survive a look at another section.
+  const [visited, setVisited] = useState<ReadonlySet<SettingsSectionId>>(new Set());
+  if (settings && !visited.has(activeId)) {
+    setVisited(new Set(visited).add(activeId));
+  }
+
+  const cardAnchorId = settingsCardAnchorId(hash);
+  useScrollToAnchor(
+    settings ? cardAnchorId : undefined,
+    cardAnchorId === "model-catalogue" ? MODEL_CATALOGUE_LAYOUT_QUERY_KEYS : undefined,
+  );
+
+  // A hash typed into the address bar makes a history entry without router state,
+  // and all of those share one key. Give it its own: the cards remember their tab,
+  // open group and scroll position by key.
+  useLayoutEffect(() => {
+    if (location.key === "default" && window.history.state === null) {
+      void navigate(location, { replace: true, state: location.state });
+    }
+  }, [location, navigate]);
+
+  // The route shell keeps the scroll position on query-only navigation. Reset it
+  // here, after the new entry is committed, so Back still finds the old position.
+  const previousId = useRef(activeId);
+  useLayoutEffect(() => {
+    const changed = previousId.current !== activeId;
+    previousId.current = activeId;
+    if (changed && navigationType === NavigationType.Push && !hash) {
+      window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+    }
+  }, [activeId, hash, navigationType]);
 
   return (
     <div className="animate-fade-in-up space-y-6">
@@ -176,140 +370,17 @@ export function SettingsPage() {
             </div>
           ) : null}
 
-          <div className="space-y-4">
-            <AppearanceSettings />
-            <ImportSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
-            <ResetCreditSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
-            {/* Guest access, password, session and TOTP live inside the Access
-                card. It mounts for `write` holders and for any fully signed-in
-                account (its own password/TOTP); guests never saw it and still do not. */}
-            {canWrite || personalSignIn ? (
-              <AccessCard
-                settings={settings}
-                busy={busy}
-                onSave={handleSave}
-                onRefresh={() => settingsQuery.refetch()}
-              />
-            ) : null}
-
-            {canWrite ? (
-              <ApiKeysSection
-                apiKeyAuthEnabled={settings.apiKeyAuthEnabled}
-                hideUpstreamQuotaFromApiKeys={settings.hideUpstreamQuotaFromApiKeys}
-                disabled={controlsDisabled}
-                policyControlsDisabled={controlsDisabled || !canWriteSecurity}
-                onApiKeyAuthEnabledChange={(enabled) =>
-                  void handleSave(buildSettingsUpdateRequest(settings, { apiKeyAuthEnabled: enabled }))
-                }
-                onHideUpstreamQuotaFromApiKeysChange={(enabled) =>
-                  void handleSave(buildSettingsUpdateRequest(settings, { hideUpstreamQuotaFromApiKeys: enabled }))
-                }
-              />
-            ) : null}
-
-            <TelemetrySettings disabled={controlsDisabled} />
-
-            <AdvancedSettingsGroup
-              key={expandAdvanced ? `open:${advancedScrollToId ?? ""}` : "closed"}
-              defaultOpen={expandAdvanced}
-              scrollToId={advancedScrollToId}
-              waitForQueryKeys={FIREWALL_LAYOUT_QUERY_KEYS}
-            >
-              <RoutingSettings
-                key={[
-                  settings.openaiCacheAffinityMaxAgeSeconds,
-                  settings.warmupModel,
-                  settings.limitWarmupModel,
-                  settings.limitWarmupPrompt,
-                  settings.limitWarmupExhaustedThresholdPercent,
-                  settings.limitWarmupIdleThresholdPercent,
-                  settings.limitWarmupCooldownSeconds,
-                  settings.limitWarmupStaggeredIdleEnabled,
-                   settings.proxyAccountResponseCreateLimit,
-                   settings.proxyAccountResponseCreateLimitOverride,
-                   settings.proxyAccountStreamLimit,
-                   settings.proxyAccountStreamLimitOverride,
-                   settings.proxyAccountStreamRecoveryReserve,
-                   settings.proxyAccountStreamRecoveryReserveOverride,
-                   settings.proxyApiKeyFairShareCongestionThresholdPct,
-                   settings.proxyApiKeyFairShareCongestionThresholdPctOverride,
-                   settings.proxyOverloadIsolationSeconds,
-                   settings.proxyAccountErrorRateWeightingEnabled,
-                   settings.proxyAccountInflightPenaltyPct,
-                   settings.proxyAccountLeaseTokenWeight,
-                   settings.proxyAccountLeaseTtlSeconds,
-                   ...ROUTING_OVERLOAD_PROVENANCE_KEYS.map((name) => settings.provenance?.[name]?.source ?? ""),
-                ].join(":")}
-                settings={settings}
-                accounts={accountsQuery.data ?? []}
-                accountsLoading={accountsQuery.isLoading}
-                busy={controlsDisabled}
-                onSave={handleSave}
-              />
-              <ResilienceSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
-              <SessionBridgeSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
-              <BackgroundJobsSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
-              {canWrite && upstreamProxyQuery.data ? (
-                <UpstreamProxySettings
-                  admin={upstreamProxyQuery.data}
-                  busy={controlsDisabled}
-                  canCreateEndpoint={canWriteSecurity}
-                  onSaveSettings={handleSave}
-                  onCreateEndpoint={(payload) => createEndpointMutation.mutateAsync(payload)}
-                  onTestEndpoint={(endpointId) => testEndpointMutation.mutateAsync(endpointId)}
-                  onCreatePool={(payload) => createPoolMutation.mutateAsync(payload)}
-                  onAddPoolMember={(poolId, payload) =>
-                    addPoolMemberMutation.mutateAsync({ poolId, payload })
-                  }
-                />
-              ) : null}
-              <ModelSourcesSettings disabled={controlsDisabled} />
-              <ModelCatalogueSettings disabled={controlsDisabled} />
-              <FirewallSection disabled={controlsDisabled || !canWriteSecurity} />
-              <QuotaPlannerSection disabled={controlsDisabled} />
-              {canWrite ? <StickySessionsSection disabled={controlsDisabled} /> : null}
-              {/* Next to sticky sessions: both answer "which account served this, and what did it reuse?" */}
-              {canWriteOps ? <CacheIsolationProbeSection disabled={controlsDisabled} /> : null}
-              <DataRetentionSettings
-                key={[
-                  settings.requestLogRetentionOverrideDays,
-                  settings.usageHistoryRetentionOverrideDays,
-                  settings.requestLogRetentionDays,
-                  settings.usageHistoryRetentionDays,
-                  // R2 spool retention: a saved value (or a layer move back to
-                  // inherited) must re-seed the card's draft.
-                  settings.httpResponsesSessionBridgeOperationSpoolRetentionSeconds,
-                  settings.provenance?.http_responses_session_bridge_operation_spool_retention_seconds?.source ?? "",
-                ].join(":")}
-                settings={settings}
-                busy={controlsDisabled}
-                onSave={handleSave}
-              />
-              {/* M5 conversation archive: next to Data retention (same "what we keep" family). */}
-              <ConversationArchiveSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
-              <UpstreamTimeoutSettings
-                key={[
-                  settings.version,
-                  settings.upstreamConnectTimeoutSeconds,
-                  settings.proxyRequestBudgetSeconds,
-                  settings.compactRequestBudgetSeconds,
-                  settings.transcriptionRequestBudgetSeconds,
-                  settings.httpResponsesStreamRequestBudgetSeconds,
-                  settings.httpResponsesSessionBridgeRequestBudgetSeconds,
-                  settings.streamIdleTimeoutSeconds,
-                  settings.proxyDownstreamWebsocketIdleTimeoutSeconds,
-                  settings.sseKeepaliveIntervalSeconds,
-                ].join(":")}
-                settings={settings}
-                busy={controlsDisabled}
-                onSave={handleSave}
-              />
-            </AdvancedSettingsGroup>
-
-            {/* PR-2c-2: the second collapsed group, last on the page. It draws
-                one line until a company install configures something, and its
-                children (and their requests) only exist while it is open. */}
-            <OrganisationSettingsGroup disabled={controlsDisabled} />
+          <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-4 lg:grid-cols-[11rem_minmax(0,1fr)] lg:gap-6">
+            <SettingsNav items={visibleSections} activeId={activeId} />
+            <div>
+              {visibleSections
+                .filter(({ id }) => visited.has(id))
+                .map(({ id, content }) => (
+                  <div key={id} hidden={id !== activeId} className="space-y-4">
+                    {content}
+                  </div>
+                ))}
+            </div>
           </div>
 
           <LoadingOverlay visible={!!settings && busy} label={t("settings.page.savingLabel")} />
