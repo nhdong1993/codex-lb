@@ -275,7 +275,8 @@ async def test_a_provisioned_identity_signs_in_as_an_account(async_client: Async
     completed = await _sign_in(async_client, idp, claims={"email": "alice@example.com", "name": "Alice Smith"})
 
     assert completed.status_code == 303
-    assert completed.headers["location"] == OIDC_DASHBOARD_PATH
+    # A literal: the constant alone would follow any regression of the landing page.
+    assert completed.headers["location"] == "/dashboard/overview"
     # The flow cookie is cleared however the flow ends.
     assert async_client.cookies.get(OIDC_FLOW_COOKIE) is None
 

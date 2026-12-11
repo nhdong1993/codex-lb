@@ -33,7 +33,8 @@ describe("route scroll flow integration", () => {
 
     await user.click(screen.getAllByRole("link", { name: "Dashboard" })[0]);
 
-    expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Overview" })).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/dashboard/overview");
     await waitFor(() => expect(window.scrollY).toBe(0));
     expect(scrollTo).toHaveBeenCalledWith({ top: 0, left: 0, behavior: "auto" });
   });

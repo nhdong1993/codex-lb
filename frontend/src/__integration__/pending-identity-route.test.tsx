@@ -42,7 +42,7 @@ describe("/auth/pending with the real routes", () => {
 
     renderWithProviders(<App />);
 
-    await waitFor(() => expect(window.location.pathname).toBe("/dashboard"));
+    await waitFor(() => expect(window.location.pathname).toBe("/dashboard/overview"));
     expect(screen.queryByText("Your account is not ready yet")).not.toBeInTheDocument();
   });
 });

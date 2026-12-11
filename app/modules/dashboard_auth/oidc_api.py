@@ -97,7 +97,9 @@ from app.modules.dashboard_users.repository import DashboardUsersRepository
 
 #: The closed set of places this flow can send a browser. Every one is a
 #: relative in-app path, so no absolute URL can appear even by accident.
-OIDC_DASHBOARD_PATH: Final[str] = "/dashboard"
+#: The dashboard's default page (the SPA's `DASHBOARD_HOME`). Redirect to `/`
+#: instead if that default ever becomes configurable or per-session.
+OIDC_DASHBOARD_PATH: Final[str] = "/dashboard/overview"
 OIDC_PENDING_PATH: Final[str] = "/auth/pending"
 #: Where a completed pre-flight or re-authentication lands: the card that
 #: started it, through the settings page's existing deep-link convention.

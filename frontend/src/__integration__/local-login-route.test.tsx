@@ -65,7 +65,7 @@ describe("/login with the real routes", () => {
 
     renderWithProviders(<App />);
 
-    await waitFor(() => expect(window.location.pathname).toBe("/dashboard"));
+    await waitFor(() => expect(window.location.pathname).toBe("/dashboard/overview"));
     expect(screen.queryByText("Page not found")).not.toBeInTheDocument();
   });
 
