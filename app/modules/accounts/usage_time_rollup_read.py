@@ -549,6 +549,7 @@ class ApiKeyUsageAggregateRow:
     error_count: int
     total_tokens: int
     cached_input_tokens: int
+    last_request_at: datetime
 
 
 def _normalize_naive_utc(value: datetime) -> datetime:
@@ -680,7 +681,23 @@ def build_api_key_usage_window_stmt(
         .subquery("api_key_usage_totals")
     )
     key_name = func.coalesce(func.nullif(ApiKey.name, ""), "(unnamed)")
-    return (
+    # Latest qualifying raw request per key (served by idx_logs_api_key_time). Folding keeps raw rows,
+    # but an account deletion can remove them before rollups finalize: such keys have no timestamp.
+    last_request_at = (
+        select(RequestLog.requested_at)
+        .where(
+            RequestLog.api_key_id == aggregated.c.api_key_id,
+            RequestLog.requested_at >= since_naive,
+            RequestLog.requested_at < until_naive,
+            RequestLog.deleted_at.is_(None),
+            RequestLog.request_kind.not_in(WARMUP_REQUEST_KINDS),
+        )
+        .order_by(RequestLog.requested_at.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    # MATERIALIZED so the eligibility filter and the ordering reuse one lookup per key.
+    candidates = (
         select(
             aggregated.c.api_key_id,
             key_name.label("name"),
@@ -688,13 +705,29 @@ def build_api_key_usage_window_stmt(
             aggregated.c.error_count,
             aggregated.c.total_tokens,
             aggregated.c.cached_input_tokens,
-            func.count().over().label("used_key_count"),
+            last_request_at.label("last_request_at"),
         )
         .select_from(aggregated.join(ApiKey, ApiKey.id == aggregated.c.api_key_id))
+        .cte("api_key_usage_candidates")
+        .prefix_with("MATERIALIZED")
+    )
+    return (
+        select(
+            candidates.c.api_key_id,
+            candidates.c.name,
+            candidates.c.request_count,
+            candidates.c.error_count,
+            candidates.c.total_tokens,
+            candidates.c.cached_input_tokens,
+            candidates.c.last_request_at,
+            func.count().over().label("used_key_count"),
+        )
+        .where(candidates.c.last_request_at.is_not(None))
         .order_by(
-            aggregated.c.request_count.desc(),
-            aggregated.c.total_tokens.desc(),
-            aggregated.c.api_key_id.asc(),
+            candidates.c.last_request_at.desc(),
+            candidates.c.request_count.desc(),
+            candidates.c.total_tokens.desc(),
+            candidates.c.api_key_id.asc(),
         )
         .limit(limit)
     )
@@ -722,6 +755,7 @@ async def aggregate_api_key_usage_window(
             error_count=int(row.error_count),
             total_tokens=int(row.total_tokens),
             cached_input_tokens=int(row.cached_input_tokens),
+            last_request_at=row.last_request_at,
         )
         for row in rows
     ]

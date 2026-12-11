@@ -138,6 +138,7 @@ class DashboardApiKeyUsageRow(DashboardModel):
     error_count: int
     total_tokens: int
     cached_input_tokens: int
+    last_request_at: datetime
 
 
 class DashboardApiKeyUsageSummary(DashboardModel):

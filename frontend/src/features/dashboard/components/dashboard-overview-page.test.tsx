@@ -288,6 +288,58 @@ describe("DashboardOverviewPage", () => {
     expect(await screen.findByRole("table")).toBeInTheDocument();
   });
 
+  it("lists API keys most recent first with their last-request age and moves a newly used key to the top on refresh", async () => {
+    const user = userEvent.setup({ delay: null });
+    const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const row = (apiKeyId: string, lastRequestAt: string | undefined) => ({
+      apiKeyId,
+      name: `${apiKeyId}-name`,
+      requestCount: 10,
+      errorCount: 0,
+      totalTokens: 1_000,
+      cachedInputTokens: 0,
+      ...(lastRequestAt === undefined ? {} : { lastRequestAt }),
+    });
+    let refreshed = false;
+    server.use(
+      http.get("/api/dashboard/overview", () => {
+        const rows = refreshed
+          ? [row("beta", minutesAgo(0)), row("alpha", minutesAgo(5))]
+          : [
+              row("alpha", minutesAgo(5)),
+              row("beta", minutesAgo(125)),
+              row("skewed", new Date(Date.now() + 90_000).toISOString()),
+              row("legacy", undefined),
+            ];
+        return HttpResponse.json(
+          createDashboardOverview({ apiKeyUsage: { window: "1h", usedKeyCount: rows.length, rows } }),
+        );
+      }),
+    );
+
+    window.history.pushState({}, "", "/dashboard/overview");
+    renderWithProviders(<App />);
+
+    const keysSection = await screen.findByRole("region", { name: "API keys in use" });
+    const items = () => within(keysSection).getAllByRole("listitem");
+    const names = () => items().map((item) => within(item).getByText(/-name$/).textContent);
+    await waitFor(() => expect(items()).toHaveLength(4));
+    expect(names()).toEqual(["alpha-name", "beta-name", "skewed-name", "legacy-name"]);
+    // Keyboard users can reach and scroll the bounded list in every browser.
+    expect(within(keysSection).getByRole("list")).toHaveAttribute("tabindex", "0");
+    expect(within(items()[0]).getByText("5m ago")).toBeInTheDocument();
+    expect(within(items()[1]).getByText("2h ago")).toBeInTheDocument();
+    expect(within(items()[2]).getByText("just now")).toBeInTheDocument();
+    expect(items()[3].textContent).not.toMatch(/ago|just now/);
+
+    refreshed = true;
+    await user.click(screen.getByRole("button", { name: "Refresh dashboard" }));
+    await waitFor(() => expect(items()).toHaveLength(2));
+    expect(names()).toEqual(["beta-name", "alpha-name"]);
+    expect(within(items()[0]).getByText("just now")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "API keys in use" })).toBe(keysSection);
+  });
+
   it("renders compact API key chips with 30m/1h/4h/8h selector, local expand to top 25, and model-source reasoning without adding endpoints", async () => {
     const user = userEvent.setup({ delay: null });
     const urls = trackRequests();
