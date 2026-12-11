@@ -537,7 +537,12 @@ async def test_dashboard_overview_and_projections_gate_api_key_usage_on_api_keys
         assert len(full_json["weeklyCreditPace"]["topApiKeys"]) == 1
         assert full_json["weeklyCreditPace"]["topApiKeys"][0]["apiKeyId"] == secret_key_id
 
-        proj = await async_client.get("/api/dashboard/projections")
+        async def _forbid_projection_limits(*_args, **_kwargs):
+            raise AssertionError("projections must not read API key limits")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(DashboardRepository, "api_key_limits_for", _forbid_projection_limits, raising=False)
+            proj = await async_client.get("/api/dashboard/projections")
         assert proj.status_code == 200, proj.text
         proj_json = proj.json()
         assert "apiKeyUsage" not in proj_json
@@ -564,6 +569,11 @@ async def test_dashboard_overview_and_projections_gate_api_key_usage_on_api_keys
 
     monkeypatch.setattr(DashboardRepository, "aggregate_api_key_usage_between", _forbid_key_usage)
     monkeypatch.setattr(DashboardRepository, "top_api_key_attribution_since", _forbid_top_keys)
+
+    async def _forbid_key_limits(*_args, **_kwargs):
+        raise AssertionError("api_key_limits_for must not execute without api_keys:read:all")
+
+    monkeypatch.setattr(DashboardRepository, "api_key_limits_for", _forbid_key_limits)
 
     for redacted_principal in (
         guest_principal(),

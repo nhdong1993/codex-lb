@@ -6,6 +6,7 @@ import { BrowserRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "@/App";
+import type { LimitType, LimitWindowType } from "@/features/api-keys/schemas";
 import { installAccessCacheEviction } from "@/features/auth/access-cache-eviction";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { useDashboardPreferencesStore } from "@/hooks/use-dashboard-preferences";
@@ -326,7 +327,7 @@ describe("DashboardOverviewPage", () => {
     await waitFor(() => expect(items()).toHaveLength(4));
     expect(names()).toEqual(["alpha-name", "beta-name", "skewed-name", "legacy-name"]);
     // Keyboard users can reach and scroll the bounded list in every browser.
-    expect(within(keysSection).getByRole("list")).toHaveAttribute("tabindex", "0");
+    expect(within(keysSection).getByTestId("api-keys-scroll")).toHaveAttribute("tabindex", "0");
     expect(within(items()[0]).getByText("5m ago")).toBeInTheDocument();
     expect(within(items()[1]).getByText("2h ago")).toBeInTheDocument();
     expect(within(items()[2]).getByText("just now")).toBeInTheDocument();
@@ -338,6 +339,92 @@ describe("DashboardOverviewPage", () => {
     expect(names()).toEqual(["beta-name", "alpha-name"]);
     expect(within(items()[0]).getByText("just now")).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "API keys in use" })).toBe(keysSection);
+  });
+
+  it("shows API keys in columns with a limit progress cell whose details open by click or Enter", async () => {
+    const user = userEvent.setup({ delay: null });
+    const limit = (
+      id: number,
+      limitType: LimitType,
+      limitWindow: LimitWindowType,
+      currentValue: number,
+      maxValue: number,
+      modelFilter: string | null = null,
+    ) => ({
+      id,
+      limitType,
+      limitWindow,
+      currentValue,
+      maxValue,
+      modelFilter,
+      resetAt: "2026-12-31T00:00:00Z",
+    });
+    const row = (apiKeyId: string, limits: ReturnType<typeof limit>[]) => ({
+      apiKeyId,
+      name: `${apiKeyId}-name`,
+      requestCount: 1_234,
+      errorCount: apiKeyId === "hot" ? 3 : 0,
+      totalTokens: 4_640_000,
+      cachedInputTokens: 0,
+      lastRequestAt: new Date(Date.now() - 5 * 60_000).toISOString(),
+      limits,
+    });
+    const rows = [
+      row("hot", [
+        limit(1, "total_tokens", "weekly", 40, 100),
+        limit(2, "total_tokens", "daily", 95, 100, "gpt-5.1"),
+      ]),
+      row("tiny", [limit(3, "cost_usd", "daily", 19, 20)]),
+      row("open", []),
+      row("edge", [limit(4, "total_tokens", "daily", 896, 1_000)]),
+      row("warm", [limit(5, "total_tokens", "weekly", 696, 1_000)]),
+    ];
+    server.use(
+      http.get("/api/dashboard/overview", () =>
+        HttpResponse.json(createDashboardOverview({ apiKeyUsage: { window: "1h", usedKeyCount: rows.length, rows } })),
+      ),
+    );
+
+    window.history.pushState({}, "", "/dashboard/overview");
+    renderWithProviders(<App />);
+
+    const keysSection = await screen.findByRole("region", { name: "API keys in use" });
+    await waitFor(() => expect(within(keysSection).getAllByRole("listitem")).toHaveLength(5));
+    const header = within(keysSection).getByTestId("api-keys-columns");
+    for (const label of ["Key", "Last used", "Requests", "Tokens", "Errors", "Limit"]) {
+      expect(within(header).getByText(label)).toBeInTheDocument();
+    }
+    const [hot, tiny, open, edge, warm] = within(keysSection).getAllByRole("listitem");
+    expect(within(hot).getByText("1.23K")).toBeInTheDocument();
+    expect(within(hot).getByText("4.64M")).toBeInTheDocument();
+    expect(within(hot).getByText("3")).toBeInTheDocument();
+
+    // The worst rule (95% daily) drives the bar; details stay hidden until opened.
+    const hotLimit = within(hot).getByRole("button", { name: /95%/ });
+    expect(hotLimit).toHaveTextContent("Daily");
+    expect(hotLimit).toHaveAttribute("aria-expanded", "false");
+    expect(within(hot).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "95");
+    expect(within(hot).queryByText(/gpt-5\.1/)).not.toBeInTheDocument();
+    await user.click(hotLimit);
+    expect(hotLimit).toHaveAttribute("aria-expanded", "true");
+    expect(within(hot).getByText(/Daily · gpt-5\.1: 95 \/ 100 \(95%\)/)).toBeInTheDocument();
+    expect(within(hot).getByText(/Weekly: 40 \/ 100 \(40%\)/)).toBeInTheDocument();
+
+    const tinyLimit = within(tiny).getByRole("button", { name: /95%/ });
+    tinyLimit.focus();
+    await user.keyboard("{Enter}");
+    expect(within(tiny).getByText(/\$0\.000019 \/ \$0\.00002/)).toBeInTheDocument();
+
+    expect(within(open).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(open).getByText("—")).toBeInTheDocument();
+
+    // Colors follow the raw ratio: 89.6% stays orange and 69.6% stays primary; labels never round up.
+    const barFill = (item: HTMLElement) => within(item).getByRole("progressbar").firstElementChild as HTMLElement;
+    expect(within(edge).getByRole("button", { name: /89%/ })).toBeInTheDocument();
+    expect(barFill(edge)).toHaveClass("bg-orange-500");
+    expect(barFill(within(keysSection).getAllByRole("listitem")[0])).toHaveClass("bg-red-500");
+    expect(within(warm).getByRole("button", { name: /69%/ })).toBeInTheDocument();
+    expect(barFill(warm)).toHaveClass("bg-primary");
   });
 
   it("renders compact API key chips with 30m/1h/4h/8h selector, local expand to top 25, and model-source reasoning without adding endpoints", async () => {
@@ -414,8 +501,8 @@ describe("DashboardOverviewPage", () => {
     expect(within(windowGroup).getByRole("button", { name: "1h" })).toHaveAttribute("aria-pressed", "true");
     expect(within(keysSection).getByText("Showing top 25 of 26 keys")).toBeInTheDocument();
     expect(within(keysSection).getByText("hour-key-01")).toBeInTheDocument();
-    expect(within(keysSection).getByText("5 err")).toBeInTheDocument();
     const firstChip = within(keysSection).getAllByRole("listitem")[0];
+    expect(within(firstChip).getByText("5")).toBeInTheDocument();
     expect(firstChip).toHaveAttribute("title", expect.stringContaining("12K cached"));
     expect(within(keysSection).getByText("Showing 12 of 25")).toBeInTheDocument();
     expect(within(keysSection).queryByText("hour-key-25")).not.toBeInTheDocument();
@@ -1231,7 +1318,7 @@ describe("DashboardOverviewPage", () => {
       expect(chips[0]).toHaveAttribute("title", "healthy-zero-key — 5K req · 10K tok · 0 cached · 0 err (0.0%)");
       expect(within(chips[0]).queryByText(/err/)).not.toBeInTheDocument();
       expect(chips[1]).toHaveAttribute("title", "tiny-err-key — 4.99K req · 10K tok · 0 cached · 1 err (<0.1%)");
-      expect(within(chips[1]).getByText("1 err")).toBeInTheDocument();
+      expect(within(chips[1]).getByText("1")).toBeInTheDocument();
 
       const fetchesAfter8h = overviewFetches;
       await user.click(within(keysSection).getByRole("button", { name: "Show +13 more" }));
