@@ -2,12 +2,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 
 import { AppHeader } from "@/components/layout/app-header";
 import { server } from "@/test/mocks/server";
 import { createAccountSummary, createDashboardSettings } from "@/test/mocks/factories";
+
+function LocationProbe() {
+  const { pathname } = useLocation();
+  return <div data-testid="location">{pathname}</div>;
+}
 
 function renderHeader(initialEntry = "/dashboard") {
   const queryClient = new QueryClient({
@@ -22,6 +27,7 @@ function renderHeader(initialEntry = "/dashboard") {
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[initialEntry]}>
         <AppHeader onLogout={vi.fn()} />
+        <LocationProbe />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -112,6 +118,46 @@ describe("AppHeader", () => {
     expect(screen.getByRole("link", { name: /Settings/i })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Automations" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Advanced" })).toBeInTheDocument();
+  });
+
+  it.each(["/dashboard", "/dashboard/overview", "/Dashboard"])(
+    "points the brand and the Dashboard item at the Overview and marks the item current on %s",
+    async (path) => {
+      const user = userEvent.setup();
+      renderHeader(path);
+
+      expect(screen.getByRole("link", { name: "Codex LB" })).toHaveAttribute("href", "/dashboard/overview");
+      const desktopLink = screen.getByRole("link", { name: "Dashboard" });
+      expect(desktopLink).toHaveAttribute("href", "/dashboard/overview");
+      expect(desktopLink).toHaveAttribute("aria-current", "page");
+
+      // The open sheet hides the page behind it, so only its own item is reachable.
+      await user.click(screen.getByRole("button", { name: "Open menu" }));
+      const mobileLink = await screen.findByRole("link", { name: "Dashboard" });
+      expect(mobileLink).not.toBe(desktopLink);
+      expect(mobileLink).toHaveAttribute("href", "/dashboard/overview");
+      expect(mobileLink).toHaveAttribute("aria-current", "page");
+    },
+  );
+
+  it("does not mark the Dashboard item current on /dashboarding", () => {
+    renderHeader("/dashboarding");
+    expect(screen.getByRole("link", { name: "Dashboard" })).not.toHaveAttribute("aria-current");
+  });
+
+  it("keeps the Settings item current on a mixed-case sub-route", () => {
+    renderHeader("/Settings/access");
+    expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Dashboard" })).not.toHaveAttribute("aria-current");
+  });
+
+  it("opens the Overview from the Dashboard item", async () => {
+    const user = userEvent.setup();
+    renderHeader("/settings");
+
+    await user.click(screen.getByRole("link", { name: "Dashboard" }));
+
+    expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/overview");
   });
 
   it("reveals Automations after opening the Advanced menu", async () => {

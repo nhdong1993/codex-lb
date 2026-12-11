@@ -91,7 +91,7 @@ function AdministratorApp() {
     <AuthGate>
       <Routes>
         <Route element={<AppLayout />}>
-          <Route path="/" element={<Navigate to="/dashboard" replace />} />
+          <Route path="/" element={<Navigate to="/dashboard/overview" replace />} />
           <Route path="/dashboard" element={<DashboardPage />} />
           <Route path="/dashboard/overview" element={<DashboardOverviewPage />} />
           <Route path="/reports" element={<ReportsPage />} />

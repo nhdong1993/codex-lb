@@ -359,6 +359,45 @@ describe("RecentRequestsTable", () => {
     expect(writeText).toHaveBeenCalledWith(longError);
   });
 
+  it("renders exactly the current page when entries share a request id", () => {
+    const row = (model: string, requestId: string, requestedAt: string, status: string): RequestLog => ({
+      ...LAYOUT_REQUEST,
+      model,
+      requestId,
+      requestedAt,
+      status,
+      errorCode: status === "error" ? "upstream_error" : null,
+    });
+    const bodyModels = () =>
+      within(screen.getAllByRole("rowgroup")[1])
+        .getAllByRole("row")
+        .map((tr) => ["model-error", "model-ok", "model-next", "model-last"].find((model) => tr.textContent?.includes(model)));
+
+    const { rerender } = render(
+      <RecentRequestsTable
+        {...PAGINATION_PROPS}
+        accounts={[]}
+        requests={[
+          row("model-error", "req-shared", ISO, "error"),
+          row("model-ok", "req-shared", ISO, "ok"),
+        ]}
+      />,
+    );
+    expect(bodyModels()).toEqual(["model-error", "model-ok"]);
+
+    rerender(
+      <RecentRequestsTable
+        {...PAGINATION_PROPS}
+        accounts={[]}
+        requests={[
+          row("model-last", "req-last", "2026-01-01T12:00:06+00:00", "ok"),
+          row("model-next", "req-next", "2026-01-01T12:00:05+00:00", "ok"),
+        ]}
+      />,
+    );
+    expect(bodyModels()).toEqual(["model-last", "model-next"]);
+  });
+
   it("renders cancelled requests with a distinct non-error badge", () => {
     render(
       <RecentRequestsTable

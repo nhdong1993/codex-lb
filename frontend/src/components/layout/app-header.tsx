@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Eye, EyeOff, LogIn, LogOut, Menu } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Link, NavLink, useLocation } from "react-router-dom";
+import { Link, matchPath, NavLink, useLocation } from "react-router-dom";
 
 import { CodexLogo } from "@/components/brand/codex-logo";
 import { LanguageToggle, LanguageToggleMobile } from "@/components/layout/language-toggle";
@@ -19,17 +19,53 @@ import { getSettings } from "@/features/settings/api";
 import { usePrivacyStore } from "@/hooks/use-privacy";
 import { cn } from "@/lib/utils";
 
-const CORE_NAV_ITEMS = [
-  { to: "/dashboard", labelKey: "nav.dashboard" },
+const DASHBOARD_HOME = "/dashboard/overview";
+
+type NavItem = { to: string; home?: string; labelKey: string };
+
+const CORE_NAV_ITEMS: readonly NavItem[] = [
+  { to: "/dashboard", home: DASHBOARD_HOME, labelKey: "nav.dashboard" },
   { to: "/reports", labelKey: "nav.reports" },
   { to: "/accounts", labelKey: "nav.accounts" },
   { to: "/apis", labelKey: "nav.apis" },
   { to: "/settings", labelKey: "nav.settings" },
-] as const;
+];
 
 const ADVANCED_NAV_ITEMS = [
   { to: "/automations", labelKey: "nav.automations" },
 ] as const;
+
+type NavLinkState = { isActive: boolean };
+
+// A core nav item. An item with a `home` links there but stays current across
+// its whole section (`to`), with the same matching rule `NavLink` uses; every
+// other item is a plain `NavLink`.
+function CoreNavLink({
+  item,
+  onClick,
+  className,
+  children,
+}: {
+  item: NavItem;
+  onClick?: () => void;
+  className?: (state: NavLinkState) => string;
+  children: ReactNode | ((state: NavLinkState) => ReactNode);
+}) {
+  const { pathname } = useLocation();
+  if (item.home === undefined) {
+    return (
+      <NavLink to={item.to} onClick={onClick} className={className}>
+        {children}
+      </NavLink>
+    );
+  }
+  const state = { isActive: matchPath({ path: item.to, end: false }, pathname) !== null };
+  return (
+    <Link to={item.home} onClick={onClick} aria-current={state.isActive ? "page" : undefined} className={className?.(state)}>
+      {typeof children === "function" ? children(state) : children}
+    </Link>
+  );
+}
 
 export type AppHeaderProps = {
   onLogout: () => void;
@@ -91,7 +127,7 @@ export function AppHeader({
       <div className="mx-auto flex w-full max-w-[1500px] items-center justify-between gap-4">
         {/* Brand */}
         <Link
-          to="/dashboard"
+          to={DASHBOARD_HOME}
           className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg no-underline transition-colors hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-primary/15 to-primary/5">
@@ -105,9 +141,9 @@ export function AppHeader({
         {/* Desktop nav pills */}
         <nav className="hidden items-center rounded-lg border border-border/50 bg-muted/40 p-0.5 sm:flex">
           {CORE_NAV_ITEMS.map((item) => (
-            <NavLink
+            <CoreNavLink
               key={item.to}
-              to={item.to}
+              item={item}
               className={({ isActive }) =>
                 cn(
                   "relative inline-flex h-7 items-center rounded-md px-3.5 text-xs leading-none font-medium transition-colors duration-200",
@@ -125,7 +161,7 @@ export function AppHeader({
                   </span>
                 ) : null}
               </span>
-            </NavLink>
+            </CoreNavLink>
           ))}
           <DropdownMenu>
             <DropdownMenuTrigger
@@ -208,7 +244,7 @@ export function AppHeader({
               </SheetHeader>
               <nav className="flex flex-col gap-0.5 px-4 pt-2">
                 {CORE_NAV_ITEMS.map((item) => (
-                  <NavLink key={item.to} to={item.to} onClick={() => setMobileOpen(false)}>
+                  <CoreNavLink key={item.to} item={item} onClick={() => setMobileOpen(false)}>
                     {({ isActive }) => (
                       <span
                         className={cn(
@@ -226,7 +262,7 @@ export function AppHeader({
                         ) : null}
                       </span>
                     )}
-                  </NavLink>
+                  </CoreNavLink>
                 ))}
                 <div className="my-2 h-px bg-border" />
                 <p className="px-3 pb-1 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">

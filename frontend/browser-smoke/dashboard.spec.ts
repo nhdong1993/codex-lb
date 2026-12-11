@@ -260,6 +260,14 @@ test("desktop route navigation resets new pages without overriding query, histor
   expect(settingsHeadingTop).toBeLessThan(0);
 
   await page.getByRole("link", { name: "Dashboard", exact: true }).click();
+  await expect(page).toHaveURL(/\/dashboard\/overview$/);
+  await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeInViewport();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+
+  await page
+    .getByRole("navigation", { name: "Dashboard views" })
+    .getByRole("link", { name: "Dashboard", exact: true })
+    .click();
   await expect(page).toHaveURL(/\/dashboard$/);
   const dashboardHeading = page.getByRole("heading", { name: "Dashboard", exact: true });
   await expect(dashboardHeading).toBeInViewport();
@@ -284,6 +292,10 @@ test("desktop route navigation resets new pages without overriding query, histor
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(queryScrollTop);
 
   await page.goBack();
+  await expect(page).toHaveURL(/\/dashboard\/overview$/);
+  await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible();
+
+  await page.goBack();
   await expect(page).toHaveURL(/\/settings\?section=routing$/);
   await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(400);
@@ -301,8 +313,8 @@ test("mobile top-level navigation opens the destination heading at the top", asy
   await page.getByRole("button", { name: "Open menu" }).click();
   await page.getByRole("link", { name: "Dashboard", exact: true }).click();
 
-  await expect(page).toHaveURL(/\/dashboard$/);
-  await expect(page.getByRole("heading", { name: "Dashboard", exact: true })).toBeInViewport();
+  await expect(page).toHaveURL(/\/dashboard\/overview$/);
+  await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeInViewport();
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
 });
 
