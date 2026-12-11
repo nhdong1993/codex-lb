@@ -718,7 +718,8 @@ const API_KEY_METRIC_GRID =
 type ApiKeyLimitRule = NonNullable<DashboardApiKeyUsageRow["limits"]>[number];
 
 function limitPercent(rule: ApiKeyLimitRule): number {
-  return rule.maxValue > 0 ? (rule.currentValue / rule.maxValue) * 100 : 0;
+  // Scale before dividing so whole percentages (58/100) stay exact under Math.floor.
+  return rule.maxValue > 0 ? (rule.currentValue * 100) / rule.maxValue : 0;
 }
 
 // Costs are stored in microdollars; keep sub-cent precision so a positive amount never reads $0.00.
@@ -792,7 +793,7 @@ function ApiKeyUsageRowItem({ row }: { row: DashboardApiKeyUsageRow }) {
               aria-expanded={showLimits}
               aria-controls={detailsId}
               onClick={() => setShowLimits((open) => !open)}
-              className="flex min-w-0 items-center gap-1.5 rounded-sm text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              className="grid min-w-0 grid-cols-[minmax(1.5rem,1fr)_auto] items-center gap-x-1.5 rounded-sm text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 min-[380px]:flex"
             >
               <span className="sr-only">{t("dashboard.overview.apiKeys.columns.limit")}: </span>
               <span
@@ -800,6 +801,7 @@ function ApiKeyUsageRowItem({ row }: { row: DashboardApiKeyUsageRow }) {
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={Math.min(100, worstPercent)}
+                aria-label={t("dashboard.overview.apiKeys.limitBarLabel", { name: row.name, window: windowLabel(worst) })}
                 className="h-1.5 min-w-6 flex-1 overflow-hidden rounded-full bg-muted"
               >
                 <span
@@ -808,7 +810,7 @@ function ApiKeyUsageRowItem({ row }: { row: DashboardApiKeyUsageRow }) {
                 />
               </span>
               <span className="shrink-0 text-foreground">{worstPercent}%</span>
-              <span className="min-w-0 truncate font-sans">{windowLabel(worst)}</span>
+              <span className="col-span-2 min-w-0 truncate font-sans">{windowLabel(worst)}</span>
             </button>
           ) : (
             <span>{srLabel("limit")}—</span>
