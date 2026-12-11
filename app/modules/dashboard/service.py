@@ -7,8 +7,9 @@ from app.core.crypto import TokenEncryptor
 from app.core.usage.refresh_policy import USAGE_REFRESH_INTERVAL_SECONDS
 from app.core.usage.types import UsageWindowRow
 from app.core.utils.time import utcnow
-from app.db.models import UsageHistory
+from app.db.models import ApiKeyLimit, LimitWindow, UsageHistory
 from app.modules.accounts.mappers import build_account_summaries
+from app.modules.api_keys.schemas import LimitRuleResponse
 from app.modules.dashboard.builders import (
     build_dashboard_overview_summary,
     build_overview_timeframe,
@@ -237,6 +238,10 @@ class DashboardService:
         if include_api_key_usage:
             api_key_since = now - timedelta(minutes=API_KEY_USAGE_WINDOW_MINUTES[api_key_window])
             used_key_count, key_usage_rows = await self._repo.aggregate_api_key_usage_between(api_key_since, now)
+            limits_by_key: dict[str, list[LimitRuleResponse]] = {}
+            if key_usage_rows:
+                for limit in await self._repo.api_key_limits_for([row.api_key_id for row in key_usage_rows]):
+                    limits_by_key.setdefault(limit.api_key_id, []).append(_limit_rule_view(limit, now))
             api_key_usage = DashboardApiKeyUsageSummary(
                 window=api_key_window,
                 used_key_count=used_key_count,
@@ -249,6 +254,7 @@ class DashboardService:
                         total_tokens=row.total_tokens,
                         cached_input_tokens=row.cached_input_tokens,
                         last_request_at=row.last_request_at,
+                        limits=limits_by_key.get(row.api_key_id, []),
                     )
                     for row in key_usage_rows
                 ],
@@ -311,6 +317,20 @@ class DashboardService:
             depletion_secondary=sec_depletion,
             weekly_credit_pace=weekly_credit_pace,
         )
+
+
+def _limit_rule_view(limit: ApiKeyLimit, now: datetime) -> LimitRuleResponse:
+    # Same strict predicate as enforcement: a window resets only once reset_at is in the past.
+    expired = limit.limit_window != LimitWindow.LIFETIME and limit.reset_at < now
+    return LimitRuleResponse(
+        id=limit.id,
+        limit_type=limit.limit_type.value,
+        limit_window=limit.limit_window.value,
+        max_value=limit.max_value,
+        current_value=0 if expired else limit.current_value,
+        model_filter=limit.model_filter,
+        reset_at=limit.reset_at,
+    )
 
 
 async def _attach_top_api_keys(

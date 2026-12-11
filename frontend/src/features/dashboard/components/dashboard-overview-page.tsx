@@ -43,6 +43,7 @@ import {
   parseOverviewTimeframe,
   type AccountSummary,
   type ApiKeyUsageWindow,
+  type DashboardApiKeyUsageRow,
   type DashboardApiKeyUsageSummary,
   type DashboardOverview,
   type OverviewTimeframe,
@@ -708,6 +709,131 @@ function ApiKeysUsageSection({
   );
 }
 
+// Phones: name and age on the first line, metric columns below; from sm every cell joins one row grid.
+const API_KEY_ROW_GRID =
+  "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 sm:grid-cols-[minmax(0,1fr)_4rem_4.5rem_4.5rem_3.25rem_minmax(7rem,9rem)] sm:gap-x-3";
+const API_KEY_METRIC_GRID =
+  "col-span-2 grid grid-cols-[3.5rem_4rem_2.75rem_minmax(0,1fr)] items-center gap-x-2 sm:contents";
+
+type ApiKeyLimitRule = NonNullable<DashboardApiKeyUsageRow["limits"]>[number];
+
+function limitPercent(rule: ApiKeyLimitRule): number {
+  return rule.maxValue > 0 ? (rule.currentValue / rule.maxValue) * 100 : 0;
+}
+
+// Costs are stored in microdollars; keep sub-cent precision so a positive amount never reads $0.00.
+function formatUsdMicros(micros: number): string {
+  const dollars = micros / 1_000_000;
+  if (micros === 0 || dollars >= 0.01) return `$${dollars.toFixed(2)}`;
+  return `$${dollars.toFixed(6).replace(/0+$/, "")}`;
+}
+
+function formatLimitValue(rule: ApiKeyLimitRule, value: number): string {
+  return rule.limitType === "cost_usd" ? formatUsdMicros(value) : formatCompactNumber(value);
+}
+
+function limitBarColor(percent: number): string {
+  return percent >= 90 ? "bg-red-500" : percent >= 70 ? "bg-orange-500" : "bg-primary";
+}
+
+function ApiKeyUsageRowItem({ row }: { row: DashboardApiKeyUsageRow }) {
+  const { t } = useTranslation();
+  const [showLimits, setShowLimits] = useState(false);
+  const detailsId = useId();
+  const limits = row.limits ?? [];
+  const worst = limits.reduce<ApiKeyLimitRule | null>(
+    (top, rule) => (top === null || limitPercent(rule) > limitPercent(top) ? rule : top),
+    null,
+  );
+  // Thresholds and bar width use the raw ratio; the label rounds down so it never overstates usage.
+  const worstRaw = worst ? limitPercent(worst) : 0;
+  const worstPercent = Math.floor(worstRaw);
+  const windowLabel = (rule: ApiKeyLimitRule) =>
+    t(`apiKeys.limitWindows.${rule.limitWindow}`, { defaultValue: rule.limitWindow });
+  const reqText = t("dashboard.overview.apiKeys.reqShort", { count: formatCompactNumber(row.requestCount) });
+  const tokText = t("dashboard.overview.apiKeys.tokShort", { count: formatCompactNumber(row.totalTokens) });
+  const cachedText = t("common.units.cachedShort", { count: formatCompactNumber(row.cachedInputTokens) });
+  const errText = t("dashboard.overview.apiKeys.errShort", { count: formatCompactNumber(row.errorCount) });
+  const errorRateText = formatKeyErrorRate(row.errorCount, row.requestCount);
+  const tooltip = `${row.name} — ${[reqText, tokText, cachedText, `${errText} (${errorRateText})`].join(" · ")}`;
+  const srLabel = (key: string) => <span className="sr-only">{t(`dashboard.overview.apiKeys.columns.${key}`)}: </span>;
+
+  return (
+    <div role="listitem" title={tooltip} className="px-1 py-1.5 text-xs">
+      <div className={API_KEY_ROW_GRID}>
+        <span className="flex min-w-0 items-center gap-2">
+          <span
+            className={cn("h-1.5 w-1.5 shrink-0 rounded-full", row.errorCount > 0 ? "bg-red-500" : "bg-emerald-500")}
+            aria-hidden="true"
+          />
+          <span className="min-w-0 truncate font-medium text-foreground">{row.name}</span>
+        </span>
+        <span className="text-right text-[11px] tabular-nums text-muted-foreground">
+          {row.lastRequestAt ? (
+            <time dateTime={row.lastRequestAt}>{formatLastRequestAge(row.lastRequestAt, t)}</time>
+          ) : null}
+        </span>
+        <div className={cn(API_KEY_METRIC_GRID, "font-mono text-[11px] tabular-nums text-muted-foreground")}>
+          <span className="text-right">
+            {srLabel("requests")}
+            <span>{formatCompactNumber(row.requestCount)}</span>
+          </span>
+          <span className="text-right">
+            {srLabel("tokens")}
+            <span>{formatCompactNumber(row.totalTokens)}</span>
+          </span>
+          <span className={cn("text-right", row.errorCount > 0 && "font-medium text-red-600 dark:text-red-400")}>
+            {srLabel("errors")}
+            <span>{formatCompactNumber(row.errorCount)}</span>
+          </span>
+          {worst ? (
+            <button
+              type="button"
+              aria-expanded={showLimits}
+              aria-controls={detailsId}
+              onClick={() => setShowLimits((open) => !open)}
+              className="flex min-w-0 items-center gap-1.5 rounded-sm text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            >
+              <span className="sr-only">{t("dashboard.overview.apiKeys.columns.limit")}: </span>
+              <span
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.min(100, worstPercent)}
+                className="h-1.5 min-w-6 flex-1 overflow-hidden rounded-full bg-muted"
+              >
+                <span
+                  className={cn("block h-full rounded-full", limitBarColor(worstRaw))}
+                  style={{ width: `${Math.min(100, worstRaw)}%` }}
+                />
+              </span>
+              <span className="shrink-0 text-foreground">{worstPercent}%</span>
+              <span className="min-w-0 truncate font-sans">{windowLabel(worst)}</span>
+            </button>
+          ) : (
+            <span>{srLabel("limit")}—</span>
+          )}
+        </div>
+      </div>
+      {worst && showLimits ? (
+        <ul
+          id={detailsId}
+          aria-label={t("dashboard.overview.apiKeys.limitDetails", { name: row.name })}
+          className="mt-1 space-y-0.5 pl-3.5 font-mono text-[11px] text-muted-foreground"
+        >
+          {limits.map((rule) => (
+            <li key={rule.id} className="break-words">
+              {t(`apiKeys.limitTypes.${rule.limitType}`, { defaultValue: rule.limitType })} {windowLabel(rule)}
+              {rule.modelFilter ? ` · ${rule.modelFilter}` : ""}: {formatLimitValue(rule, rule.currentValue)} /{" "}
+              {formatLimitValue(rule, rule.maxValue)} ({Math.floor(limitPercent(rule))}%)
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 function ApiKeysChipCard({
   summary,
   apiKeyWindow,
@@ -783,70 +909,35 @@ function ApiKeysChipCard({
         </div>
       ) : (
         <>
+          {/* Focusable so keyboard users can scroll it in browsers that do not focus scroll regions (WebKit). */}
           <div
-            role="list"
-            aria-label={t("dashboard.overview.apiKeys.title")}
-            // Focusable so keyboard users can scroll it in browsers that do not focus scroll regions (WebKit).
             tabIndex={0}
-            className="max-h-[min(50dvh,24rem)] divide-y overflow-y-auto rounded-md pr-0.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            data-testid="api-keys-scroll"
+            aria-label={t("dashboard.overview.apiKeys.title")}
+            className="max-h-[min(50dvh,24rem)] overflow-y-auto rounded-md pr-0.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
           >
-            {visibleRows.map((row) => {
-              const reqText = t("dashboard.overview.apiKeys.reqShort", {
-                count: formatCompactNumber(row.requestCount),
-              });
-              const tokText = t("dashboard.overview.apiKeys.tokShort", {
-                count: formatCompactNumber(row.totalTokens),
-              });
-              const cachedText = t("common.units.cachedShort", {
-                count: formatCompactNumber(row.cachedInputTokens),
-              });
-              const errTooltipText = t("dashboard.overview.apiKeys.errShort", {
-                count: formatCompactNumber(row.errorCount),
-              });
-              const errText = row.errorCount > 0 ? errTooltipText : null;
-              const errorRateText = formatKeyErrorRate(row.errorCount, row.requestCount);
-              const tooltipParts = [reqText, tokText, cachedText, `${errTooltipText} (${errorRateText})`];
-              return (
-                <div
-                  key={row.apiKeyId}
-                  role="listitem"
-                  title={`${row.name} — ${tooltipParts.join(" · ")}`}
-                  className="flex items-start gap-2 px-1 py-1.5 text-xs sm:items-center"
-                >
-                  <span
-                    className={cn(
-                      "mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full sm:mt-0",
-                      row.errorCount > 0 ? "bg-red-500" : "bg-emerald-500",
-                    )}
-                    aria-hidden="true"
-                  />
-                  {/* Phones: name and age on one line, metrics below; wider screens keep one line per key. */}
-                  <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-0.5 sm:flex sm:items-center sm:gap-3">
-                    <span className="min-w-0 truncate font-medium text-foreground sm:flex-1">{row.name}</span>
-                    <span className="text-right text-[11px] tabular-nums text-muted-foreground sm:order-last sm:w-16 sm:shrink-0">
-                      {row.lastRequestAt ? (
-                        <time dateTime={row.lastRequestAt}>{formatLastRequestAge(row.lastRequestAt, t)}</time>
-                      ) : null}
-                    </span>
-                    <span className="col-span-2 flex flex-wrap items-center gap-x-1.5 whitespace-nowrap font-mono text-[11px] tabular-nums text-muted-foreground sm:shrink-0">
-                      <span>{reqText}</span>
-                      <span className="text-muted-foreground/50" aria-hidden="true">
-                        ·
-                      </span>
-                      <span>{tokText}</span>
-                      {errText ? (
-                        <>
-                          <span className="text-muted-foreground/50" aria-hidden="true">
-                            ·
-                          </span>
-                          <span className="font-medium text-red-600 dark:text-red-400">{errText}</span>
-                        </>
-                      ) : null}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
+            <div
+              data-testid="api-keys-columns"
+              aria-hidden="true"
+              className={cn(
+                API_KEY_ROW_GRID,
+                "sticky top-0 z-10 border-b bg-card px-1 pt-0.5 pb-1 text-[10px] font-medium text-muted-foreground",
+              )}
+            >
+              <span className="hidden pl-3.5 sm:block">{t("dashboard.overview.apiKeys.columns.key")}</span>
+              <span className="hidden text-right sm:block">{t("dashboard.overview.apiKeys.columns.lastUsed")}</span>
+              <div className={API_KEY_METRIC_GRID}>
+                <span className="text-right">{t("dashboard.overview.apiKeys.columns.requests")}</span>
+                <span className="text-right">{t("dashboard.overview.apiKeys.columns.tokens")}</span>
+                <span className="text-right">{t("dashboard.overview.apiKeys.columns.errors")}</span>
+                <span>{t("dashboard.overview.apiKeys.columns.limit")}</span>
+              </div>
+            </div>
+            <div role="list" aria-label={t("dashboard.overview.apiKeys.title")} className="divide-y">
+              {visibleRows.map((row) => (
+                <ApiKeyUsageRowItem key={row.apiKeyId} row={row} />
+              ))}
+            </div>
           </div>
 
           {canExpand ? (

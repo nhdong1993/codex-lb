@@ -6,7 +6,7 @@ export const LIMIT_WINDOWS = ["daily", "weekly", "monthly", "5h", "7d", "lifetim
 export type LimitType = (typeof LIMIT_TYPES)[number];
 export type LimitWindowType = (typeof LIMIT_WINDOWS)[number];
 
-const LimitRuleSchema = z.object({
+export const LimitRuleSchema = z.object({
   id: z.number(),
   limitType: z.enum(LIMIT_TYPES),
   limitWindow: z.enum(LIMIT_WINDOWS),
