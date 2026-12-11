@@ -20,7 +20,9 @@ replicas can use an explicit `namespace` entry in
 `experimental_supported_tools` until the updated code is deployed.
 
 A client with `model_catalog_json` pinned to a local file must refresh that
-file and start a new Codex session to receive metadata changes. Keep the
+file and start a new Codex session to receive metadata changes. Clients set up
+by a newly exported installer use `model_catalog_url` instead and pick up
+changes on Codex's next network catalog refresh. Keep the
 source's verified HTTP transport settings: multi-agent capability does not
 imply WebSocket or Responses Lite support. Do not replace a model's reserved
 collaboration schema with a hand-written tool schema; upstream validates it.
@@ -60,7 +62,9 @@ in Codex 0.159.1 produces `reasoning: {"effort": "max", "context": "all_turns"}`
 This changes the actual request effort and may increase latency or token use.
 
 After deployment, refresh any local file configured by `model_catalog_json`
-(for example, re-run the exported installer) and start a new Codex session.
+(for example, download and run a newly exported installer once, which switches
+the client to `model_catalog_url`; a previously saved script keeps the static
+pin) and start a new Codex session.
 A stale file or active session can continue to send xhigh even after the server
 catalog changes. The native, versioned compatibility, and installer catalogs
 share the same policy; none requires an environment setting or migration.

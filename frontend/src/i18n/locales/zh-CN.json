@@ -1724,7 +1724,7 @@
   "keyDashboard.install.secretTitle": "妥善保管您的密钥",
   "keyDashboard.install.scriptFile": "想使用脚本文件？",
   "keyDashboard.install.platform": "操作系统",
-  "keyDashboard.install.backupNotice": "备份并替换 CODEX_HOME（默认：用户目录中的 .codex）下的 config.toml、auth.json 和 codex-lb-models.json。同时设置内置 OpenAI 端点，让旧对话也能使用新端点和密钥。重新运行可刷新模型和别名。",
+  "keyDashboard.install.backupNotice": "备份并替换 CODEX_HOME（默认：用户目录中的 .codex）下的 config.toml、auth.json 和 codex-lb-models.json。同时设置内置 OpenAI 端点，让旧对话也能使用新端点和密钥。如果之前使用过旧版安装脚本，请下载并运行一次新导出的脚本。之后 Codex 0.166 及以上版本会在下次刷新目录（约每 5 分钟）时获取 codex-lb 的模型和别名变更，无需重新安装。",
   "keyDashboard.install.uninstallNotice": "在安装时使用的 Codex 目录中离线运行。恢复首次支持卸载的安装前保存的文件，备份当前文件并保留对话。使用其他密钥重新安装也会保留原始恢复点。仅移除客户端配置。",
   "keyDashboard.install.copyUninstall": "复制卸载命令",
   "keyDashboard.install.uninstallTitle": "恢复之前的设置",

@@ -69,14 +69,12 @@ if skipped:
     print("Skipped models not in this key's catalog: " + ", ".join(json.dumps(name) for name in skipped)
           + "; using " + json.dumps(model) + ".", file=sys.stderr)
 
-catalog_path = codex_dir / "codex-lb-models.json"
 (backup_dir / "catalog.new").write_text(
     json.dumps({"models": models}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
 )
 config_path = backup_dir / "config.new"
 config = (
     "model = " + toml_string(model) + "\n"
-    + "model_catalog_json = " + toml_string(str(catalog_path)) + "\n"
     + config_path.read_text(encoding="utf-8")
 )
 if setup["keep_login"]:
@@ -223,7 +221,6 @@ if ($skipped.Count -gt 0) {
     [Console]::Error.WriteLine("Skipped models not in this key's catalog: $skippedJson; using " +
         (ConvertTo-Json -InputObject $model -Compress) + '.')
 }
-$catalogPath = Join-Path $codexDir 'codex-lb-models.json'
 if ($useLegacyJson) {
     $outObj = [Collections.Generic.Dictionary[string, object]]::new()
     $outObj['models'] = $models.ToArray()
@@ -233,10 +230,9 @@ if ($useLegacyJson) {
     $outRoot['models'] = $outModels
     $catalogJson = $outRoot.ToString([Newtonsoft.Json.Formatting]::Indented) + "`n"
 }
-# ConvertTo-Json safely quotes TOML basic strings, including Windows path separators.
+# ConvertTo-Json safely quotes the model name as a TOML basic string.
 $modelJson = ConvertTo-Json -InputObject $model -Compress
-$pathJson = ConvertTo-Json -InputObject $catalogPath -Compress
-$config = "model = $modelJson`nmodel_catalog_json = $pathJson`n" + $config
+$config = "model = $modelJson`n" + $config
 if ($setup.keep_login) {
     # Keep the client's credential store so its existing login stays visible to Codex.
     $previousConfig = Join-Path $backupDir 'config.toml'

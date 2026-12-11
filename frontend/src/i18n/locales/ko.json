@@ -1724,7 +1724,7 @@
   "keyDashboard.install.secretTitle": "API 키를 안전하게 보관하세요",
   "keyDashboard.install.scriptFile": "스크립트 파일로 실행하기",
   "keyDashboard.install.platform": "운영 체제",
-  "keyDashboard.install.backupNotice": "CODEX_HOME(기본값: 홈 폴더의 .codex)에 있는 config.toml, auth.json, codex-lb-models.json을 백업하고 교체합니다. 기존 대화에서도 새 엔드포인트와 키를 사용할 수 있도록 기본 OpenAI 엔드포인트도 설정합니다. 다시 실행하면 모델과 별칭이 갱신됩니다.",
+  "keyDashboard.install.backupNotice": "CODEX_HOME(기본값: 홈 폴더의 .codex)에 있는 config.toml, auth.json, codex-lb-models.json을 백업하고 교체합니다. 기존 대화에서도 새 엔드포인트와 키를 사용할 수 있도록 기본 OpenAI 엔드포인트도 설정합니다. 이전 설치 스크립트를 사용했다면 새로 내보낸 스크립트를 한 번 다운로드해 실행하세요. 그 후에는 Codex 0.166 이상이 다음 카탈로그 새로 고침(약 5분마다) 때 codex-lb의 모델과 별칭 변경을 재설치 없이 반영합니다.",
   "keyDashboard.install.uninstallNotice": "설치할 때 사용한 Codex 홈에서 오프라인으로 실행하세요. 제거를 지원하는 첫 설치 전의 파일을 복원하고 현재 파일을 백업하며 대화는 유지합니다. 다른 키로 재설치해도 원래 복원 지점은 유지됩니다. 클라이언트 설정만 제거합니다.",
   "keyDashboard.install.copyUninstall": "제거 명령 복사",
   "keyDashboard.install.uninstallTitle": "이전 설정 복원",

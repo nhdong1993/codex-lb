@@ -2,7 +2,7 @@
 
 ### Requirement: Installer refreshes the authorized native model catalog
 
-Every execution of an exported installer MUST fetch `/api/key-dashboard/models` using only the exported codex-lb Bearer key, retain only list-visible API models, preserve their complete native metadata, and write `codex-lb-models.json` in the selected Codex home. The installer MUST configure `model_catalog_json` as the safely encoded absolute file path. It MUST NOT expose upstream credentials, source assignments, or server-side alias mappings.
+Every execution of an exported installer MUST fetch `/api/key-dashboard/models` using only the exported codex-lb Bearer key, retain only list-visible API models, preserve their complete native metadata, and write `codex-lb-models.json` in the selected Codex home. The written file is a private install-time snapshot; the installer MUST NOT configure a root `model_catalog_json`. It MUST instead set `model_catalog_url` in `[model_providers.codex-lb]` to the safely encoded provider base URL followed by `/models`, so Codex discovers the proxy catalog at runtime. It MUST NOT expose upstream credentials, source assignments, or server-side alias mappings.
 
 The catalog endpoint MUST require an active unexpired Bearer API key regardless of global proxy authentication settings, reuse native catalog serialization and key/source scoping, and return private no-store responses without consuming inference limits.
 
@@ -40,6 +40,13 @@ An allowlisted name with no eligible enabled Responses source after effective mo
 - **WHEN** the operator adds an allowed alias and the user reruns the same script
 - **THEN** the newly fetched catalog replaces the previous one and includes the alias
 - **AND** the previous catalog remains in the private backup directory
+
+#### Scenario: Runtime picker follows catalog changes without reinstalling
+
+- **GIVEN** proxy API-key authentication is enabled and a client is configured by a newly exported installer
+- **WHEN** the operator grants alias B and withdraws alias A after installation, and Codex refreshes its model catalog
+- **THEN** Codex requests `<provider base URL>/models` with the installed credential and lists B but not A
+- **AND** the installer is not run again and the install-time snapshot is not read
 
 #### Scenario: Disable WebSockets for source-only assignments
 

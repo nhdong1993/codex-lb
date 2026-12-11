@@ -47,6 +47,8 @@ def build_install_script(
         + "\n[model_providers.codex-lb]\n"
         'name = "openai"\n'
         f"base_url = {_toml_string(base_url)}\n"
+        # An explicit URL lets Codex fetch the full live catalog; implicit discovery caps it at 1 MiB.
+        f"model_catalog_url = {_toml_string(base_url + '/models')}\n"
         'wire_api = "responses"\n'
         "requires_openai_auth = true\n"
         f"supports_websockets = {str(supports_websockets).lower()}\n"
@@ -202,7 +204,8 @@ $fileAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 
 Move-Item -Force -LiteralPath (Join-Path $backupDir 'state.new') -Destination $statePath
 Move-Item -Force -LiteralPath (Join-Path $backupDir 'uninstall.new') `
     -Destination (Join-Path $codexDir 'codex-lb-uninstall.ps1')
-Move-Item -Force -LiteralPath (Join-Path $backupDir 'catalog.new') -Destination $catalogPath
+Move-Item -Force -LiteralPath (Join-Path $backupDir 'catalog.new') `
+    -Destination (Join-Path $codexDir 'codex-lb-models.json')
 Move-Item -Force -LiteralPath (Join-Path $backupDir 'config.new') -Destination (Join-Path $codexDir 'config.toml')
 """
         + (

@@ -147,7 +147,8 @@ async def test_exported_installer_downloads_scoped_aliases_and_preserves_agent_m
     config = tomllib.loads((tmp_path / "config.toml").read_text())
     assert config["model"] == public
     assert config["openai_base_url"] == origin + "/backend-api/codex"
-    assert config["model_catalog_json"] == str(tmp_path / "codex-lb-models.json")
+    assert "model_catalog_json" not in config
+    assert config["model_providers"]["codex-lb"]["model_catalog_url"] == origin + "/backend-api/codex/models"
     assert config["model_providers"]["codex-lb"]["supports_websockets"] is False
     catalog_text = (tmp_path / "codex-lb-models.json").read_text()
     models = json.loads(catalog_text)["models"]
@@ -372,6 +373,9 @@ async def test_codex_resumes_old_chat_with_new_endpoint_key_and_offline_restore(
         exported = await async_client.get(origin + "/api/key-dashboard/install-script?platform=linux", headers=headers)
         assert exported.status_code == 200
         await run("bash", stdin=exported.content)
+        installed = tomllib.loads((home / "config.toml").read_text())
+        assert "model_catalog_json" not in installed
+        assert installed["model_providers"]["codex-lb"]["model_catalog_url"] == origin + "/backend-api/codex/models"
         assert project_config.read_text() == 'openai_base_url = "http://project.invalid"\n'
         for provider in ([], ["-c", 'model_provider="openai"']):
             requests.clear()

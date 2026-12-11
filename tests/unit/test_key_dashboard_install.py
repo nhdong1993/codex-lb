@@ -103,7 +103,7 @@ def test_installer_writes_safe_private_files_and_recoverable_backups(
         assert key not in result.stdout + result.stderr
     config = tomllib.loads((codex_dir / "config.toml").read_text())
     assert config.get("model") == (model or "cd/gpt-6-astra")
-    assert config["model_catalog_json"] == str(codex_dir / "codex-lb-models.json")
+    assert "model_catalog_json" not in config
     assert json.loads((codex_dir / "codex-lb-models.json").read_text()) == {"models": [entry]}
     assert config["model_provider"] == "codex-lb"
     assert config["openai_base_url"] == endpoint
@@ -111,6 +111,7 @@ def test_installer_writes_safe_private_files_and_recoverable_backups(
     assert config["model_providers"]["codex-lb"] == {
         "name": "openai",
         "base_url": endpoint,
+        "model_catalog_url": endpoint + "/models",
         "wire_api": "responses",
         "supports_websockets": True,
         "requires_openai_auth": True,
@@ -346,7 +347,8 @@ def test_powershell_catalog_program(tmp_path: Path, catalog_server: _CatalogServ
     output = json.loads(result.stdout)
     config = tomllib.loads(output["config"])
     assert config["model"] == model
-    assert config["model_catalog_json"] == str(tmp_path / "Codex 'quoted' 😀/codex-lb-models.json")
+    assert "model_catalog_json" not in config
+    assert config["model_providers"]["codex-lb"]["model_catalog_url"] == catalog_server.base_url + "/models"
     assert config["model_providers"]["codex-lb"]["supports_websockets"] is True
     assert json.loads(output["catalog"]) == {"models": [native, custom]}
 
@@ -1336,3 +1338,56 @@ def test_v2_installer_smoothly_upgrades_existing_v1_install_and_preserves_restor
     assert (tmp_path / "config.toml").read_text() == 'model = "original-before-codex-lb"\n'
     assert (tmp_path / "auth.json").read_text() == _LOGIN_AUTH
     assert not (tmp_path / "codex-lb-models.json").exists()
+
+
+@pytest.mark.parametrize("keep_login", [False, True])
+def test_windows_installer_configures_live_catalog_url_without_static_pin(keep_login: bool) -> None:
+    base_url = "https://codex-lb.example/backend-api/codex"
+    script = build_install_script(
+        platform="windows", api_key="sk-own-key", base_url=base_url, preferred_models=[], keep_login=keep_login
+    )
+    start = script.index("$config = @'\n") + len("$config = @'\n")
+    config = tomllib.loads(script[start : script.index("\n'@", start)])
+    assert config["model_providers"]["codex-lb"]["model_catalog_url"] == base_url + "/models"
+    assert "model_catalog_json" not in script
+
+
+@pytest.mark.parametrize("platform", LIFECYCLE_PLATFORMS)
+@pytest.mark.parametrize("keep_login", [False, True])
+def test_live_installer_upgrades_managed_static_install_and_preserves_restore_baseline(
+    tmp_path: Path, catalog_server: _CatalogServer, platform: InstallPlatform, keep_login: bool
+) -> None:
+    (tmp_path / "config.toml").write_text('model = "original-before-codex-lb"\n', encoding="utf-8")
+    (tmp_path / "auth.json").write_text(_LOGIN_AUTH, encoding="utf-8")
+    script = build_install_script(
+        platform=platform,
+        api_key="static-key",
+        base_url=catalog_server.base_url,
+        preferred_models=[],
+        keep_login=keep_login,
+    )
+    first = _run_lifecycle(script, tmp_path, platform)
+    assert first.returncode == 0, first.stdout + first.stderr
+    state = json.loads((tmp_path / ".codex-lb-install-state.json").read_text())
+    # Rewrite the managed config to the static-pin form written by earlier installers.
+    config_path = tmp_path / "config.toml"
+    catalog_path = tmp_path / "codex-lb-models.json"
+    static_config = re.sub(r"(?m)^model_catalog_url = .*\n", "", config_path.read_text())
+    config_path.write_text(f"model_catalog_json = {json.dumps(str(catalog_path))}\n" + static_config)
+
+    updated_entry = _entry("hole2/gpt-6.2-astra")
+    catalog_server.payload = {"models": [updated_entry]}
+    second = _run_lifecycle(script, tmp_path, platform)
+    assert second.returncode == 0, second.stdout + second.stderr
+
+    config = tomllib.loads(config_path.read_text())
+    assert "model_catalog_json" not in config
+    assert config["model_providers"]["codex-lb"]["model_catalog_url"] == catalog_server.base_url + "/models"
+    assert json.loads(catalog_path.read_text()) == {"models": [updated_entry]}
+    assert json.loads((tmp_path / ".codex-lb-install-state.json").read_text()) == state
+
+    uninstalled = _run_lifecycle(_uninstaller(tmp_path, platform), tmp_path, platform, uninstall=True)
+    assert uninstalled.returncode == 0, uninstalled.stdout + uninstalled.stderr
+    assert config_path.read_text() == 'model = "original-before-codex-lb"\n'
+    assert (tmp_path / "auth.json").read_text() == _LOGIN_AUTH
+    assert not catalog_path.exists()
