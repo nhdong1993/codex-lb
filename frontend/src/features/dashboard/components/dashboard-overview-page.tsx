@@ -167,11 +167,11 @@ export function DashboardOverviewPage() {
   };
 
   return (
-    <div className="animate-fade-in-up space-y-8">
+    <div className="animate-fade-in-up space-y-5 sm:space-y-8">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">{t("dashboard.overview.title")}</h1>
-          <p className="mt-1 text-sm text-muted-foreground">{t("dashboard.overview.subtitle")}</p>
+          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{t("dashboard.overview.title")}</h1>
+          <p className="mt-1 hidden text-sm text-muted-foreground sm:block">{t("dashboard.overview.subtitle")}</p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           <DashboardViewTabs />
@@ -204,13 +204,13 @@ export function DashboardOverviewPage() {
           </Button>
         </div>
       ) : !overview || !stats ? (
-        <div data-testid="dashboard-overview-loading" className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div data-testid="dashboard-overview-loading" className="space-y-3 sm:space-y-4">
+          <div className="grid grid-cols-2 gap-2 sm:gap-3 xl:grid-cols-4">
             {[0, 1, 2, 3].map((index) => (
-              <Skeleton key={index} className="h-40 rounded-2xl" />
+              <Skeleton key={index} className="h-28 rounded-2xl sm:h-40" />
             ))}
           </div>
-          <Skeleton className="h-72 rounded-2xl" />
+          <Skeleton className="h-56 rounded-2xl sm:h-72" />
         </div>
       ) : (
         <>
@@ -223,9 +223,9 @@ export function DashboardOverviewPage() {
               </Button>
             </div>
           ) : null}
-          <section className="space-y-4" aria-labelledby="overview-activity">
+          <section className="space-y-3 sm:space-y-4" aria-labelledby="overview-activity">
             <SectionTitle id="overview-activity">{t("dashboard.overview.activityTitle")}</SectionTitle>
-            <div className={cn("grid gap-3 sm:grid-cols-2", stats.length >= 5 ? "xl:grid-cols-5" : "xl:grid-cols-4")}>
+            <div className={cn("grid grid-cols-2 gap-2 sm:gap-3", stats.length >= 5 ? "xl:grid-cols-5" : "xl:grid-cols-4")}>
               {stats.map((stat, index) => (
                 <StatCard key={stat.label} stat={stat} index={index} />
               ))}
@@ -303,19 +303,19 @@ const COMPARISON_STYLES = {
 
 function StatCard({ stat, index }: { stat: DashboardStat; index: number }) {
   return (
-    <div className="flex min-w-0 flex-col rounded-2xl border bg-card p-4">
+    <div className="flex min-w-0 flex-col rounded-2xl border bg-card p-3 sm:p-4">
       <div className="flex items-start justify-between gap-2">
-        <span className="text-sm font-medium text-muted-foreground">{stat.label}</span>
+        <span className="text-xs font-medium text-muted-foreground sm:text-sm">{stat.label}</span>
         {stat.comparison ? (
           <span className={cn("shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums", COMPARISON_STYLES[stat.comparison.tone])}>
             {stat.comparison.text}
           </span>
         ) : null}
       </div>
-      <p className="mt-2 truncate text-3xl font-semibold tracking-tight tabular-nums" style={{ color: stat.trendColor }}>
+      <p className="mt-1 text-2xl font-semibold tracking-tight tabular-nums wrap-anywhere sm:mt-2 sm:truncate sm:text-3xl" style={{ color: stat.trendColor }}>
         {stat.value}
       </p>
-      {stat.meta ? <p className="mt-1 truncate text-xs text-muted-foreground">{stat.meta}</p> : null}
+      {stat.meta ? <p className="mt-1 break-words text-xs text-muted-foreground sm:truncate">{stat.meta}</p> : null}
       {stat.trend.length > 0 ? (
         <div className="mt-auto pt-2">
           <Suspense fallback={<div style={{ height: 40 }} />}>
@@ -343,7 +343,7 @@ function ActivityChart({ points, bucketSeconds, windowMinutes }: { points: Activ
   };
 
   return (
-    <div className="rounded-2xl border bg-card p-4 sm:p-5">
+    <div className="rounded-2xl border bg-card p-3 sm:p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-base font-semibold">{t("dashboard.overview.chart.title")}</h3>
@@ -368,7 +368,7 @@ function ActivityChart({ points, bucketSeconds, windowMinutes }: { points: Activ
           </li>
         ))}
       </ul>
-      <div className="mt-2 h-64">
+      <div className="mt-2 h-48 sm:h-64">
         <ResponsiveContainer width="100%" height="100%">
           <AreaChart data={points} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
@@ -421,7 +421,7 @@ function AccountsSection({ accounts }: { accounts: AccountSummary[] }) {
   };
 
   return (
-    <section className="space-y-4" aria-labelledby="overview-accounts">
+    <section className="space-y-3 sm:space-y-4" aria-labelledby="overview-accounts">
       <div className="flex flex-wrap items-center gap-3">
         <SectionTitle id="overview-accounts">{t("dashboard.overview.accounts.title")}</SectionTitle>
         <div className="h-px min-w-8 flex-1 bg-border" />
@@ -443,7 +443,7 @@ function AccountsSection({ accounts }: { accounts: AccountSummary[] }) {
       {!group ? (
         <EmptyState icon={Users} title={t("accounts.list.emptyTitle")} description={t("accounts.list.emptyDescription")} />
       ) : (
-        <div className={cn("grid gap-3", group.windows.length >= 3 ? "lg:grid-cols-2 xl:grid-cols-4" : "lg:grid-cols-3")}>
+        <div className={cn("grid gap-2 sm:gap-3", group.windows.length >= 3 ? "lg:grid-cols-2 xl:grid-cols-4" : "lg:grid-cols-3")}>
           <StatusTile accounts={groupAccounts} counts={group.statusCounts} total={group.total} distribution={distribution} />
           {group.windows.map((window) => (
             <QuotaTile key={window.key} window={window} accounts={groupAccounts} distribution={distribution} />
@@ -475,27 +475,27 @@ function StatusTile({
         .sort((a, b) => OVERVIEW_STATUS_ORDER.indexOf(a.status) - OVERVIEW_STATUS_ORDER.indexOf(b.status));
 
   return (
-    <div className="min-w-0 rounded-2xl border bg-card p-4 sm:p-5">
+    <div className="min-w-0 rounded-2xl border bg-card p-3 sm:p-5">
       <p className="text-sm font-medium text-muted-foreground">{t("dashboard.overview.accounts.status")}</p>
       <p className="mt-2 flex items-baseline gap-1.5">
-        <span className="text-4xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">{counts.active}</span>
+        <span className="text-3xl font-semibold tabular-nums text-emerald-600 sm:text-4xl dark:text-emerald-400">{counts.active}</span>
         <span className="text-sm text-muted-foreground">{t("dashboard.overview.accounts.activeOf", { total })}</span>
       </p>
       {/* The legend carries the same counts as text. */}
       {distribution ? (
-        <div data-testid="status-distribution" className="mt-4 flex h-3.5 overflow-hidden rounded-[3px] bg-muted" aria-hidden="true">
+        <div data-testid="status-distribution" className="mt-3 flex h-3.5 overflow-hidden rounded-[3px] bg-muted sm:mt-4" aria-hidden="true">
           {present.map((status) => (
             <span key={status} className={STATUS_FILL[status]} style={{ width: `${(counts[status] / total) * 100}%` }} />
           ))}
         </div>
       ) : (
-        <div className="mt-4 flex flex-wrap gap-1" aria-hidden="true">
+        <div className="mt-3 flex flex-wrap gap-1 sm:mt-4" aria-hidden="true">
           {marks.map((mark) => (
             <span key={mark.id} title={t(`common.status.${mark.status}`)} className={cn("h-3.5 w-3.5 rounded-[3px]", STATUS_FILL[mark.status])} />
           ))}
         </div>
       )}
-      <ul className="mt-4 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+      <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs sm:mt-4">
         {present.map((status) => (
           <li key={status} className="flex items-center gap-1.5">
             <span className={cn("h-2 w-2 rounded-sm", STATUS_FILL[status])} aria-hidden="true" />
@@ -527,7 +527,7 @@ function QuotaTile({
       : t("dashboard.overview.accounts.columnsSummary", { window: label, average, known: window.known });
 
   return (
-    <div className="min-w-0 rounded-2xl border bg-card p-4 sm:p-5">
+    <div className="min-w-0 rounded-2xl border bg-card p-3 sm:p-5">
       <div className="flex items-baseline justify-between gap-2">
         <p className="text-sm font-medium text-muted-foreground">{label}</p>
         <p className="text-xs text-muted-foreground">
@@ -537,7 +537,7 @@ function QuotaTile({
       <p className="mt-2 flex items-baseline gap-1.5">
         <span
           className={cn(
-            "text-4xl font-semibold tabular-nums",
+            "text-3xl font-semibold tabular-nums sm:text-4xl",
             window.avgRemaining === null
               ? "text-muted-foreground"
               : window.avgRemaining >= 70
@@ -575,7 +575,7 @@ function QuotaTile({
 
 function AccountColumns({ accounts, window, summary }: { accounts: AccountSummary[]; window: WindowOverview; summary: string }) {
   return (
-    <div role="img" aria-label={summary} className="mt-4 flex h-24 items-end gap-px">
+    <div role="img" aria-label={summary} className="mt-3 flex h-16 items-end gap-px sm:mt-4 sm:h-24">
       {buildQuotaColumns(accounts, window.key).map((column) => (
         <div
           key={column.accountId}
@@ -603,7 +603,7 @@ function UsedHistogram({ window, summary }: { window: WindowOverview; summary: s
 
   return (
     <>
-      <div role="img" aria-label={summary} aria-describedby={bucketsId} className="mt-4 flex h-24 items-end gap-1">
+      <div role="img" aria-label={summary} aria-describedby={bucketsId} className="mt-3 flex h-16 items-end gap-1 sm:mt-4 sm:h-24">
         {buckets.map((bucket) => (
           <div key={bucket.from} title={bucket.title} className="flex h-full flex-1 items-end rounded-[3px] bg-muted">
             <div
@@ -633,6 +633,23 @@ function formatKeyErrorRate(errorCount: number, requestCount: number): string {
     return "<0.1%";
   }
   return formatRate(rate);
+}
+
+function formatLastRequestAge(iso: string, t: (key: string, options?: Record<string, unknown>) => string): string {
+  const elapsed = Date.now() - new Date(iso).getTime();
+  // Clock skew can put a fresh timestamp slightly in the future.
+  if (elapsed < 60_000) {
+    return t("dashboard.overview.apiKeys.justNow");
+  }
+  const minutes = Math.floor(elapsed / 60_000);
+  if (minutes < 60) {
+    return t("dashboard.overview.apiKeys.agoMinutes", { count: minutes });
+  }
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) {
+    return t("dashboard.overview.apiKeys.agoHours", { count: hours });
+  }
+  return t("dashboard.overview.apiKeys.agoDays", { count: Math.floor(hours / 24) });
 }
 
 function ApiKeysUsageSection({
@@ -769,10 +786,9 @@ function ApiKeysChipCard({
           <div
             role="list"
             aria-label={t("dashboard.overview.apiKeys.title")}
-            className={cn(
-              "flex flex-wrap gap-1.5",
-              expanded && "max-h-[min(14rem,35vh)] overflow-y-auto pr-0.5",
-            )}
+            // Focusable so keyboard users can scroll it in browsers that do not focus scroll regions (WebKit).
+            tabIndex={0}
+            className="max-h-[min(50dvh,24rem)] divide-y overflow-y-auto rounded-md pr-0.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
           >
             {visibleRows.map((row) => {
               const reqText = t("dashboard.overview.apiKeys.reqShort", {
@@ -795,37 +811,39 @@ function ApiKeysChipCard({
                   key={row.apiKeyId}
                   role="listitem"
                   title={`${row.name} — ${tooltipParts.join(" · ")}`}
-                  className="inline-flex max-w-full items-center gap-1.5 rounded-lg border bg-muted/35 px-2.5 py-1 text-xs"
+                  className="flex items-start gap-2 px-1 py-1.5 text-xs sm:items-center"
                 >
                   <span
                     className={cn(
-                      "h-1.5 w-1.5 shrink-0 rounded-full",
+                      "mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full sm:mt-0",
                       row.errorCount > 0 ? "bg-red-500" : "bg-emerald-500",
                     )}
                     aria-hidden="true"
                   />
-                  <span className="max-w-[9rem] truncate font-medium text-foreground sm:max-w-[13rem]">
-                    {row.name}
-                  </span>
-                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                    {reqText}
-                  </span>
-                  <span className="shrink-0 text-muted-foreground/50" aria-hidden="true">
-                    ·
-                  </span>
-                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                    {tokText}
-                  </span>
-                  {errText ? (
-                    <>
-                      <span className="shrink-0 text-muted-foreground/50" aria-hidden="true">
+                  {/* Phones: name and age on one line, metrics below; wider screens keep one line per key. */}
+                  <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-0.5 sm:flex sm:items-center sm:gap-3">
+                    <span className="min-w-0 truncate font-medium text-foreground sm:flex-1">{row.name}</span>
+                    <span className="text-right text-[11px] tabular-nums text-muted-foreground sm:order-last sm:w-16 sm:shrink-0">
+                      {row.lastRequestAt ? (
+                        <time dateTime={row.lastRequestAt}>{formatLastRequestAge(row.lastRequestAt, t)}</time>
+                      ) : null}
+                    </span>
+                    <span className="col-span-2 flex flex-wrap items-center gap-x-1.5 whitespace-nowrap font-mono text-[11px] tabular-nums text-muted-foreground sm:shrink-0">
+                      <span>{reqText}</span>
+                      <span className="text-muted-foreground/50" aria-hidden="true">
                         ·
                       </span>
-                      <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-red-600 dark:text-red-400">
-                        {errText}
-                      </span>
-                    </>
-                  ) : null}
+                      <span>{tokText}</span>
+                      {errText ? (
+                        <>
+                          <span className="text-muted-foreground/50" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="font-medium text-red-600 dark:text-red-400">{errText}</span>
+                        </>
+                      ) : null}
+                    </span>
+                  </div>
                 </div>
               );
             })}
@@ -897,7 +915,7 @@ function RequestsSection({ accounts }: { accounts: AccountSummary[] }) {
   };
 
   return (
-    <section className="space-y-4" aria-labelledby="overview-requests">
+    <section className="space-y-3 sm:space-y-4" aria-labelledby="overview-requests">
       <div className="flex flex-wrap items-center gap-3">
         <SectionTitle id="overview-requests">{t("dashboard.overview.requests.title")}</SectionTitle>
         <div className="h-px min-w-8 flex-1 bg-border" />
@@ -930,7 +948,7 @@ function RequestsSection({ accounts }: { accounts: AccountSummary[] }) {
 
       {page ? (
         <>
-          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+          <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 xl:grid-cols-6">
             <SummaryItem label={t("dashboard.overview.requests.rows")} value={String(summary.count)} />
             <SummaryItem
               label={t("dashboard.overview.requests.errorRows")}
@@ -978,9 +996,9 @@ function roundOrNull(value: number | null): number | null {
 
 function SummaryItem({ label, value, tone }: { label: string; value: string; tone?: string }) {
   return (
-    <div className="min-w-0 rounded-xl border bg-card px-4 py-3">
+    <div className="min-w-0 rounded-xl border bg-card px-3 py-2 sm:px-4 sm:py-3">
       <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className={cn("mt-1 truncate text-lg font-semibold tabular-nums", tone)}>{value}</dd>
+      <dd className={cn("mt-1 text-base wrap-anywhere sm:truncate sm:text-lg font-semibold tabular-nums", tone)}>{value}</dd>
     </div>
   );
 }

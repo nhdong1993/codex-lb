@@ -179,6 +179,8 @@ export const DashboardApiKeyUsageRowSchema = z.object({
   errorCount: z.number().int().nonnegative(),
   totalTokens: z.number().int().nonnegative(),
   cachedInputTokens: z.number().int().nonnegative(),
+  // Optional: older backends omit it, and the whole overview payload must still parse.
+  lastRequestAt: z.iso.datetime({ offset: true }).optional(),
 });
 
 export const DashboardApiKeyUsageSummarySchema = z.object({

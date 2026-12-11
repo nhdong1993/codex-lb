@@ -1880,6 +1880,7 @@ async def test_dashboard_overview_api_key_usage_top_25_ordering_filters_and_time
         "errorCount",
         "totalTokens",
         "cachedInputTokens",
+        "lastRequestAt",
     }
 
     assert rows_8h[0] == {
@@ -1889,6 +1890,7 @@ async def test_dashboard_overview_api_key_usage_top_25_ordering_filters_and_time
         "errorCount": 1,
         "totalTokens": 210,
         "cachedInputTokens": 30,
+        "lastRequestAt": "2026-04-15T10:35:00Z",
     }
     assert [r["apiKeyId"] for r in rows_8h[1:5]] == [
         "key_02_tie_high_tok",
@@ -1906,6 +1908,7 @@ async def test_dashboard_overview_api_key_usage_top_25_ordering_filters_and_time
         "errorCount": 0,
         "totalTokens": 75,
         "cachedInputTokens": 5,
+        "lastRequestAt": "2026-04-15T07:30:00Z",
     }
     assert "deleted_key_missing" not in by_id_8h
     assert "key_27_old_30d" not in by_id_8h
@@ -2028,7 +2031,10 @@ async def test_dashboard_overview_e2e_model_source_request_appears_in_logs_and_k
 
     overview_resp = await async_client.get("/api/dashboard/overview", params={"timeframe": "1d", "weeklyPace": "false"})
     assert overview_resp.status_code == 200
-    assert overview_resp.json()["apiKeyUsage"] == {
+    overview_usage = overview_resp.json()["apiKeyUsage"]
+    last_request_at = overview_usage["rows"][0].pop("lastRequestAt")
+    assert datetime.fromisoformat(last_request_at) == datetime.fromisoformat(entry["requestedAt"])
+    assert overview_usage == {
         "window": "1h",
         "usedKeyCount": 1,
         "rows": [
@@ -2134,7 +2140,16 @@ async def test_api_key_usage_query_plan_uses_time_bounded_ranges_after_analyze(d
                 and "bucket_epoch<" in folded_lines[0]
             ), plan_text
             assert "idx_logs_live_api_key" not in plan_text, plan_text
-            raw_lines = [line for line in plan_text.splitlines() if "request_logs" in line]
+            request_log_lines = [line for line in plan_text.splitlines() if "request_logs" in line]
+            # The per-key latest-request lookup runs once (materialized CTE) on the key/time index.
+            lookup_lines = [line for line in request_log_lines if "(api_key_id=?" in line]
+            assert lookup_lines == [
+                "SEARCH request_logs USING INDEX idx_logs_api_key_time "
+                "(api_key_id=? AND requested_at>? AND requested_at<?)"
+            ], plan_text
+            assert plan_text.count("CORRELATED SCALAR SUBQUERY") == 1, plan_text
+            assert "MATERIALIZE api_key_usage_candidates" in plan_text, plan_text
+            raw_lines = [line for line in request_log_lines if line not in lookup_lines]
             assert len(raw_lines) == 2, plan_text
             assert all(
                 "SEARCH request_logs" in line and "requested_at>" in line and "requested_at<" in line
@@ -2238,6 +2253,7 @@ async def test_dashboard_overview_api_key_usage_clamps_negative_cached_and_total
                 "errorCount": 0,
                 "totalTokens": 320,
                 "cachedInputTokens": 100,
+                "lastRequestAt": "2026-05-11T14:15:00Z",
             },
             {
                 "apiKeyId": "ku_ctrl_total",
@@ -2246,6 +2262,7 @@ async def test_dashboard_overview_api_key_usage_clamps_negative_cached_and_total
                 "errorCount": 0,
                 "totalTokens": 4,
                 "cachedInputTokens": 0,
+                "lastRequestAt": "2026-05-11T08:30:00Z",
             },
             {
                 "apiKeyId": "ku_neg_total",
@@ -2254,6 +2271,7 @@ async def test_dashboard_overview_api_key_usage_clamps_negative_cached_and_total
                 "errorCount": 0,
                 "totalTokens": 0,
                 "cachedInputTokens": 0,
+                "lastRequestAt": "2026-05-11T08:30:00Z",
             },
         ],
     }
@@ -2262,3 +2280,127 @@ async def test_dashboard_overview_api_key_usage_clamps_negative_cached_and_total
     after = await async_client.get("/api/dashboard/overview?timeframe=7d&weeklyPace=false&apiKeyWindow=8h")
     assert after.status_code == 200
     assert after.json()["apiKeyUsage"] == before_json["apiKeyUsage"]
+
+
+def _recency_log(
+    req_id: str,
+    api_key_id: str,
+    requested_at: datetime,
+    *,
+    request_kind: str = "request",
+    deleted_at: datetime | None = None,
+) -> RequestLog:
+    return RequestLog(
+        account_id=None,
+        api_key_id=api_key_id,
+        request_id=req_id,
+        model="gpt-5.1",
+        input_tokens=10,
+        output_tokens=5,
+        status="success",
+        request_kind=request_kind,
+        deleted_at=deleted_at,
+        requested_at=requested_at,
+    )
+
+
+@pytest.mark.asyncio
+async def test_dashboard_overview_api_key_usage_ranks_by_latest_qualifying_request(
+    async_client,
+    db_setup,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from app.modules.accounts.usage_time_rollup import run_hourly_fold_pass
+
+    fixed_now = datetime(2026, 4, 15, 10, 45, 0)
+    monkeypatch.setattr("app.modules.dashboard.service.utcnow", lambda: fixed_now)
+
+    async with SessionLocal() as session:
+        busy_ids = [f"busy_{i:02d}" for i in range(25)]
+        session.add_all(
+            [
+                ApiKey(id=key_id, name=key_id, key_hash=f"h_{key_id}", key_prefix=key_id[:6], is_active=True)
+                for key_id in busy_ids
+            ]
+            + [ApiKey(id="fresh", name="Fresh", key_hash="h_fresh", key_prefix="fresh", is_active=True)]
+        )
+        await session.flush()
+        logs: list[RequestLog] = []
+        for i, key_id in enumerate(busy_ids):
+            # busy_00 is the most recent busy key; busy_01/busy_02 tie on their latest request.
+            last = fixed_now - timedelta(hours=5, minutes=5 * (1 if i == 2 else i))
+            count = 4 if i == 2 else 3
+            logs.extend(_recency_log(f"{key_id}_{n}", key_id, last - timedelta(minutes=n)) for n in range(count))
+        # A newer warmup and a newer soft-deleted request must not promote busy_23.
+        logs.append(_recency_log("busy_23_warm", "busy_23", fixed_now - timedelta(minutes=1), request_kind="warmup"))
+        logs.append(
+            _recency_log(
+                "busy_23_del", "busy_23", fixed_now - timedelta(minutes=2), deleted_at=fixed_now - timedelta(minutes=1)
+            )
+        )
+        logs.append(_recency_log("fresh_0", "fresh", fixed_now - timedelta(minutes=10)))
+        session.add_all(logs)
+        await session.commit()
+
+    before = await async_client.get("/api/dashboard/overview", params={"weeklyPace": "false", "apiKeyWindow": "8h"})
+    assert before.status_code == 200
+    usage = before.json()["apiKeyUsage"]
+    assert usage["usedKeyCount"] == 26
+    ids = [row["apiKeyId"] for row in usage["rows"]]
+    assert len(ids) == 25
+    assert ids[0] == "fresh"
+    assert usage["rows"][0]["requestCount"] == 1
+    assert usage["rows"][0]["lastRequestAt"] == "2026-04-15T10:35:00Z"
+    assert ids[1:4] == ["busy_00", "busy_02", "busy_01"]
+    assert ids[-1] == "busy_23"
+    assert "busy_24" not in ids
+
+    await run_hourly_fold_pass(now=fixed_now)
+    after = await async_client.get("/api/dashboard/overview", params={"weeklyPace": "false", "apiKeyWindow": "8h"})
+    assert after.status_code == 200
+    assert after.json()["apiKeyUsage"] == usage
+
+
+@pytest.mark.asyncio
+async def test_dashboard_overview_api_key_usage_drops_key_without_qualifying_raw_request(
+    async_client,
+    db_setup,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from sqlalchemy import update
+
+    from app.modules.accounts.usage_time_rollup import run_hourly_fold_pass
+
+    fixed_now = datetime(2026, 4, 15, 10, 45, 0)
+    monkeypatch.setattr("app.modules.dashboard.service.utcnow", lambda: fixed_now)
+
+    async with SessionLocal() as session:
+        session.add_all(
+            [
+                ApiKey(id="drained", name="Drained", key_hash="h_drained", key_prefix="drain", is_active=True),
+                ApiKey(id="live", name="Live", key_hash="h_live", key_prefix="live", is_active=True),
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
+                _recency_log("drained_0", "drained", fixed_now - timedelta(hours=5)),
+                _recency_log("drained_1", "drained", fixed_now - timedelta(hours=5, minutes=10)),
+                _recency_log("live_0", "live", fixed_now - timedelta(hours=5)),
+            ]
+        )
+        await session.commit()
+
+    await run_hourly_fold_pass(now=fixed_now)
+
+    # A committed account-deletion chunk soft-deletes raw rows before the rollups are finalized.
+    async with SessionLocal() as session:
+        await session.execute(update(RequestLog).where(RequestLog.api_key_id == "drained").values(deleted_at=fixed_now))
+        await session.commit()
+
+    resp = await async_client.get("/api/dashboard/overview", params={"weeklyPace": "false", "apiKeyWindow": "8h"})
+    assert resp.status_code == 200
+    usage = resp.json()["apiKeyUsage"]
+    assert usage["usedKeyCount"] == 1
+    assert [row["apiKeyId"] for row in usage["rows"]] == ["live"]
+    assert usage["rows"][0]["lastRequestAt"] == "2026-04-15T05:45:00Z"

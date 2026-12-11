@@ -1010,6 +1010,7 @@ async def test_dashboard_overview_api_key_usage_rollup_parity(async_client, db_s
         "errorCount": 1,
         "totalTokens": 390,
         "cachedInputTokens": 85,
+        "lastRequestAt": (fixed_now - timedelta(minutes=10)).isoformat() + "Z",
     }
     assert before_by_id["ku_par_null_cached"]["cachedInputTokens"] == 0
     assert before_by_id["ku_par_neg_total"] == {
@@ -1019,6 +1020,7 @@ async def test_dashboard_overview_api_key_usage_rollup_parity(async_client, db_s
         "errorCount": 0,
         "totalTokens": 0,
         "cachedInputTokens": 0,
+        "lastRequestAt": (fixed_now - timedelta(minutes=22)).isoformat() + "Z",
     }
     assert before_by_id[sentinel_key_id]["requestCount"] == 2
     assert before_by_id[sentinel_key_id]["cachedInputTokens"] == 20

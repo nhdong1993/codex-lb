@@ -248,6 +248,7 @@ class DashboardService:
                         error_count=row.error_count,
                         total_tokens=row.total_tokens,
                         cached_input_tokens=row.cached_input_tokens,
+                        last_request_at=row.last_request_at,
                     )
                     for row in key_usage_rows
                 ],
