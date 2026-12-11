@@ -378,6 +378,7 @@ describe("DashboardOverviewPage", () => {
       row("open", []),
       row("edge", [limit(4, "total_tokens", "daily", 896, 1_000)]),
       row("warm", [limit(5, "total_tokens", "weekly", 696, 1_000)]),
+      row("exact", [limit(6, "total_tokens", "daily", 58, 100)]),
     ];
     server.use(
       http.get("/api/dashboard/overview", () =>
@@ -389,12 +390,12 @@ describe("DashboardOverviewPage", () => {
     renderWithProviders(<App />);
 
     const keysSection = await screen.findByRole("region", { name: "API keys in use" });
-    await waitFor(() => expect(within(keysSection).getAllByRole("listitem")).toHaveLength(5));
+    await waitFor(() => expect(within(keysSection).getAllByRole("listitem")).toHaveLength(6));
     const header = within(keysSection).getByTestId("api-keys-columns");
     for (const label of ["Key", "Last used", "Requests", "Tokens", "Errors", "Limit"]) {
       expect(within(header).getByText(label)).toBeInTheDocument();
     }
-    const [hot, tiny, open, edge, warm] = within(keysSection).getAllByRole("listitem");
+    const [hot, tiny, open, edge, warm, exact] = within(keysSection).getAllByRole("listitem");
     expect(within(hot).getByText("1.23K")).toBeInTheDocument();
     expect(within(hot).getByText("4.64M")).toBeInTheDocument();
     expect(within(hot).getByText("3")).toBeInTheDocument();
@@ -403,7 +404,10 @@ describe("DashboardOverviewPage", () => {
     const hotLimit = within(hot).getByRole("button", { name: /95%/ });
     expect(hotLimit).toHaveTextContent("Daily");
     expect(hotLimit).toHaveAttribute("aria-expanded", "false");
-    expect(within(hot).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "95");
+    expect(within(hot).getByRole("progressbar", { name: "hot-name limit usage (Daily)" })).toHaveAttribute(
+      "aria-valuenow",
+      "95",
+    );
     expect(within(hot).queryByText(/gpt-5\.1/)).not.toBeInTheDocument();
     await user.click(hotLimit);
     expect(hotLimit).toHaveAttribute("aria-expanded", "true");
@@ -425,6 +429,8 @@ describe("DashboardOverviewPage", () => {
     expect(barFill(within(keysSection).getAllByRole("listitem")[0])).toHaveClass("bg-red-500");
     expect(within(warm).getByRole("button", { name: /69%/ })).toBeInTheDocument();
     expect(barFill(warm)).toHaveClass("bg-primary");
+    // Whole percentages stay exact: 58/100 is 58%, not 57%.
+    expect(within(exact).getByRole("button", { name: /58%/ })).toBeInTheDocument();
   });
 
   it("renders compact API key chips with 30m/1h/4h/8h selector, local expand to top 25, and model-source reasoning without adding endpoints", async () => {
