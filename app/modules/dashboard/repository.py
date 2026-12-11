@@ -13,6 +13,7 @@ from app.db.models import (
     Account,
     AccountLimitWarmup,
     ApiKey,
+    ApiKeyLimit,
     DashboardSettings,
     RequestLog,
     UsageHistory,
@@ -186,6 +187,12 @@ class DashboardRepository:
         limit: int = 25,
     ) -> tuple[int, list[ApiKeyUsageAggregateRow]]:
         return await aggregate_api_key_usage_window(self._session, since, until, limit=limit)
+
+    async def api_key_limits_for(self, api_key_ids: list[str]) -> list[ApiKeyLimit]:
+        result = await self._session.execute(
+            select(ApiKeyLimit).where(ApiKeyLimit.api_key_id.in_(api_key_ids)).order_by(ApiKeyLimit.id)
+        )
+        return list(result.scalars().all())
 
     async def top_api_key_attribution_since(
         self,

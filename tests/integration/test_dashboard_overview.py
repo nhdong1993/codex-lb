@@ -1886,6 +1886,7 @@ async def test_dashboard_overview_api_key_usage_top_25_ordering_filters_and_time
         "totalTokens",
         "cachedInputTokens",
         "lastRequestAt",
+        "limits",
     }
 
     assert rows_8h[0] == {
@@ -1896,6 +1897,7 @@ async def test_dashboard_overview_api_key_usage_top_25_ordering_filters_and_time
         "totalTokens": 210,
         "cachedInputTokens": 30,
         "lastRequestAt": "2026-04-15T10:35:00Z",
+        "limits": [],
     }
     assert [r["apiKeyId"] for r in rows_8h[1:5]] == [
         "key_02_tie_high_tok",
@@ -1914,6 +1916,7 @@ async def test_dashboard_overview_api_key_usage_top_25_ordering_filters_and_time
         "totalTokens": 75,
         "cachedInputTokens": 5,
         "lastRequestAt": "2026-04-15T07:30:00Z",
+        "limits": [],
     }
     assert "deleted_key_missing" not in by_id_8h
     assert "key_27_old_30d" not in by_id_8h
@@ -2048,6 +2051,7 @@ async def test_dashboard_overview_e2e_model_source_request_appears_in_logs_and_k
                 "errorCount": 0,
                 "totalTokens": 65,
                 "cachedInputTokens": 8,
+                "limits": [],
             }
         ],
     }
@@ -2257,6 +2261,7 @@ async def test_dashboard_overview_api_key_usage_clamps_negative_cached_and_total
                 "totalTokens": 320,
                 "cachedInputTokens": 100,
                 "lastRequestAt": "2026-05-11T14:15:00Z",
+                "limits": [],
             },
             {
                 "apiKeyId": "ku_ctrl_total",
@@ -2266,6 +2271,7 @@ async def test_dashboard_overview_api_key_usage_clamps_negative_cached_and_total
                 "totalTokens": 4,
                 "cachedInputTokens": 0,
                 "lastRequestAt": "2026-05-11T08:30:00Z",
+                "limits": [],
             },
             {
                 "apiKeyId": "ku_neg_total",
@@ -2275,6 +2281,7 @@ async def test_dashboard_overview_api_key_usage_clamps_negative_cached_and_total
                 "totalTokens": 0,
                 "cachedInputTokens": 0,
                 "lastRequestAt": "2026-05-11T08:30:00Z",
+                "limits": [],
             },
         ],
     }
@@ -2407,3 +2414,98 @@ async def test_dashboard_overview_api_key_usage_drops_key_without_qualifying_raw
     assert usage["usedKeyCount"] == 1
     assert [row["apiKeyId"] for row in usage["rows"]] == ["live"]
     assert usage["rows"][0]["lastRequestAt"] == "2026-04-15T05:45:00Z"
+
+
+async def _overview_with_limit_selects(async_client, params: dict[str, str]) -> tuple[dict, int]:
+    from sqlalchemy import event
+
+    from app.db.session import engine
+
+    statements: list[str] = []
+
+    def _capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", _capture)
+    try:
+        response = await async_client.get("/api/dashboard/overview", params=params)
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", _capture)
+    assert response.status_code == 200, response.text
+    limit_selects = [s for s in statements if s.lstrip().upper().startswith("SELECT") and "api_key_limits" in s]
+    return response.json(), len(limit_selects)
+
+
+@pytest.mark.asyncio
+async def test_dashboard_overview_api_key_usage_rows_carry_limits(
+    async_client,
+    db_setup,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from sqlalchemy import select
+
+    from app.db.models import ApiKeyLimit, LimitType, LimitWindow
+
+    fixed_now = datetime(2026, 4, 15, 10, 45, 0)
+    monkeypatch.setattr("app.modules.dashboard.service.utcnow", lambda: fixed_now)
+    params = {"weeklyPace": "false", "apiKeyWindow": "1h"}
+
+    # No traffic: the limits table is never read.
+    payload, limit_selects = await _overview_with_limit_selects(async_client, params)
+    assert payload["apiKeyUsage"]["rows"] == []
+    assert limit_selects == 0
+
+    def _limit(key_id: str, window: LimitWindow, current: int, reset_at: datetime, model: str | None = None):
+        return ApiKeyLimit(
+            api_key_id=key_id,
+            limit_type=LimitType.TOTAL_TOKENS,
+            limit_window=window,
+            max_value=100,
+            current_value=current,
+            model_filter=model,
+            reset_at=reset_at,
+        )
+
+    async with SessionLocal() as session:
+        session.add_all(
+            [
+                ApiKey(id="limited", name="Limited", key_hash="h_limited", key_prefix="limit", is_active=True),
+                ApiKey(id="filtered", name="Filtered", key_hash="h_filtered", key_prefix="filte", is_active=True),
+                ApiKey(id="open", name="Open", key_hash="h_open", key_prefix="open0", is_active=True),
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
+                _limit("limited", LimitWindow.DAILY, 95, fixed_now + timedelta(hours=3)),
+                _limit("limited", LimitWindow.WEEKLY, 70, fixed_now - timedelta(seconds=1)),
+                _limit("filtered", LimitWindow.DAILY, 60, fixed_now, model="model-alpha"),
+                _limit("filtered", LimitWindow.DAILY, 10, fixed_now + timedelta(seconds=1), model="model-beta"),
+                _recency_log("limited_0", "limited", fixed_now - timedelta(minutes=1)),
+                _recency_log("filtered_0", "filtered", fixed_now - timedelta(minutes=2)),
+                _recency_log("open_0", "open", fixed_now - timedelta(minutes=3)),
+            ]
+        )
+        await session.commit()
+
+    payload, limit_selects = await _overview_with_limit_selects(async_client, params)
+    assert limit_selects == 1
+    rows = {row["apiKeyId"]: row for row in payload["apiKeyUsage"]["rows"]}
+    assert list(rows) == ["limited", "filtered", "open"]
+
+    def _summary(row: dict) -> set[tuple]:
+        return {(r["limitWindow"], r["modelFilter"], r["currentValue"], r["maxValue"]) for r in row["limits"]}
+
+    # Weekly window expired one second ago: reported as reset without touching the row.
+    assert _summary(rows["limited"]) == {("daily", None, 95, 100), ("weekly", None, 0, 100)}
+    # resetAt equal to and after now: the stored counter stands.
+    assert _summary(rows["filtered"]) == {("daily", "model-alpha", 60, 100), ("daily", "model-beta", 10, 100)}
+    assert rows["open"]["limits"] == []
+    limited_daily = next(r for r in rows["limited"]["limits"] if r["limitWindow"] == "daily")
+    assert limited_daily["limitType"] == "total_tokens"
+    assert limited_daily["resetAt"] == "2026-04-15T13:45:00Z"
+
+    async with SessionLocal() as session:
+        stored = (await session.execute(select(ApiKeyLimit).where(ApiKeyLimit.api_key_id == "limited"))).scalars().all()
+        assert sorted(limit.current_value for limit in stored) == [70, 95]
+        assert fixed_now - timedelta(seconds=1) in {limit.reset_at for limit in stored}

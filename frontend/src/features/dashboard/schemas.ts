@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { AccountAdditionalQuotaSchema, AccountSummarySchema } from "@/features/accounts/schemas";
 import type { AccountSummary } from "@/features/accounts/schemas";
+import { LimitRuleSchema } from "@/features/api-keys/schemas";
 
 export { AccountAdditionalQuotaSchema, AccountSummarySchema };
 export type { AccountSummary };
@@ -181,6 +182,7 @@ export const DashboardApiKeyUsageRowSchema = z.object({
   cachedInputTokens: z.number().int().nonnegative(),
   // Optional: older backends omit it, and the whole overview payload must still parse.
   lastRequestAt: z.iso.datetime({ offset: true }).optional(),
+  limits: z.array(LimitRuleSchema).optional(),
 });
 
 export const DashboardApiKeyUsageSummarySchema = z.object({

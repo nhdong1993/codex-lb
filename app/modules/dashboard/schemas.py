@@ -6,6 +6,7 @@ from typing import List, Literal
 from pydantic import Field
 
 from app.modules.accounts.schemas import AccountSummary
+from app.modules.api_keys.schemas import LimitRuleResponse
 from app.modules.shared.schemas import DashboardModel
 from app.modules.usage.schemas import MetricsTrends, UsageWindow, UsageWindowResponse
 
@@ -152,6 +153,7 @@ class DashboardApiKeyUsageRow(DashboardModel):
     total_tokens: int
     cached_input_tokens: int
     last_request_at: datetime
+    limits: list[LimitRuleResponse] = Field(default_factory=list)
 
 
 class DashboardApiKeyUsageSummary(DashboardModel):

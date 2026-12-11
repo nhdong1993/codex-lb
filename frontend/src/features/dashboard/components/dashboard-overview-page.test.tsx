@@ -4,6 +4,7 @@ import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "@/App";
+import type { LimitType, LimitWindowType } from "@/features/api-keys/schemas";
 import { useDashboardPreferencesStore } from "@/hooks/use-dashboard-preferences";
 import { usePrivacyStore } from "@/hooks/use-privacy";
 import {
@@ -116,7 +117,7 @@ describe("DashboardOverviewPage", () => {
     await waitFor(() => expect(items()).toHaveLength(4));
     expect(names()).toEqual(["alpha-name", "beta-name", "skewed-name", "legacy-name"]);
     // Keyboard users can reach and scroll the bounded list in every browser.
-    expect(within(keysSection).getByRole("list")).toHaveAttribute("tabindex", "0");
+    expect(within(keysSection).getByTestId("api-keys-scroll")).toHaveAttribute("tabindex", "0");
     expect(within(items()[0]).getByText("5m ago")).toBeInTheDocument();
     expect(within(items()[1]).getByText("2h ago")).toBeInTheDocument();
     expect(within(items()[2]).getByText("just now")).toBeInTheDocument();
@@ -161,7 +162,7 @@ describe("DashboardOverviewPage", () => {
 
     const keysSection = await screen.findByRole("region", { name: "API keys in use" });
     expect(await within(keysSection).findByText("hour-key-01")).toBeInTheDocument();
-    expect(within(keysSection).getByText("5 err")).toBeInTheDocument();
+    expect(within(within(keysSection).getAllByRole("listitem")[0]).getByText("5")).toBeInTheDocument();
     expect(within(keysSection).getAllByRole("listitem")).toHaveLength(12);
     await user.click(within(keysSection).getByRole("button", { name: "Show +13 more" }));
     expect(within(keysSection).getAllByRole("listitem")).toHaveLength(25);
@@ -238,6 +239,98 @@ describe("DashboardOverviewPage", () => {
     fail8h = false;
     await user.click(within(windowGroup).getByRole("button", { name: "8h" }));
     expect(await within(keysSection).findByText("eight-hour-recovered")).toBeInTheDocument();
+  });
+
+  it("shows API keys in columns with a limit progress cell whose details open by click or Enter", async () => {
+    const user = userEvent.setup({ delay: null });
+    const limit = (
+      id: number,
+      limitType: LimitType,
+      limitWindow: LimitWindowType,
+      currentValue: number,
+      maxValue: number,
+      modelFilter: string | null = null,
+    ) => ({
+      id,
+      limitType,
+      limitWindow,
+      currentValue,
+      maxValue,
+      modelFilter,
+      resetAt: "2026-12-31T00:00:00Z",
+    });
+    const row = (apiKeyId: string, limits: ReturnType<typeof limit>[]) => ({
+      apiKeyId,
+      name: `${apiKeyId}-name`,
+      requestCount: 1_234,
+      errorCount: apiKeyId === "hot" ? 3 : 0,
+      totalTokens: 4_640_000,
+      cachedInputTokens: 0,
+      lastRequestAt: new Date(Date.now() - 5 * 60_000).toISOString(),
+      limits,
+    });
+    const rows = [
+      row("hot", [
+        limit(1, "total_tokens", "weekly", 40, 100),
+        limit(2, "total_tokens", "daily", 95, 100, "gpt-5.1"),
+      ]),
+      row("tiny", [limit(3, "cost_usd", "daily", 19, 20)]),
+      row("open", []),
+      row("edge", [limit(4, "total_tokens", "daily", 896, 1_000)]),
+      row("warm", [limit(5, "total_tokens", "weekly", 696, 1_000)]),
+      row("exact", [limit(6, "total_tokens", "daily", 58, 100)]),
+    ];
+    server.use(
+      http.get("/api/dashboard/overview", () =>
+        HttpResponse.json(createDashboardOverview({ apiKeyUsage: { window: "1h", usedKeyCount: rows.length, rows } })),
+      ),
+    );
+
+    window.history.pushState({}, "", "/dashboard/overview");
+    renderWithProviders(<App />);
+
+    const keysSection = await screen.findByRole("region", { name: "API keys in use" });
+    await waitFor(() => expect(within(keysSection).getAllByRole("listitem")).toHaveLength(6));
+    const header = within(keysSection).getByTestId("api-keys-columns");
+    for (const label of ["Key", "Last used", "Requests", "Tokens", "Errors", "Limit"]) {
+      expect(within(header).getByText(label)).toBeInTheDocument();
+    }
+    const [hot, tiny, open, edge, warm, exact] = within(keysSection).getAllByRole("listitem");
+    expect(within(hot).getByText("1.23K")).toBeInTheDocument();
+    expect(within(hot).getByText("4.64M")).toBeInTheDocument();
+    expect(within(hot).getByText("3")).toBeInTheDocument();
+
+    // The worst rule (95% daily) drives the bar; details stay hidden until opened.
+    const hotLimit = within(hot).getByRole("button", { name: /95%/ });
+    expect(hotLimit).toHaveTextContent("Daily");
+    expect(hotLimit).toHaveAttribute("aria-expanded", "false");
+    expect(within(hot).getByRole("progressbar", { name: "hot-name limit usage (Daily)" })).toHaveAttribute(
+      "aria-valuenow",
+      "95",
+    );
+    expect(within(hot).queryByText(/gpt-5\.1/)).not.toBeInTheDocument();
+    await user.click(hotLimit);
+    expect(hotLimit).toHaveAttribute("aria-expanded", "true");
+    expect(within(hot).getByText(/Daily · gpt-5\.1: 95 \/ 100 \(95%\)/)).toBeInTheDocument();
+    expect(within(hot).getByText(/Weekly: 40 \/ 100 \(40%\)/)).toBeInTheDocument();
+
+    const tinyLimit = within(tiny).getByRole("button", { name: /95%/ });
+    tinyLimit.focus();
+    await user.keyboard("{Enter}");
+    expect(within(tiny).getByText(/\$0\.000019 \/ \$0\.00002/)).toBeInTheDocument();
+
+    expect(within(open).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(open).getByText("—")).toBeInTheDocument();
+
+    // Colors follow the raw ratio: 89.6% stays orange and 69.6% stays primary; labels never round up.
+    const barFill = (item: HTMLElement) => within(item).getByRole("progressbar").firstElementChild as HTMLElement;
+    expect(within(edge).getByRole("button", { name: /89%/ })).toBeInTheDocument();
+    expect(barFill(edge)).toHaveClass("bg-orange-500");
+    expect(barFill(within(keysSection).getAllByRole("listitem")[0])).toHaveClass("bg-red-500");
+    expect(within(warm).getByRole("button", { name: /69%/ })).toBeInTheDocument();
+    expect(barFill(warm)).toHaveClass("bg-primary");
+    // Whole percentages stay exact: 58/100 is 58%, not 57%.
+    expect(within(exact).getByRole("button", { name: /58%/ })).toBeInTheDocument();
   });
 
   it("writes the timeframe to the URL and refetches the overview for it", async () => {
