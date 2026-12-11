@@ -4,6 +4,9 @@ import { HttpResponse, http } from "msw";
 import { createElement, type PropsWithChildren } from "react";
 import { describe, expect, it } from "vitest";
 
+import type { ApiKeyUsageWindow } from "@/features/dashboard/schemas";
+import { createDashboardOverview } from "@/test/mocks/factories";
+
 import { useDashboard, useDashboardProjections } from "@/features/dashboard/hooks/use-dashboard";
 import { server } from "@/test/mocks/server";
 import { useDashboardPreferencesStore } from "@/hooks/use-dashboard-preferences";
@@ -141,5 +144,47 @@ describe("useDashboard", () => {
     });
 
     await waitFor(() => expect(result.current.isError).toBe(true));
+  });
+});
+
+describe("useDashboard API key window", () => {
+  it("keeps data only across API key window changes and aborts the abandoned window request", async () => {
+    const signals = new Map<string, AbortSignal>();
+    let release8h = () => {};
+    server.use(
+      http.get("/api/dashboard/overview", async ({ request }) => {
+        const url = new URL(request.url);
+        const win = url.searchParams.get("apiKeyWindow") ?? "1h";
+        signals.set(`${url.searchParams.get("weeklyPace") ?? "true"}:${win}`, request.signal);
+        if (win === "8h") {
+          await new Promise<void>((resolve) => {
+            release8h = resolve;
+          });
+        }
+        return HttpResponse.json(createDashboardOverview());
+      }),
+    );
+    const queryClient = createTestQueryClient();
+    const { result, rerender } = renderHook(
+      ({ weeklyPace, apiKeyWindow }: { weeklyPace: boolean; apiKeyWindow: ApiKeyUsageWindow }) =>
+        useDashboard("7d", { weeklyPace, apiKeyWindow }),
+      { wrapper: createWrapper(queryClient), initialProps: { weeklyPace: false, apiKeyWindow: "1h" } },
+    );
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    // Same mode, other window: the previous overview stays on screen as placeholder data.
+    rerender({ weeklyPace: false, apiKeyWindow: "8h" });
+    await waitFor(() => expect(signals.has("false:8h")).toBe(true));
+    expect(result.current.isPlaceholderData).toBe(true);
+
+    // Leaving the pending window aborts its request.
+    rerender({ weeklyPace: false, apiKeyWindow: "4h" });
+    await waitFor(() => expect(signals.get("false:8h")?.aborted).toBe(true));
+    release8h();
+    await waitFor(() => expect(result.current.isPlaceholderData).toBe(false));
+
+    // Lite to full mode never reuses lite data, which omits the weekly pace.
+    rerender({ weeklyPace: true, apiKeyWindow: "4h" });
+    expect(result.current.isPlaceholderData).toBe(false);
   });
 });

@@ -10,6 +10,7 @@ from app.modules.shared.schemas import DashboardModel
 from app.modules.usage.schemas import MetricsTrends, UsageWindow, UsageWindowResponse
 
 DashboardOverviewTimeframeKey = Literal["1d", "7d", "30d"]
+DashboardApiKeyUsageWindowKey = Literal["30m", "1h", "4h", "8h"]
 
 
 class DashboardModelEntry(DashboardModel):
@@ -143,6 +144,22 @@ class WeeklyCreditPaceResponse(DashboardModel):
     confidence: WeeklyCreditPaceConfidence = "low"
 
 
+class DashboardApiKeyUsageRow(DashboardModel):
+    api_key_id: str
+    name: str
+    request_count: int
+    error_count: int
+    total_tokens: int
+    cached_input_tokens: int
+    last_request_at: datetime
+
+
+class DashboardApiKeyUsageSummary(DashboardModel):
+    window: DashboardApiKeyUsageWindowKey = "1h"
+    used_key_count: int
+    rows: list[DashboardApiKeyUsageRow] = Field(default_factory=list)
+
+
 class DashboardOverviewResponse(DashboardModel):
     last_sync_at: datetime | None = None
     timeframe: DashboardOverviewTimeframe
@@ -153,6 +170,7 @@ class DashboardOverviewResponse(DashboardModel):
     depletion_primary: DepletionResponse | None = None
     depletion_secondary: DepletionResponse | None = None
     weekly_credit_pace: WeeklyCreditPaceResponse | None = None
+    api_key_usage: DashboardApiKeyUsageSummary | None = None
 
 
 class DashboardProjectionsResponse(DashboardModel):

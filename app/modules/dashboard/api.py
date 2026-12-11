@@ -8,6 +8,7 @@ from app.core.openai.model_registry import get_model_registry, is_public_model
 from app.db.session import detach_session_objects, get_background_session
 from app.dependencies import DashboardContext, get_dashboard_context
 from app.modules.dashboard.schemas import (
+    DashboardApiKeyUsageWindowKey,
     DashboardModelEntry,
     DashboardModelsResponse,
     DashboardOverviewResponse,
@@ -28,9 +29,16 @@ router = APIRouter(
 async def get_overview(
     timeframe: DashboardOverviewTimeframeKey = Query("7d"),
     weekly_pace: bool = Query(True, alias="weeklyPace"),
+    api_key_window: DashboardApiKeyUsageWindowKey = Query("1h", alias="apiKeyWindow"),
     context: DashboardContext = Depends(get_dashboard_context),
 ) -> DashboardOverviewResponse:
-    return await context.service.get_overview(timeframe, include_weekly_pace=weekly_pace)
+    # The fork has a single dashboard role: every signed-in session sees API key usage.
+    return await context.service.get_overview(
+        timeframe,
+        include_weekly_pace=weekly_pace,
+        include_api_key_usage=True,
+        api_key_window=api_key_window,
+    )
 
 
 @router.get("/dashboard/projections", response_model=DashboardProjectionsResponse)

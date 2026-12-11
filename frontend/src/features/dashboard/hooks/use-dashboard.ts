@@ -3,7 +3,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { reconcileDashboardQuery, resetReconciliationGeneration } from "@/features/accounts/reset-reconciliation";
 import { getDashboardOverview, getDashboardProjections } from "@/features/dashboard/api";
 import {
+  DEFAULT_API_KEY_USAGE_WINDOW,
   DEFAULT_OVERVIEW_TIMEFRAME,
+  type ApiKeyUsageWindow,
   type OverviewTimeframe,
 } from "@/features/dashboard/schemas";
 import { useDashboardPreferencesStore } from "@/hooks/use-dashboard-preferences";
@@ -13,15 +15,36 @@ const WITHOUT_WEEKLY_PACE_REFETCH_MS = 60_000;
 
 export function useDashboard(
   timeframe: OverviewTimeframe = DEFAULT_OVERVIEW_TIMEFRAME,
-  { weeklyPace = true }: { weeklyPace?: boolean } = {},
+  {
+    weeklyPace = true,
+    apiKeyWindow = DEFAULT_API_KEY_USAGE_WINDOW,
+  }: { weeklyPace?: boolean; apiKeyWindow?: ApiKeyUsageWindow } = {},
 ) {
   const queryClient = useQueryClient();
   const refreshSeconds = useDashboardPreferencesStore((state) => state.refreshSeconds);
+  // The default window keeps the existing keys, so other readers of the overview share this cache entry.
+  const baseKey = weeklyPace ? ["dashboard", "overview", timeframe] : ["dashboard", "overview", timeframe, "without-weekly-pace"];
+  const queryKey = apiKeyWindow === DEFAULT_API_KEY_USAGE_WINDOW ? baseKey : [...baseKey, "api-key-window", apiKeyWindow];
   return useQuery({
-    queryKey: weeklyPace ? ["dashboard", "overview", timeframe] : ["dashboard", "overview", timeframe, "without-weekly-pace"],
-    queryFn: async () => {
+    queryKey,
+    queryFn: async ({ signal }) => {
       const generation = resetReconciliationGeneration(queryClient);
-      return reconcileDashboardQuery(queryClient, await getDashboardOverview({ timeframe, weeklyPace }), generation);
+      return reconcileDashboardQuery(
+        queryClient,
+        await getDashboardOverview({ timeframe, weeklyPace, apiKeyWindow }, { signal }),
+        generation,
+      );
+    },
+    // Keep the page on screen only while the API key window changes (same timeframe and weekly-pace mode).
+    placeholderData: (previousData, previousQuery) => {
+      const previousKey = previousQuery?.queryKey;
+      if (!previousKey) {
+        return undefined;
+      }
+      const previousBase = previousKey.at(-2) === "api-key-window" ? previousKey.slice(0, -2) : previousKey;
+      return previousBase.length === baseKey.length && baseKey.every((part, index) => previousBase[index] === part)
+        ? previousData
+        : undefined;
     },
     refetchInterval: weeklyPace ? refreshSeconds * 1_000 : WITHOUT_WEEKLY_PACE_REFETCH_MS,
     refetchIntervalInBackground: false,

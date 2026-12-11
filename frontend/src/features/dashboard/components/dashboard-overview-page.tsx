@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { RefreshCw, Users } from "lucide-react";
+import { KeyRound, RefreshCw, Users } from "lucide-react";
 import { lazy, Suspense, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -36,9 +36,14 @@ import {
   type RequestStatusFilter,
 } from "@/features/dashboard/overview";
 import {
+  DEFAULT_API_KEY_USAGE_WINDOW,
   DEFAULT_OVERVIEW_TIMEFRAME,
+  parseApiKeyUsageWindow,
   parseOverviewTimeframe,
   type AccountSummary,
+  type ApiKeyUsageWindow,
+  type DashboardApiKeyUsageSummary,
+  type DashboardOverview,
   type OverviewTimeframe,
 } from "@/features/dashboard/schemas";
 import { buildDashboardView, formatCompactElapsed, type DashboardStat } from "@/features/dashboard/utils";
@@ -67,8 +72,15 @@ const TIMEFRAMES: { value: OverviewTimeframe; label: string }[] = [
   { value: "7d", label: "7d" },
   { value: "30d", label: "30d" },
 ];
+const API_KEY_WINDOWS: { value: ApiKeyUsageWindow; label: string }[] = [
+  { value: "30m", label: "30m" },
+  { value: "1h", label: "1h" },
+  { value: "4h", label: "4h" },
+  { value: "8h", label: "8h" },
+];
 // Same first page as the Dashboard request log.
 const REQUEST_PAGE_SIZE = 25;
+const API_KEYS_COLLAPSED_LIMIT = 12;
 const LARGE_GROUP_SIZE = 100;
 const ALL_PLANS = "__all__";
 
@@ -97,13 +109,27 @@ export function DashboardOverviewPage() {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const timeframe = parseOverviewTimeframe(searchParams.get("overviewTimeframe"));
-  const dashboardQuery = useDashboard(timeframe, { weeklyPace: false });
+  const apiKeyWindow = parseApiKeyUsageWindow(searchParams.get("apiKeyWindow"));
+  const dashboardQuery = useDashboard(timeframe, { weeklyPace: false, apiKeyWindow });
   const isDark = useThemeStore((state) => state.theme === "dark");
-  const overview = dashboardQuery.data;
+  const error = getErrorMessageOrNull(dashboardQuery.error);
+  // A failed API key window switch keeps the last overview of the same timeframe, so the selector stays usable.
+  const [lastLoadedOverview, setLastLoadedOverview] = useState<{ timeframe: OverviewTimeframe; data: DashboardOverview } | null>(
+    null,
+  );
+  if (dashboardQuery.data && !dashboardQuery.isPlaceholderData) {
+    if (lastLoadedOverview?.timeframe !== timeframe || lastLoadedOverview.data !== dashboardQuery.data) {
+      setLastLoadedOverview({ timeframe, data: dashboardQuery.data });
+    }
+  } else if (lastLoadedOverview !== null && lastLoadedOverview.timeframe !== timeframe) {
+    setLastLoadedOverview(null);
+  }
+  const retainedOverview =
+    !dashboardQuery.data && error && lastLoadedOverview?.timeframe === timeframe ? lastLoadedOverview.data : null;
+  const overview = dashboardQuery.data ?? retainedOverview;
   // The stat labels are translated inside the builder; the language is part of the input.
   void i18n.resolvedLanguage;
   const stats = overview ? buildDashboardView(overview, [], { isDark, showAccountBurnrate: false, weeklyPace: false }).stats : null;
-  const error = getErrorMessageOrNull(dashboardQuery.error);
 
   const handleTimeframeChange = (next: OverviewTimeframe) => {
     const params = new URLSearchParams(searchParams);
@@ -115,12 +141,22 @@ export function DashboardOverviewPage() {
     setSearchParams(params);
   };
 
+  const handleApiKeyWindowChange = (next: ApiKeyUsageWindow) => {
+    const params = new URLSearchParams(searchParams);
+    if (next === DEFAULT_API_KEY_USAGE_WINDOW) {
+      params.delete("apiKeyWindow");
+    } else {
+      params.set("apiKeyWindow", next);
+    }
+    setSearchParams(params);
+  };
+
   return (
-    <div className="animate-fade-in-up space-y-8">
+    <div className="animate-fade-in-up space-y-5 sm:space-y-8">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">{t("dashboard.overview.title")}</h1>
-          <p className="mt-1 text-sm text-muted-foreground">{t("dashboard.overview.subtitle")}</p>
+          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{t("dashboard.overview.title")}</h1>
+          <p className="mt-1 hidden text-sm text-muted-foreground sm:block">{t("dashboard.overview.subtitle")}</p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           <DashboardViewTabs />
@@ -153,13 +189,13 @@ export function DashboardOverviewPage() {
           </Button>
         </div>
       ) : !overview || !stats ? (
-        <div data-testid="dashboard-overview-loading" className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div data-testid="dashboard-overview-loading" className="space-y-3 sm:space-y-4">
+          <div className="grid grid-cols-2 gap-2 sm:gap-3 xl:grid-cols-4">
             {[0, 1, 2, 3].map((index) => (
-              <Skeleton key={index} className="h-40 rounded-2xl" />
+              <Skeleton key={index} className="h-28 rounded-2xl sm:h-40" />
             ))}
           </div>
-          <Skeleton className="h-72 rounded-2xl" />
+          <Skeleton className="h-56 rounded-2xl sm:h-72" />
         </div>
       ) : (
         <>
@@ -172,9 +208,9 @@ export function DashboardOverviewPage() {
               </Button>
             </div>
           ) : null}
-          <section className="space-y-4" aria-labelledby="overview-activity">
+          <section className="space-y-3 sm:space-y-4" aria-labelledby="overview-activity">
             <SectionTitle id="overview-activity">{t("dashboard.overview.activityTitle")}</SectionTitle>
-            <div className={cn("grid gap-3 sm:grid-cols-2", stats.length >= 5 ? "xl:grid-cols-5" : "xl:grid-cols-4")}>
+            <div className={cn("grid grid-cols-2 gap-2 sm:gap-3", stats.length >= 5 ? "xl:grid-cols-5" : "xl:grid-cols-4")}>
               {stats.map((stat, index) => (
                 <StatCard key={stat.label} stat={stat} index={index} />
               ))}
@@ -187,6 +223,16 @@ export function DashboardOverviewPage() {
           </section>
 
           <AccountsSection accounts={overview.accounts} />
+
+          {overview.apiKeyUsage != null ? (
+            <ApiKeysUsageSection
+              summary={overview.apiKeyUsage}
+              apiKeyWindow={apiKeyWindow}
+              isUpdating={dashboardQuery.isPlaceholderData}
+              isStaleError={retainedOverview !== null}
+              onWindowChange={handleApiKeyWindowChange}
+            />
+          ) : null}
         </>
       )}
 
@@ -242,19 +288,19 @@ const COMPARISON_STYLES = {
 
 function StatCard({ stat, index }: { stat: DashboardStat; index: number }) {
   return (
-    <div className="flex min-w-0 flex-col rounded-2xl border bg-card p-4">
+    <div className="flex min-w-0 flex-col rounded-2xl border bg-card p-3 sm:p-4">
       <div className="flex items-start justify-between gap-2">
-        <span className="text-sm font-medium text-muted-foreground">{stat.label}</span>
+        <span className="text-xs font-medium text-muted-foreground sm:text-sm">{stat.label}</span>
         {stat.comparison ? (
           <span className={cn("shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums", COMPARISON_STYLES[stat.comparison.tone])}>
             {stat.comparison.text}
           </span>
         ) : null}
       </div>
-      <p className="mt-2 truncate text-3xl font-semibold tracking-tight tabular-nums" style={{ color: stat.trendColor }}>
+      <p className="mt-1 text-2xl font-semibold tracking-tight tabular-nums wrap-anywhere sm:mt-2 sm:truncate sm:text-3xl" style={{ color: stat.trendColor }}>
         {stat.value}
       </p>
-      {stat.meta ? <p className="mt-1 truncate text-xs text-muted-foreground">{stat.meta}</p> : null}
+      {stat.meta ? <p className="mt-1 break-words text-xs text-muted-foreground sm:truncate">{stat.meta}</p> : null}
       {stat.trend.length > 0 ? (
         <div className="mt-auto pt-2">
           <Suspense fallback={<div style={{ height: 40 }} />}>
@@ -282,7 +328,7 @@ function ActivityChart({ points, bucketSeconds, windowMinutes }: { points: Activ
   };
 
   return (
-    <div className="rounded-2xl border bg-card p-4 sm:p-5">
+    <div className="rounded-2xl border bg-card p-3 sm:p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-base font-semibold">{t("dashboard.overview.chart.title")}</h3>
@@ -307,7 +353,7 @@ function ActivityChart({ points, bucketSeconds, windowMinutes }: { points: Activ
           </li>
         ))}
       </ul>
-      <div className="mt-2 h-64">
+      <div className="mt-2 h-48 sm:h-64">
         <ResponsiveContainer width="100%" height="100%">
           <AreaChart data={points} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
@@ -360,7 +406,7 @@ function AccountsSection({ accounts }: { accounts: AccountSummary[] }) {
   };
 
   return (
-    <section className="space-y-4" aria-labelledby="overview-accounts">
+    <section className="space-y-3 sm:space-y-4" aria-labelledby="overview-accounts">
       <div className="flex flex-wrap items-center gap-3">
         <SectionTitle id="overview-accounts">{t("dashboard.overview.accounts.title")}</SectionTitle>
         <div className="h-px min-w-8 flex-1 bg-border" />
@@ -382,7 +428,7 @@ function AccountsSection({ accounts }: { accounts: AccountSummary[] }) {
       {!group ? (
         <EmptyState icon={Users} title={t("accounts.list.emptyTitle")} description={t("accounts.list.emptyDescription")} />
       ) : (
-        <div className={cn("grid gap-3", group.windows.length >= 3 ? "lg:grid-cols-2 xl:grid-cols-4" : "lg:grid-cols-3")}>
+        <div className={cn("grid gap-2 sm:gap-3", group.windows.length >= 3 ? "lg:grid-cols-2 xl:grid-cols-4" : "lg:grid-cols-3")}>
           <StatusTile accounts={groupAccounts} counts={group.statusCounts} total={group.total} distribution={distribution} />
           {group.windows.map((window) => (
             <QuotaTile key={window.key} window={window} accounts={groupAccounts} distribution={distribution} />
@@ -414,27 +460,27 @@ function StatusTile({
         .sort((a, b) => OVERVIEW_STATUS_ORDER.indexOf(a.status) - OVERVIEW_STATUS_ORDER.indexOf(b.status));
 
   return (
-    <div className="min-w-0 rounded-2xl border bg-card p-4 sm:p-5">
+    <div className="min-w-0 rounded-2xl border bg-card p-3 sm:p-5">
       <p className="text-sm font-medium text-muted-foreground">{t("dashboard.overview.accounts.status")}</p>
       <p className="mt-2 flex items-baseline gap-1.5">
-        <span className="text-4xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">{counts.active}</span>
+        <span className="text-3xl font-semibold tabular-nums text-emerald-600 sm:text-4xl dark:text-emerald-400">{counts.active}</span>
         <span className="text-sm text-muted-foreground">{t("dashboard.overview.accounts.activeOf", { total })}</span>
       </p>
       {/* The legend carries the same counts as text. */}
       {distribution ? (
-        <div data-testid="status-distribution" className="mt-4 flex h-3.5 overflow-hidden rounded-[3px] bg-muted" aria-hidden="true">
+        <div data-testid="status-distribution" className="mt-3 flex h-3.5 overflow-hidden rounded-[3px] bg-muted sm:mt-4" aria-hidden="true">
           {present.map((status) => (
             <span key={status} className={STATUS_FILL[status]} style={{ width: `${(counts[status] / total) * 100}%` }} />
           ))}
         </div>
       ) : (
-        <div className="mt-4 flex flex-wrap gap-1" aria-hidden="true">
+        <div className="mt-3 flex flex-wrap gap-1 sm:mt-4" aria-hidden="true">
           {marks.map((mark) => (
             <span key={mark.id} title={t(`common.status.${mark.status}`)} className={cn("h-3.5 w-3.5 rounded-[3px]", STATUS_FILL[mark.status])} />
           ))}
         </div>
       )}
-      <ul className="mt-4 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+      <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs sm:mt-4">
         {present.map((status) => (
           <li key={status} className="flex items-center gap-1.5">
             <span className={cn("h-2 w-2 rounded-sm", STATUS_FILL[status])} aria-hidden="true" />
@@ -466,7 +512,7 @@ function QuotaTile({
       : t("dashboard.overview.accounts.columnsSummary", { window: label, average, known: window.known });
 
   return (
-    <div className="min-w-0 rounded-2xl border bg-card p-4 sm:p-5">
+    <div className="min-w-0 rounded-2xl border bg-card p-3 sm:p-5">
       <div className="flex items-baseline justify-between gap-2">
         <p className="text-sm font-medium text-muted-foreground">{label}</p>
         <p className="text-xs text-muted-foreground">
@@ -476,7 +522,7 @@ function QuotaTile({
       <p className="mt-2 flex items-baseline gap-1.5">
         <span
           className={cn(
-            "text-4xl font-semibold tabular-nums",
+            "text-3xl font-semibold tabular-nums sm:text-4xl",
             window.avgRemaining === null
               ? "text-muted-foreground"
               : window.avgRemaining >= 70
@@ -514,7 +560,7 @@ function QuotaTile({
 
 function AccountColumns({ accounts, window, summary }: { accounts: AccountSummary[]; window: WindowOverview; summary: string }) {
   return (
-    <div role="img" aria-label={summary} className="mt-4 flex h-24 items-end gap-px">
+    <div role="img" aria-label={summary} className="mt-3 flex h-16 items-end gap-px sm:mt-4 sm:h-24">
       {buildQuotaColumns(accounts, window.key).map((column) => (
         <div
           key={column.accountId}
@@ -542,7 +588,7 @@ function UsedHistogram({ window, summary }: { window: WindowOverview; summary: s
 
   return (
     <>
-      <div role="img" aria-label={summary} aria-describedby={bucketsId} className="mt-4 flex h-24 items-end gap-1">
+      <div role="img" aria-label={summary} aria-describedby={bucketsId} className="mt-3 flex h-16 items-end gap-1 sm:mt-4 sm:h-24">
         {buckets.map((bucket) => (
           <div key={bucket.from} title={bucket.title} className="flex h-full flex-1 items-end rounded-[3px] bg-muted">
             <div
@@ -560,6 +606,257 @@ function UsedHistogram({ window, summary }: { window: WindowOverview; summary: s
         <span>100%</span>
       </div>
     </>
+  );
+}
+
+function formatKeyErrorRate(errorCount: number, requestCount: number): string {
+  if (errorCount <= 0 || requestCount <= 0) {
+    return formatRate(0);
+  }
+  const rate = errorCount / requestCount;
+  if (rate < 0.0005) {
+    return "<0.1%";
+  }
+  return formatRate(rate);
+}
+
+function formatLastRequestAge(iso: string, t: (key: string, options?: Record<string, unknown>) => string): string {
+  const elapsed = Date.now() - new Date(iso).getTime();
+  // Clock skew can put a fresh timestamp slightly in the future.
+  if (elapsed < 60_000) {
+    return t("dashboard.overview.apiKeys.justNow");
+  }
+  const minutes = Math.floor(elapsed / 60_000);
+  if (minutes < 60) {
+    return t("dashboard.overview.apiKeys.agoMinutes", { count: minutes });
+  }
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) {
+    return t("dashboard.overview.apiKeys.agoHours", { count: hours });
+  }
+  return t("dashboard.overview.apiKeys.agoDays", { count: Math.floor(hours / 24) });
+}
+
+function ApiKeysUsageSection({
+  summary,
+  apiKeyWindow,
+  isUpdating,
+  isStaleError,
+  onWindowChange,
+}: {
+  summary: DashboardApiKeyUsageSummary;
+  apiKeyWindow: ApiKeyUsageWindow;
+  isUpdating: boolean;
+  isStaleError: boolean;
+  onWindowChange: (next: ApiKeyUsageWindow) => void;
+}) {
+  const { t } = useTranslation();
+  const rows = summary.rows;
+  // Never infer a missing summary.window from the newly selected apiKeyWindow during pending/stale transitions.
+  const knownDisplayedWindow = summary.window ?? null;
+  const isTransitionOrStale =
+    isUpdating || isStaleError || (knownDisplayedWindow !== null && knownDisplayedWindow !== apiKeyWindow);
+
+  const countLabel =
+    summary.usedKeyCount > rows.length
+      ? t("dashboard.overview.apiKeys.showingTop", { shown: rows.length, total: summary.usedKeyCount })
+      : t("dashboard.overview.apiKeys.keyCount", { count: summary.usedKeyCount });
+
+  return (
+    <section className="space-y-3" aria-labelledby="overview-api-keys">
+      <div className="flex flex-wrap items-center gap-3">
+        <SectionTitle id="overview-api-keys">{t("dashboard.overview.apiKeys.title")}</SectionTitle>
+        {!isTransitionOrStale ? (
+          <span className="text-xs font-medium tabular-nums text-muted-foreground">{countLabel}</span>
+        ) : null}
+        <div className="h-px min-w-8 flex-1 bg-border" />
+        <Segmented
+          label={t("dashboard.overview.apiKeys.window")}
+          value={apiKeyWindow}
+          options={API_KEY_WINDOWS}
+          onChange={onWindowChange}
+        />
+      </div>
+
+      {/* Key only the chip body so expansion resets on every window change (clicks and browser Back/Forward) while keeping Segmented focus intact. */}
+      <ApiKeysChipCard
+        key={apiKeyWindow}
+        summary={summary}
+        apiKeyWindow={apiKeyWindow}
+        knownDisplayedWindow={knownDisplayedWindow}
+        countLabel={countLabel}
+        isUpdating={isUpdating}
+        isStaleError={isStaleError}
+        isTransitionOrStale={isTransitionOrStale}
+      />
+    </section>
+  );
+}
+
+function ApiKeysChipCard({
+  summary,
+  apiKeyWindow,
+  knownDisplayedWindow,
+  countLabel,
+  isUpdating,
+  isStaleError,
+  isTransitionOrStale,
+}: {
+  summary: DashboardApiKeyUsageSummary;
+  apiKeyWindow: ApiKeyUsageWindow;
+  knownDisplayedWindow: ApiKeyUsageWindow | null;
+  countLabel: string;
+  isUpdating: boolean;
+  isStaleError: boolean;
+  isTransitionOrStale: boolean;
+}) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const rows = summary.rows;
+  const canExpand = rows.length > API_KEYS_COLLAPSED_LIMIT;
+  const visibleRows = canExpand && !expanded ? rows.slice(0, API_KEYS_COLLAPSED_LIMIT) : rows;
+  const hiddenCount = rows.length - visibleRows.length;
+
+  const transitionStatusText = isStaleError
+    ? knownDisplayedWindow
+      ? t("dashboard.overview.apiKeys.staleWindowError", {
+          shown: knownDisplayedWindow,
+          requested: apiKeyWindow,
+        })
+      : t("dashboard.overview.apiKeys.stalePreviousWindowError", {
+          requested: apiKeyWindow,
+        })
+    : knownDisplayedWindow
+      ? t("dashboard.overview.apiKeys.loadingWindow", {
+          shown: knownDisplayedWindow,
+          requested: apiKeyWindow,
+        })
+      : t("dashboard.overview.apiKeys.loadingPreviousWindow", {
+          requested: apiKeyWindow,
+        });
+
+  const emptyText = knownDisplayedWindow
+    ? t("dashboard.overview.apiKeys.emptyWindow", { window: knownDisplayedWindow })
+    : isTransitionOrStale
+      ? t("dashboard.overview.apiKeys.emptyPreviousWindow")
+      : t("dashboard.overview.apiKeys.emptyWindow", { window: apiKeyWindow });
+
+  return (
+    <div
+      aria-busy={isUpdating || undefined}
+      className={cn(
+        "rounded-2xl border bg-card p-3 transition-opacity",
+        (isUpdating || isStaleError) && "opacity-60",
+      )}
+    >
+      {isTransitionOrStale ? (
+        <div
+          role="status"
+          className={cn(
+            "mb-2 flex flex-wrap items-center justify-between gap-2 border-b pb-2 text-xs",
+            isStaleError ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground",
+          )}
+        >
+          <span>{transitionStatusText}</span>
+          <span className="font-medium tabular-nums">{countLabel}</span>
+        </div>
+      ) : null}
+      {rows.length === 0 ? (
+        <div className="flex items-center justify-center gap-2 py-2 text-xs text-muted-foreground">
+          <KeyRound className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{emptyText}</span>
+        </div>
+      ) : (
+        <>
+          <div
+            role="list"
+            aria-label={t("dashboard.overview.apiKeys.title")}
+            // Focusable so keyboard users can scroll it in browsers that do not focus scroll regions (WebKit).
+            tabIndex={0}
+            className="max-h-[min(50dvh,24rem)] divide-y overflow-y-auto rounded-md pr-0.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          >
+            {visibleRows.map((row) => {
+              const reqText = t("dashboard.overview.apiKeys.reqShort", {
+                count: formatCompactNumber(row.requestCount),
+              });
+              const tokText = t("dashboard.overview.apiKeys.tokShort", {
+                count: formatCompactNumber(row.totalTokens),
+              });
+              const cachedText = t("common.units.cachedShort", {
+                count: formatCompactNumber(row.cachedInputTokens),
+              });
+              const errTooltipText = t("dashboard.overview.apiKeys.errShort", {
+                count: formatCompactNumber(row.errorCount),
+              });
+              const errText = row.errorCount > 0 ? errTooltipText : null;
+              const errorRateText = formatKeyErrorRate(row.errorCount, row.requestCount);
+              const tooltipParts = [reqText, tokText, cachedText, `${errTooltipText} (${errorRateText})`];
+              return (
+                <div
+                  key={row.apiKeyId}
+                  role="listitem"
+                  title={`${row.name} — ${tooltipParts.join(" · ")}`}
+                  className="flex items-start gap-2 px-1 py-1.5 text-xs sm:items-center"
+                >
+                  <span
+                    className={cn(
+                      "mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full sm:mt-0",
+                      row.errorCount > 0 ? "bg-red-500" : "bg-emerald-500",
+                    )}
+                    aria-hidden="true"
+                  />
+                  {/* Phones: name and age on one line, metrics below; wider screens keep one line per key. */}
+                  <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-0.5 sm:flex sm:items-center sm:gap-3">
+                    <span className="min-w-0 truncate font-medium text-foreground sm:flex-1">{row.name}</span>
+                    <span className="text-right text-[11px] tabular-nums text-muted-foreground sm:order-last sm:w-16 sm:shrink-0">
+                      {row.lastRequestAt ? (
+                        <time dateTime={row.lastRequestAt}>{formatLastRequestAge(row.lastRequestAt, t)}</time>
+                      ) : null}
+                    </span>
+                    <span className="col-span-2 flex flex-wrap items-center gap-x-1.5 whitespace-nowrap font-mono text-[11px] tabular-nums text-muted-foreground sm:shrink-0">
+                      <span>{reqText}</span>
+                      <span className="text-muted-foreground/50" aria-hidden="true">
+                        ·
+                      </span>
+                      <span>{tokText}</span>
+                      {errText ? (
+                        <>
+                          <span className="text-muted-foreground/50" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="font-medium text-red-600 dark:text-red-400">{errText}</span>
+                        </>
+                      ) : null}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {canExpand ? (
+            <div className="mt-2.5 flex items-center justify-between gap-2 border-t pt-2 text-xs text-muted-foreground">
+              <span className="tabular-nums">
+                {t("dashboard.overview.apiKeys.visibleRange", {
+                  shown: visibleRows.length,
+                  total: rows.length,
+                })}
+              </span>
+              <button
+                type="button"
+                aria-expanded={expanded}
+                onClick={() => setExpanded((prev) => !prev)}
+                className="font-medium text-primary hover:underline"
+              >
+                {expanded
+                  ? t("dashboard.overview.apiKeys.showLess")
+                  : t("dashboard.overview.apiKeys.showMore", { count: hiddenCount })}
+              </button>
+            </div>
+          ) : null}
+        </>
+      )}
+    </div>
   );
 }
 
@@ -590,7 +887,7 @@ function RequestsSection({ accounts }: { accounts: AccountSummary[] }) {
   };
 
   return (
-    <section className="space-y-4" aria-labelledby="overview-requests">
+    <section className="space-y-3 sm:space-y-4" aria-labelledby="overview-requests">
       <div className="flex flex-wrap items-center gap-3">
         <SectionTitle id="overview-requests">{t("dashboard.overview.requests.title")}</SectionTitle>
         <div className="h-px min-w-8 flex-1 bg-border" />
@@ -623,7 +920,7 @@ function RequestsSection({ accounts }: { accounts: AccountSummary[] }) {
 
       {page ? (
         <>
-          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+          <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 xl:grid-cols-6">
             <SummaryItem label={t("dashboard.overview.requests.rows")} value={String(summary.count)} />
             <SummaryItem
               label={t("dashboard.overview.requests.errorRows")}
@@ -670,9 +967,9 @@ function roundOrNull(value: number | null): number | null {
 
 function SummaryItem({ label, value, tone }: { label: string; value: string; tone?: string }) {
   return (
-    <div className="min-w-0 rounded-xl border bg-card px-4 py-3">
+    <div className="min-w-0 rounded-xl border bg-card px-3 py-2 sm:px-4 sm:py-3">
       <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className={cn("mt-1 truncate text-lg font-semibold tabular-nums", tone)}>{value}</dd>
+      <dd className={cn("mt-1 text-base wrap-anywhere sm:truncate sm:text-lg font-semibold tabular-nums", tone)}>{value}</dd>
     </div>
   );
 }

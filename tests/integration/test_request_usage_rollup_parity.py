@@ -744,6 +744,307 @@ async def test_dashboard_overview_json_is_identical_before_and_after_fold(async_
 
 
 @pytest.mark.asyncio
+async def test_dashboard_overview_api_key_usage_rollup_parity(async_client, db_setup, monkeypatch):
+    """Exact overview JSON parity before and after hourly fold with real API keys
+    spanning folded + raw regions, positive and all-NULL cached tokens, mixed
+    success/cancelled/error statuses, tie-breaks, sentinel-escaped IDs, and >25 keys."""
+    from app.db.models import ApiKey
+
+    fixed_now = utcnow().replace(minute=45, second=0, microsecond=0) - timedelta(hours=1)
+    monkeypatch.setattr("app.modules.dashboard.service.utcnow", lambda: fixed_now)
+    # Use production 2h FOLD_LAG (overriding the module's 24h fixture) so 8h spans head-raw + folded + tail-raw.
+    monkeypatch.setattr("app.modules.accounts.usage_time_rollup.FOLD_LAG", timedelta(hours=2))
+
+    sentinel_key_id = "\x1fescaped_key"
+    empty_key_id = ""
+    async with SessionLocal() as session:
+        await AccountsRepository(session).upsert(_make_account("acc_par_ku"))
+        keys = [
+            ApiKey(id="ku_par_mixed", name="Mixed Key", key_hash="h_mixed", key_prefix="sk_mix", is_active=True),
+            ApiKey(id="ku_par_null_cached", name="Null Cached", key_hash="h_nc", key_prefix="sk_nc", is_active=True),
+            ApiKey(id="ku_par_tie_a", name="Tie A", key_hash="h_ta", key_prefix="sk_ta", is_active=True),
+            ApiKey(id="ku_par_tie_b", name="Tie B", key_hash="h_tb", key_prefix="sk_tb", is_active=True),
+            ApiKey(id="ku_par_neg_total", name="Neg Total", key_hash="h_nt", key_prefix="sk_nt", is_active=True),
+            ApiKey(id=sentinel_key_id, name="Sentinel Key", key_hash="h_sent", key_prefix="sk_sn", is_active=True),
+            ApiKey(id=empty_key_id, name="Empty Id Key", key_hash="h_emp", key_prefix="sk_em", is_active=True),
+        ]
+        for idx in range(20):  # 27 total active keys (>25 cap)
+            keys.append(
+                ApiKey(
+                    id=f"ku_par_extra_{idx:02d}",
+                    name=f"Extra {idx:02d}",
+                    key_hash=f"h_ex_{idx}",
+                    key_prefix=f"sk_{idx:02d}",
+                    is_active=True,
+                )
+            )
+        session.add_all(keys)
+        await session.flush()
+
+        rows = [
+            # Mixed status across folded (4-5h ago, < now - FOLD_LAG) and raw (10-12m ago), including a negative cached
+            # row (-5 -> 0) and an over-input cached row (999 clamped to input=60):
+            # success + cancelled + error + neg_cache + over_cache => requestCount=5, errorCount=1, cached=85
+            _log(
+                fixed_now - timedelta(hours=5, minutes=10),
+                request_id_suffix="p_mix_1",
+                account_id="acc_par_ku",
+                api_key_id="ku_par_mixed",
+                status="success",
+                input_tokens=100,
+                output_tokens=40,
+                cached_input_tokens=20,
+            ),
+            _log(
+                fixed_now - timedelta(hours=5, minutes=5),
+                request_id_suffix="p_mix_neg_cache",
+                account_id="acc_par_ku",
+                api_key_id="ku_par_mixed",
+                status="success",
+                input_tokens=50,
+                output_tokens=10,
+                cached_input_tokens=-5,
+            ),
+            _log(
+                fixed_now - timedelta(hours=4, minutes=10),
+                request_id_suffix="p_mix_2",
+                account_id="acc_par_ku",
+                api_key_id="ku_par_mixed",
+                status="cancelled",
+                error_code="client_disconnected",
+                input_tokens=60,
+                output_tokens=20,
+                cached_input_tokens=5,
+            ),
+            _log(
+                fixed_now - timedelta(minutes=12),
+                request_id_suffix="p_mix_over_cache",
+                account_id="acc_par_ku",
+                api_key_id="ku_par_mixed",
+                status="success",
+                input_tokens=60,
+                output_tokens=10,
+                cached_input_tokens=999,
+            ),
+            _log(
+                fixed_now - timedelta(minutes=10),
+                request_id_suffix="p_mix_3",
+                account_id="acc_par_ku",
+                api_key_id="ku_par_mixed",
+                status="error",
+                error_code="upstream_error",
+                input_tokens=30,
+                output_tokens=10,
+                cached_input_tokens=None,
+            ),
+            # All-NULL cached_input_tokens across folded + raw => cachedInputTokens == 0 both before and after fold
+            _log(
+                fixed_now - timedelta(hours=5, minutes=15),
+                request_id_suffix="p_nc_1",
+                account_id="acc_par_ku",
+                api_key_id="ku_par_null_cached",
+                input_tokens=50,
+                output_tokens=25,
+                cached_input_tokens=None,
+            ),
+            _log(
+                fixed_now - timedelta(minutes=15),
+                request_id_suffix="p_nc_2",
+                account_id="acc_par_ku",
+                api_key_id="ku_par_null_cached",
+                input_tokens=50,
+                output_tokens=25,
+                cached_input_tokens=None,
+            ),
+            # Tied request counts (2 each), tie-break on totalTokens DESC
+            _log(
+                fixed_now - timedelta(hours=5, minutes=20),
+                request_id_suffix="p_ta_1",
+                account_id="acc_par_ku",
+                api_key_id="ku_par_tie_a",
+                input_tokens=120,
+                output_tokens=80,
+                cached_input_tokens=10,
+            ),
+            _log(
+                fixed_now - timedelta(minutes=20),
+                request_id_suffix="p_ta_2",
+                account_id="acc_par_ku",
+                api_key_id="ku_par_tie_a",
+                input_tokens=120,
+                output_tokens=80,
+                cached_input_tokens=10,
+            ),
+            _log(
+                fixed_now - timedelta(hours=5, minutes=25),
+                request_id_suffix="p_tb_1",
+                account_id="acc_par_ku",
+                api_key_id="ku_par_tie_b",
+                input_tokens=40,
+                output_tokens=20,
+                cached_input_tokens=0,
+            ),
+            _log(
+                fixed_now - timedelta(minutes=25),
+                request_id_suffix="p_tb_2",
+                account_id="acc_par_ku",
+                api_key_id="ku_par_tie_b",
+                input_tokens=40,
+                output_tokens=20,
+                cached_input_tokens=0,
+            ),
+            # Malformed negative-output rows (2 requests, net total=-4) must floor to 0 before & after fold
+            _log(
+                fixed_now - timedelta(hours=5, minutes=30),
+                request_id_suffix="p_nt_1",
+                account_id="acc_par_ku",
+                api_key_id="ku_par_neg_total",
+                input_tokens=1,
+                output_tokens=-3,
+                cached_input_tokens=-2,
+            ),
+            _log(
+                fixed_now - timedelta(minutes=22),
+                request_id_suffix="p_nt_2",
+                account_id="acc_par_ku",
+                api_key_id="ku_par_neg_total",
+                input_tokens=1,
+                output_tokens=-3,
+                cached_input_tokens=0,
+            ),
+            # Sentinel-prefixed key ID and empty-string key ID spanning folded + raw
+            _log(
+                fixed_now - timedelta(hours=6, minutes=15),
+                request_id_suffix="p_sent_1",
+                account_id="acc_par_ku",
+                api_key_id=sentinel_key_id,
+                input_tokens=90,
+                output_tokens=30,
+                cached_input_tokens=15,
+            ),
+            _log(
+                fixed_now - timedelta(minutes=30),
+                request_id_suffix="p_sent_2",
+                account_id="acc_par_ku",
+                api_key_id=sentinel_key_id,
+                input_tokens=10,
+                output_tokens=20,
+                cached_input_tokens=5,
+            ),
+            _log(
+                fixed_now - timedelta(hours=6, minutes=25),
+                request_id_suffix="p_emp_1",
+                account_id="acc_par_ku",
+                api_key_id=empty_key_id,
+                input_tokens=70,
+                output_tokens=30,
+                cached_input_tokens=None,
+            ),
+            _log(
+                fixed_now - timedelta(minutes=35),
+                request_id_suffix="p_emp_2",
+                account_id="acc_par_ku",
+                api_key_id=empty_key_id,
+                input_tokens=20,
+                output_tokens=10,
+                cached_input_tokens=None,
+            ),
+            # Negative controls: deleted key, keyless, warmup, soft-deleted
+            _log(
+                fixed_now - timedelta(hours=6, minutes=30),
+                request_id_suffix="p_delkey",
+                account_id="acc_par_ku",
+                api_key_id="deleted_key_gone",
+            ),
+            _log(
+                fixed_now - timedelta(hours=6, minutes=35),
+                request_id_suffix="p_keyless",
+                account_id="acc_par_ku",
+                api_key_id=None,
+            ),
+            _log(
+                fixed_now - timedelta(hours=6, minutes=40),
+                request_id_suffix="p_warmup",
+                account_id="acc_par_ku",
+                api_key_id="ku_par_mixed",
+                request_kind="warmup",
+            ),
+            _log(
+                fixed_now - timedelta(hours=6, minutes=45),
+                request_id_suffix="p_softdel",
+                account_id="acc_par_ku",
+                api_key_id="ku_par_mixed",
+                deleted_at=fixed_now - timedelta(hours=1),
+            ),
+        ]
+        for idx in range(20):
+            # idx==19 lands in the unaligned head raw edge [since, head_ceil) (7h50m ago)
+            offset = timedelta(hours=7, minutes=50) if idx == 19 else timedelta(hours=7, minutes=idx)
+            rows.append(
+                _log(
+                    fixed_now - offset,
+                    request_id_suffix=f"p_ex_{idx:02d}",
+                    account_id="acc_par_ku",
+                    api_key_id=f"ku_par_extra_{idx:02d}",
+                    input_tokens=10 + idx,
+                    output_tokens=5,
+                    cached_input_tokens=0,
+                )
+            )
+        session.add_all(rows)
+        await session.commit()
+
+    before = await async_client.get("/api/dashboard/overview?timeframe=7d&apiKeyWindow=8h")
+    assert before.status_code == 200
+    before_json = before.json()
+    before_usage = before_json["apiKeyUsage"]
+    assert before_usage is not None
+    assert before_usage["window"] == "8h"
+    assert before_usage["usedKeyCount"] == 27
+    assert len(before_usage["rows"]) == 25
+    before_by_id = {row["apiKeyId"]: row for row in before_usage["rows"]}
+    assert before_by_id["ku_par_mixed"] == {
+        "apiKeyId": "ku_par_mixed",
+        "name": "Mixed Key",
+        "requestCount": 5,
+        "errorCount": 1,
+        "totalTokens": 390,
+        "cachedInputTokens": 85,
+        "lastRequestAt": (fixed_now - timedelta(minutes=10)).isoformat() + "Z",
+    }
+    assert before_by_id["ku_par_null_cached"]["cachedInputTokens"] == 0
+    assert before_by_id["ku_par_neg_total"] == {
+        "apiKeyId": "ku_par_neg_total",
+        "name": "Neg Total",
+        "requestCount": 2,
+        "errorCount": 0,
+        "totalTokens": 0,
+        "cachedInputTokens": 0,
+        "lastRequestAt": (fixed_now - timedelta(minutes=22)).isoformat() + "Z",
+    }
+    assert before_by_id[sentinel_key_id]["requestCount"] == 2
+    assert before_by_id[sentinel_key_id]["cachedInputTokens"] == 20
+    assert before_by_id[empty_key_id]["requestCount"] == 2
+    assert before_by_id[empty_key_id]["cachedInputTokens"] == 0
+
+    folded_slices = await run_hourly_fold_pass(now=fixed_now)
+    assert folded_slices > 0
+    async with SessionLocal() as session:
+        folded = (await session.execute(select(RequestUsageHourlyRollup))).scalars().all()
+    assert folded
+
+    after = await async_client.get("/api/dashboard/overview?timeframe=7d&apiKeyWindow=8h")
+    assert after.status_code == 200
+    after_json = after.json()
+    after_by_id = {row["apiKeyId"]: row for row in after_json["apiKeyUsage"]["rows"]}
+    assert after_by_id["ku_par_null_cached"]["cachedInputTokens"] == 0
+    assert after_by_id["ku_par_mixed"]["requestCount"] == 5
+    assert after_by_id["ku_par_mixed"]["errorCount"] == 1
+    assert after_by_id["ku_par_mixed"]["cachedInputTokens"] == 85
+    assert after_json == before_json
+
+
+@pytest.mark.asyncio
 async def test_listing_total_accepts_offset_aware_bounds(db_setup):
     """The dashboard sends ISO `Z` bounds (offset-aware); the rollup window
     arithmetic and the raw path must both accept them and agree with the

@@ -16,6 +16,9 @@ from app.modules.dashboard.builders import (
 )
 from app.modules.dashboard.repository import DashboardRepository
 from app.modules.dashboard.schemas import (
+    DashboardApiKeyUsageRow,
+    DashboardApiKeyUsageSummary,
+    DashboardApiKeyUsageWindowKey,
     DashboardMetricsComparison,
     DashboardMetricsComparisonPrevious,
     DashboardOverviewResponse,
@@ -82,6 +85,15 @@ def _parse_weekly_pace_working_days(value: str) -> set[int]:
     return days
 
 
+DEFAULT_API_KEY_USAGE_WINDOW: DashboardApiKeyUsageWindowKey = "1h"
+API_KEY_USAGE_WINDOW_MINUTES: dict[DashboardApiKeyUsageWindowKey, int] = {
+    "30m": 30,
+    "1h": 60,
+    "4h": 240,
+    "8h": 480,
+}
+
+
 class DashboardService:
     def __init__(self, repo: DashboardRepository) -> None:
         self._repo = repo
@@ -92,6 +104,8 @@ class DashboardService:
         timeframe_key: DashboardOverviewTimeframeKey = "7d",
         *,
         include_weekly_pace: bool = True,
+        include_api_key_usage: bool = False,
+        api_key_window: DashboardApiKeyUsageWindowKey = DEFAULT_API_KEY_USAGE_WINDOW,
     ) -> DashboardOverviewResponse:
         now = utcnow()
         overview_timeframe = resolve_overview_timeframe(timeframe_key)
@@ -219,6 +233,27 @@ class DashboardService:
             )
             await _attach_top_api_keys(self._repo, weekly_credit_pace, now)
 
+        api_key_usage: DashboardApiKeyUsageSummary | None = None
+        if include_api_key_usage:
+            api_key_since = now - timedelta(minutes=API_KEY_USAGE_WINDOW_MINUTES[api_key_window])
+            used_key_count, key_usage_rows = await self._repo.aggregate_api_key_usage_between(api_key_since, now)
+            api_key_usage = DashboardApiKeyUsageSummary(
+                window=api_key_window,
+                used_key_count=used_key_count,
+                rows=[
+                    DashboardApiKeyUsageRow(
+                        api_key_id=row.api_key_id,
+                        name=row.name,
+                        request_count=row.request_count,
+                        error_count=row.error_count,
+                        total_tokens=row.total_tokens,
+                        cached_input_tokens=row.cached_input_tokens,
+                        last_request_at=row.last_request_at,
+                    )
+                    for row in key_usage_rows
+                ],
+            )
+
         additional_ts = await self._repo.latest_additional_recorded_at()
         return DashboardOverviewResponse(
             last_sync_at=_latest_recorded_at(primary_usage, secondary_usage, monthly_usage, additional_ts),
@@ -228,6 +263,7 @@ class DashboardService:
             windows=windows,
             trends=trends,
             weekly_credit_pace=weekly_credit_pace,
+            api_key_usage=api_key_usage,
         )
 
     async def get_projections(self) -> DashboardProjectionsResponse:

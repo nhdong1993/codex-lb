@@ -3,11 +3,13 @@ import { get } from "@/lib/api-client";
 import {
   ConversationDetailsSchema,
   ConversationsResponseSchema,
+  DEFAULT_API_KEY_USAGE_WINDOW,
   DEFAULT_OVERVIEW_TIMEFRAME,
   DashboardOverviewSchema,
   DashboardProjectionsSchema,
   RequestLogFilterOptionsSchema,
   RequestLogsResponseSchema,
+  type ApiKeyUsageWindow,
   type ConversationTimeframe,
   type OverviewTimeframe,
   type RequestLogTimeframe,
@@ -43,6 +45,7 @@ export type RequestLogFacetFilters = {
 export type DashboardOverviewParams = {
   timeframe?: OverviewTimeframe;
   weeklyPace?: boolean;
+  apiKeyWindow?: ApiKeyUsageWindow;
 };
 
 function appendMany(params: URLSearchParams, key: string, values?: string[]): void {
@@ -56,13 +59,16 @@ function appendMany(params: URLSearchParams, key: string, values?: string[]): vo
   }
 }
 
-export function getDashboardOverview(params: DashboardOverviewParams = {}) {
+export function getDashboardOverview(params: DashboardOverviewParams = {}, options?: { signal?: AbortSignal }) {
   const query = new URLSearchParams();
   query.set("timeframe", params.timeframe ?? DEFAULT_OVERVIEW_TIMEFRAME);
   if (params.weeklyPace === false) {
     query.set("weeklyPace", "false");
   }
-  return get(`${DASHBOARD_PATH}/overview?${query.toString()}`, DashboardOverviewSchema);
+  if (params.apiKeyWindow && params.apiKeyWindow !== DEFAULT_API_KEY_USAGE_WINDOW) {
+    query.set("apiKeyWindow", params.apiKeyWindow);
+  }
+  return get(`${DASHBOARD_PATH}/overview?${query.toString()}`, DashboardOverviewSchema, { signal: options?.signal });
 }
 
 export function getDashboardProjections() {

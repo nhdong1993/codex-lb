@@ -46,17 +46,33 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import BigInteger, ColumnElement, Integer, Select, and_, cast, func, literal, or_, select, union_all
+from sqlalchemy import (
+    BigInteger,
+    ColumnElement,
+    Integer,
+    Select,
+    and_,
+    case,
+    cast,
+    func,
+    literal,
+    or_,
+    select,
+    union_all,
+)
 from sqlalchemy import cast as sa_cast
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import ColumnExpressionArgument
+from sqlalchemy.sql.elements import SQLCoreOperations
 from sqlalchemy.sql.selectable import CompoundSelect
 
+from app.core.usage.logs import NON_ERROR_STATUSES
 from app.db.models import (
     AccountUsageRollupState,
+    ApiKey,
     RequestConversationHourlyRollup,
     RequestDemandQuarterRollup,
     RequestLog,
@@ -64,6 +80,7 @@ from app.db.models import (
 )
 from app.modules.accounts.usage_time_rollup import (
     _STATE_ROW_ID,
+    DIMENSION_SENTINEL,
     HOURLY_BUCKET_SECONDS,
     QUARTER_SLOT_SECONDS,
     WARMUP_REQUEST_KINDS,
@@ -361,20 +378,14 @@ def raw_windows_clause(windows: Sequence[RawWindow]) -> ColumnElement[bool]:
 # the additive conversation-request totals (each raw row contributes 1).
 
 
-def _conversation_watermark_subquery() -> ColumnElement:
-    """The conversation watermark (naive-UTC), NULL when the state row is
+def _watermark_subquery(column: SQLCoreOperations[datetime]) -> ColumnElement:
+    """Read a rollup watermark column (naive-UTC), NULL when the state row is
     missing, as a scalar subquery evaluated once per statement."""
-    return (
-        select(AccountUsageRollupState.conversation_folded_through)
-        .where(AccountUsageRollupState.id == _STATE_ROW_ID)
-        .scalar_subquery()
-    )
+    return select(column).where(AccountUsageRollupState.id == _STATE_ROW_ID).scalar_subquery()
 
 
-def _conversation_watermark_epoch_subquery(session: AsyncSession) -> ColumnElement:
-    """Epoch seconds of the conversation watermark (whole hours, so the
-    conversion is exact), dialect-split like the bucket expressions."""
-    column = AccountUsageRollupState.conversation_folded_through
+def _watermark_epoch_subquery(session: AsyncSession, column: SQLCoreOperations[datetime]) -> ColumnElement:
+    """Epoch seconds of a whole-hour rollup watermark, dialect-split like the bucket expressions."""
     if session.get_bind().dialect.name == "postgresql":
         epoch = cast(func.floor(func.extract("epoch", column)), BigInteger)
     else:
@@ -392,6 +403,27 @@ def _greatest_fn(session: AsyncSession):
     return func.greatest if session.get_bind().dialect.name == "postgresql" else func.max
 
 
+def _tail_start(
+    session: AsyncSession,
+    column: SQLCoreOperations[datetime],
+    lo: datetime,
+    hi: datetime | None,
+) -> ColumnElement:
+    """Start of the un-folded raw tail, ``greatest(lo, least(coalesce(W, lo),
+    hi))``: the watermark clamped into the folded range ``[lo, hi)``.
+
+    ``W`` is the uncorrelated scalar subquery of the state row and ``lo``/``hi``
+    are literals, so the whole expression is a statement constant (PostgreSQL
+    InitPlan parameter). A NULL watermark (state row missing) coalesces to
+    ``lo`` and an epoch watermark clamps to ``lo``: either way the tail starts
+    at ``lo`` and the raw complement degrades to the caller's full window,
+    exactly like the legacy raw read.
+    """
+    watermark = func.coalesce(_watermark_subquery(column), lo)
+    clamped = watermark if hi is None else _least_fn(session)(watermark, hi)
+    return _greatest_fn(session)(lo, clamped)
+
+
 def _conversation_folded_select(
     session: AsyncSession,
     since: datetime,
@@ -405,7 +437,7 @@ def _conversation_folded_select(
     # empty folded segment (the raw branch then covers the whole window).
     conditions: list[ColumnElement[bool]] = [
         rollup.bucket_epoch >= epoch_seconds(ceil_to_grid(since, HOURLY_BUCKET_SECONDS)),
-        rollup.bucket_epoch < _conversation_watermark_epoch_subquery(session),
+        rollup.bucket_epoch < _watermark_epoch_subquery(session, AccountUsageRollupState.conversation_folded_through),
     ]
     if until is not None:
         conditions.append(rollup.bucket_epoch < epoch_seconds(floor_to_grid(until, HOURLY_BUCKET_SECONDS)))
@@ -426,22 +458,6 @@ def _conversation_folded_select(
     return select(*columns).where(and_(*conditions))
 
 
-def _conversation_tail_start(session: AsyncSession, lo: datetime, hi: datetime | None) -> ColumnElement:
-    """Start of the un-folded raw tail, ``greatest(lo, least(coalesce(W, lo),
-    hi))``: the watermark clamped into the folded range ``[lo, hi)``.
-
-    ``W`` is the uncorrelated scalar subquery of the state row and ``lo``/``hi``
-    are literals, so the whole expression is a statement constant (PostgreSQL
-    InitPlan parameter). A NULL watermark (state row missing) coalesces to
-    ``lo`` and an epoch watermark clamps to ``lo``: either way the tail starts
-    at ``lo`` and the raw complement degrades to the caller's full window,
-    exactly like the legacy raw read.
-    """
-    watermark = func.coalesce(_conversation_watermark_subquery(), lo)
-    clamped = watermark if hi is None else _least_fn(session)(watermark, hi)
-    return _greatest_fn(session)(lo, clamped)
-
-
 def _conversation_raw_complement_clause(
     session: AsyncSession, lo: datetime, hi: datetime | None
 ) -> ColumnElement[bool]:
@@ -454,7 +470,10 @@ def _conversation_raw_complement_clause(
     column. The constant bounds are load-bearing: PostgreSQL applies an OR
     whose bounds come from a joined row as a per-row filter instead.
     """
-    return or_(RequestLog.requested_at < lo, RequestLog.requested_at >= _conversation_tail_start(session, lo, hi))
+    return or_(
+        RequestLog.requested_at < lo,
+        RequestLog.requested_at >= _tail_start(session, AccountUsageRollupState.conversation_folded_through, lo, hi),
+    )
 
 
 def _conversation_raw_select(
@@ -520,3 +539,223 @@ async def earliest_hourly_bucket_at(session: AsyncSession) -> datetime | None:
     )
     earliest = (await session.execute(stmt)).scalar_one_or_none()
     return None if earliest is None else epoch_to_datetime(int(earliest))
+
+
+@dataclass(frozen=True, slots=True)
+class ApiKeyUsageAggregateRow:
+    api_key_id: str
+    name: str
+    request_count: int
+    error_count: int
+    total_tokens: int
+    cached_input_tokens: int
+    last_request_at: datetime
+
+
+def _normalize_naive_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _decode_non_null_dimension_expr(column: SQLCoreOperations[str]) -> ColumnElement[str]:
+    """SQL inverse of :func:`_dimension_expr` for non-NULL rollup rows (``column != DIMENSION_SENTINEL``)."""
+    return case(
+        (func.substr(column, 1, 1) == DIMENSION_SENTINEL, func.substr(column, 2)),
+        else_=column,
+    )
+
+
+def _api_key_usage_raw_select(
+    session: AsyncSession,
+    start_bound: datetime | ColumnElement,
+    end_bound: datetime | ColumnElement,
+) -> Select:
+    output_or_reasoning = func.coalesce(RequestLog.output_tokens, RequestLog.reasoning_tokens, 0)
+    total_tokens_expr = cast(func.coalesce(RequestLog.input_tokens, 0), BigInteger) + cast(
+        output_or_reasoning, BigInteger
+    )
+    error_expr = case((RequestLog.status.not_in(NON_ERROR_STATUSES), 1), else_=0)
+    least = _least_fn(session)
+    greatest = _greatest_fn(session)
+    cached_clamped = case(
+        (RequestLog.cached_input_tokens.is_(None), 0),
+        (RequestLog.input_tokens.is_(None), greatest(0, RequestLog.cached_input_tokens)),
+        else_=greatest(0, least(RequestLog.cached_input_tokens, RequestLog.input_tokens)),
+    )
+    return (
+        select(
+            RequestLog.api_key_id.label("api_key_id"),
+            cast(func.count(RequestLog.id), BigInteger).label("request_count"),
+            cast(func.coalesce(func.sum(error_expr), 0), BigInteger).label("error_count"),
+            cast(func.coalesce(func.sum(total_tokens_expr), 0), BigInteger).label("total_tokens"),
+            cast(func.coalesce(func.sum(cached_clamped), 0), BigInteger).label("cached_input_tokens"),
+        )
+        .select_from(RequestLog)
+        .where(
+            RequestLog.requested_at >= start_bound,
+            RequestLog.requested_at < end_bound,
+            RequestLog.deleted_at.is_(None),
+            RequestLog.api_key_id.is_not(None),
+            RequestLog.request_kind.not_in(WARMUP_REQUEST_KINDS),
+        )
+        .group_by(RequestLog.api_key_id)
+    )
+
+
+def build_api_key_usage_window_stmt(
+    session: AsyncSession,
+    since: datetime,
+    until: datetime,
+    *,
+    limit: int = 25,
+) -> Select:
+    """Build ONE watermark-consistent SQLAlchemy statement aggregating active API-key usage in ``[since, until)``.
+
+    When whole hourly buckets fit inside ``[since, until)`` (``lo < hi``), the
+    statement unions the folded hourly rollup segment with up to two strictly
+    disjoint raw time-range branches (leading partial hour ``[since, lo)`` if
+    ``since < lo`` and trailing unfolded tail ``[tail_start, until)``).
+    Splitting the two raw edges avoids an ``OR`` predicate that can push SQLite
+    after ``ANALYZE`` onto an unbounded ``api_key_id`` index scan across full
+    30-day history.
+    """
+    since_naive = _normalize_naive_utc(since)
+    until_naive = _normalize_naive_utc(until)
+    lo = ceil_to_grid(since_naive, HOURLY_BUCKET_SECONDS)
+    hi = floor_to_grid(until_naive, HOURLY_BUCKET_SECONDS)
+
+    if hi <= lo:
+        combined = _api_key_usage_raw_select(session, since_naive, until_naive).subquery("api_key_usage_union")
+    else:
+        rollup = RequestUsageHourlyRollup
+        folded_select = (
+            select(
+                _decode_non_null_dimension_expr(rollup.api_key_id).label("api_key_id"),
+                cast(func.coalesce(func.sum(rollup.request_count), 0), BigInteger).label("request_count"),
+                cast(func.coalesce(func.sum(rollup.error_count), 0), BigInteger).label("error_count"),
+                cast(
+                    func.coalesce(func.sum(rollup.input_tokens + rollup.output_or_reasoning_tokens), 0),
+                    BigInteger,
+                ).label("total_tokens"),
+                cast(func.coalesce(func.sum(rollup.cached_input_tokens_clamped), 0), BigInteger).label(
+                    "cached_input_tokens"
+                ),
+            )
+            .select_from(rollup)
+            .where(
+                rollup.bucket_epoch >= epoch_seconds(lo),
+                rollup.bucket_epoch < _watermark_epoch_subquery(session, AccountUsageRollupState.hourly_folded_through),
+                rollup.bucket_epoch < epoch_seconds(hi),
+                rollup.request_kind.not_in(WARMUP_REQUEST_KINDS),
+                rollup.is_deleted.is_(False),
+                rollup.api_key_id != DIMENSION_SENTINEL,
+            )
+            .group_by(rollup.api_key_id)
+        )
+        branches: list[Select] = [folded_select]
+        if since_naive < lo:
+            branches.append(_api_key_usage_raw_select(session, since_naive, lo))
+        branches.append(
+            _api_key_usage_raw_select(
+                session,
+                _tail_start(session, AccountUsageRollupState.hourly_folded_through, lo, hi),
+                until_naive,
+            )
+        )
+        combined = union_all(*branches).subquery("api_key_usage_union")
+
+    aggregated = (
+        select(
+            combined.c.api_key_id.label("api_key_id"),
+            func.coalesce(func.sum(combined.c.request_count), 0).label("request_count"),
+            func.coalesce(func.sum(combined.c.error_count), 0).label("error_count"),
+            cast(
+                _greatest_fn(session)(literal(0), func.coalesce(func.sum(combined.c.total_tokens), 0)),
+                BigInteger,
+            ).label("total_tokens"),
+            func.coalesce(func.sum(combined.c.cached_input_tokens), 0).label("cached_input_tokens"),
+        )
+        .group_by(combined.c.api_key_id)
+        .having(func.coalesce(func.sum(combined.c.request_count), 0) > 0)
+        .subquery("api_key_usage_totals")
+    )
+    key_name = func.coalesce(func.nullif(ApiKey.name, ""), "(unnamed)")
+    # Latest qualifying raw request per key (served by idx_logs_api_key_time). Folding keeps raw rows,
+    # but an account deletion can remove them before rollups finalize: such keys have no timestamp.
+    last_request_at = (
+        select(RequestLog.requested_at)
+        .where(
+            RequestLog.api_key_id == aggregated.c.api_key_id,
+            RequestLog.requested_at >= since_naive,
+            RequestLog.requested_at < until_naive,
+            RequestLog.deleted_at.is_(None),
+            RequestLog.request_kind.not_in(WARMUP_REQUEST_KINDS),
+        )
+        .order_by(RequestLog.requested_at.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    # MATERIALIZED so the eligibility filter and the ordering reuse one lookup per key.
+    candidates = (
+        select(
+            aggregated.c.api_key_id,
+            key_name.label("name"),
+            aggregated.c.request_count,
+            aggregated.c.error_count,
+            aggregated.c.total_tokens,
+            aggregated.c.cached_input_tokens,
+            last_request_at.label("last_request_at"),
+        )
+        .select_from(aggregated.join(ApiKey, ApiKey.id == aggregated.c.api_key_id))
+        .cte("api_key_usage_candidates")
+        .prefix_with("MATERIALIZED")
+    )
+    return (
+        select(
+            candidates.c.api_key_id,
+            candidates.c.name,
+            candidates.c.request_count,
+            candidates.c.error_count,
+            candidates.c.total_tokens,
+            candidates.c.cached_input_tokens,
+            candidates.c.last_request_at,
+            func.count().over().label("used_key_count"),
+        )
+        .where(candidates.c.last_request_at.is_not(None))
+        .order_by(
+            candidates.c.last_request_at.desc(),
+            candidates.c.request_count.desc(),
+            candidates.c.total_tokens.desc(),
+            candidates.c.api_key_id.asc(),
+        )
+        .limit(limit)
+    )
+
+
+async def aggregate_api_key_usage_window(
+    session: AsyncSession,
+    since: datetime,
+    until: datetime,
+    *,
+    limit: int = 25,
+) -> tuple[int, list[ApiKeyUsageAggregateRow]]:
+    if _normalize_naive_utc(until) <= _normalize_naive_utc(since) or limit <= 0:
+        return 0, []
+    stmt = build_api_key_usage_window_stmt(session, since, until, limit=limit)
+    rows = (await session.execute(stmt)).all()
+    if not rows:
+        return 0, []
+    used_key_count = int(rows[0].used_key_count)
+    return used_key_count, [
+        ApiKeyUsageAggregateRow(
+            api_key_id=str(row.api_key_id),
+            name=str(row.name),
+            request_count=int(row.request_count),
+            error_count=int(row.error_count),
+            total_tokens=int(row.total_tokens),
+            cached_input_tokens=int(row.cached_input_tokens),
+            last_request_at=row.last_request_at,
+        )
+        for row in rows
+    ]

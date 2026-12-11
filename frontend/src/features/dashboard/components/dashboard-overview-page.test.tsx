@@ -12,6 +12,7 @@ import {
   createRequestLogEntry,
   createRequestLogsResponse,
 } from "@/test/mocks/factories";
+import { parseApiKeyUsageWindow } from "@/features/dashboard/schemas";
 import { server } from "@/test/mocks/server";
 import { renderWithProviders } from "@/test/utils";
 import * as dashboardUtils from "@/features/dashboard/utils";
@@ -75,6 +76,168 @@ describe("DashboardOverviewPage", () => {
     const dashboardTabs = await screen.findByRole("navigation", { name: "Dashboard views" });
     expect(within(dashboardTabs).getByRole("link", { name: "Dashboard" })).toHaveAttribute("aria-current", "page");
     expect(within(dashboardTabs).getByRole("link", { name: "Overview" })).not.toHaveAttribute("aria-current");
+  });
+
+  it("lists API keys most recent first with their last-request age and moves a newly used key to the top on refresh", async () => {
+    const user = userEvent.setup({ delay: null });
+    const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const row = (apiKeyId: string, lastRequestAt: string | undefined) => ({
+      apiKeyId,
+      name: `${apiKeyId}-name`,
+      requestCount: 10,
+      errorCount: 0,
+      totalTokens: 1_000,
+      cachedInputTokens: 0,
+      ...(lastRequestAt === undefined ? {} : { lastRequestAt }),
+    });
+    let refreshed = false;
+    server.use(
+      http.get("/api/dashboard/overview", () => {
+        const rows = refreshed
+          ? [row("beta", minutesAgo(0)), row("alpha", minutesAgo(5))]
+          : [
+              row("alpha", minutesAgo(5)),
+              row("beta", minutesAgo(125)),
+              row("skewed", new Date(Date.now() + 90_000).toISOString()),
+              row("legacy", undefined),
+            ];
+        return HttpResponse.json(
+          createDashboardOverview({ apiKeyUsage: { window: "1h", usedKeyCount: rows.length, rows } }),
+        );
+      }),
+    );
+
+    window.history.pushState({}, "", "/dashboard/overview");
+    renderWithProviders(<App />);
+
+    const keysSection = await screen.findByRole("region", { name: "API keys in use" });
+    const items = () => within(keysSection).getAllByRole("listitem");
+    const names = () => items().map((item) => within(item).getByText(/-name$/).textContent);
+    await waitFor(() => expect(items()).toHaveLength(4));
+    expect(names()).toEqual(["alpha-name", "beta-name", "skewed-name", "legacy-name"]);
+    // Keyboard users can reach and scroll the bounded list in every browser.
+    expect(within(keysSection).getByRole("list")).toHaveAttribute("tabindex", "0");
+    expect(within(items()[0]).getByText("5m ago")).toBeInTheDocument();
+    expect(within(items()[1]).getByText("2h ago")).toBeInTheDocument();
+    expect(within(items()[2]).getByText("just now")).toBeInTheDocument();
+    expect(items()[3].textContent).not.toMatch(/ago|just now/);
+
+    refreshed = true;
+    await user.click(screen.getByRole("button", { name: "Refresh dashboard" }));
+    await waitFor(() => expect(items()).toHaveLength(2));
+    expect(names()).toEqual(["beta-name", "alpha-name"]);
+    expect(within(items()[0]).getByText("just now")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "API keys in use" })).toBe(keysSection);
+  });
+
+  it("switches the API key window through the URL, expands to 25 rows locally and resets on window change", async () => {
+    const user = userEvent.setup({ delay: null });
+    const makeRows = (count: number, prefix: string) =>
+      Array.from({ length: count }, (_, idx) => ({
+        apiKeyId: `${prefix}_${idx + 1}`,
+        name: `${prefix}-key-${String(idx + 1).padStart(2, "0")}`,
+        requestCount: 500 - idx,
+        errorCount: idx === 0 ? 5 : 0,
+        totalTokens: 100_000 - idx,
+        cachedInputTokens: 0,
+        lastRequestAt: new Date(Date.now() - idx * 60_000).toISOString(),
+      }));
+    const requestedWindows: (string | null)[] = [];
+    server.use(
+      http.get("/api/dashboard/overview", ({ request }) => {
+        const win = new URL(request.url).searchParams.get("apiKeyWindow");
+        requestedWindows.push(win);
+        const rows = win === "30m" ? makeRows(2, "halfh") : makeRows(25, win === "8h" ? "eight" : "hour");
+        return HttpResponse.json(
+          createDashboardOverview({
+            apiKeyUsage: { window: parseApiKeyUsageWindow(win), usedKeyCount: rows.length + 1, rows },
+          }),
+        );
+      }),
+    );
+
+    window.history.pushState({}, "", "/dashboard/overview");
+    renderWithProviders(<App />);
+
+    const keysSection = await screen.findByRole("region", { name: "API keys in use" });
+    expect(await within(keysSection).findByText("hour-key-01")).toBeInTheDocument();
+    expect(within(keysSection).getByText("5 err")).toBeInTheDocument();
+    expect(within(keysSection).getAllByRole("listitem")).toHaveLength(12);
+    await user.click(within(keysSection).getByRole("button", { name: "Show +13 more" }));
+    expect(within(keysSection).getAllByRole("listitem")).toHaveLength(25);
+
+    const windowGroup = within(keysSection).getByRole("group", { name: "API keys activity window" });
+    await user.click(within(windowGroup).getByRole("button", { name: "8h" }));
+    expect(await screen.findByText("eight-key-01")).toBeInTheDocument();
+    expect(new URLSearchParams(window.location.search).get("apiKeyWindow")).toBe("8h");
+    expect(requestedWindows).toContain("8h");
+    expect(within(screen.getByRole("region", { name: "API keys in use" })).getAllByRole("listitem")).toHaveLength(12);
+
+    await user.click(within(screen.getByRole("group", { name: "API keys activity window" })).getByRole("button", { name: "30m" }));
+    expect(await screen.findByText("halfh-key-01")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Show \+/ })).not.toBeInTheDocument();
+  });
+
+  it("retains same-session overview and keeps the window selector usable when switching to a failing apiKeyWindow", async () => {
+    const user = userEvent.setup();
+    let fail8h = true;
+
+    server.use(
+      http.get("/api/dashboard/overview", ({ request }) => {
+        const win = new URL(request.url).searchParams.get("apiKeyWindow");
+        if (win === "8h" && fail8h) {
+          return HttpResponse.json(
+            { error: { code: "window_failed", message: "8h overview failed" } },
+            { status: 500 },
+          );
+        }
+        return HttpResponse.json(
+          createDashboardOverview({
+            apiKeyUsage: {
+              window: win === "8h" ? "8h" : "1h",
+              usedKeyCount: 1,
+              rows: [
+                {
+                  apiKeyId: win === "8h" ? "k_8h" : "k_1h",
+                  name: win === "8h" ? "eight-hour-recovered" : "one-hour-working",
+                  requestCount: 42,
+                  errorCount: 0,
+                  totalTokens: 12_000,
+                  cachedInputTokens: 500,
+                },
+              ],
+            },
+          }),
+        );
+      }),
+    );
+
+    window.history.pushState({}, "", "/dashboard/overview");
+    renderWithProviders(<App />);
+
+    const keysSection = await screen.findByRole("region", { name: "API keys in use" });
+    expect(within(keysSection).getByText("one-hour-working")).toBeInTheDocument();
+
+    // Switching to failing 8h MUST retain Activity, Accounts, and the window selector with stale labeling
+    const windowGroup = within(keysSection).getByRole("group", { name: "API keys activity window" });
+    await user.click(within(windowGroup).getByRole("button", { name: "8h" }));
+
+    expect(await screen.findByText("8h overview failed")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Accounts" })).toBeInTheDocument();
+    expect(within(keysSection).getByText("Showing 1h data · 8h failed")).toBeInTheDocument();
+    expect(within(keysSection).getByText("one-hour-working")).toBeInTheDocument();
+    expect(within(windowGroup).getByRole("button", { name: "1h" })).toBeInTheDocument();
+
+    // Operator can recover immediately by selecting 1h right from the card selector
+    await user.click(within(windowGroup).getByRole("button", { name: "1h" }));
+    await waitFor(() => expect(screen.queryByText("8h overview failed")).not.toBeInTheDocument());
+    expect(within(keysSection).queryByText("Showing 1h data · 8h failed")).not.toBeInTheDocument();
+    expect(within(keysSection).getByText("one-hour-working")).toBeInTheDocument();
+
+    // Switching again once 8h is healthy loads 8h cleanly
+    fail8h = false;
+    await user.click(within(windowGroup).getByRole("button", { name: "8h" }));
+    expect(await within(keysSection).findByText("eight-hour-recovered")).toBeInTheDocument();
   });
 
   it("writes the timeframe to the URL and refetches the overview for it", async () => {
