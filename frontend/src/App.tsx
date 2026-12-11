@@ -2,7 +2,7 @@ import { lazy, Suspense, useState, type CSSProperties } from "react";
 import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 
 import { AppHeader } from "@/components/layout/app-header";
-import { routePermission } from "@/components/layout/nav-items";
+import { DASHBOARD_HOME, routePermission } from "@/components/layout/nav-items";
 import {
   NotFoundPage,
   RouteErrorBoundary,
@@ -110,9 +110,9 @@ export default function App() {
       <AuthGate>
         <Routes>
           <Route element={<AppLayout />}>
-            <Route path="/" element={<Navigate to="/dashboard" replace />} />
+            <Route path="/" element={<Navigate to={DASHBOARD_HOME} replace />} />
             {/* Public pending screen: once the account exists, "Try again" lands in the app. */}
-            <Route path="/auth/pending" element={<Navigate to="/dashboard" replace />} />
+            <Route path="/auth/pending" element={<Navigate to={DASHBOARD_HOME} replace />} />
             {/* Public login route (`?local=1` is the break-glass form): a session
                 that already exists belongs in the app, not on a not-found page —
                 and, when a same-tab sign-in flow it started failed here, back on

@@ -18,7 +18,7 @@
 #### Scenario: Signed in on the pending route
 
 - **WHEN** an authenticated session opens `/auth/pending`
-- **THEN** the router redirects to `/dashboard`
+- **THEN** the router redirects to `/dashboard/overview`
 
 ### Requirement: Invite dialog password-less option
 

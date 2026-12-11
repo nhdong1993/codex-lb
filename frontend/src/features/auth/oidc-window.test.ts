@@ -151,18 +151,18 @@ describe("the sign-in flow window", () => {
     }
   });
 
-  it("sends a signed-in session on the login route to the dashboard, or back to the card it left", () => {
-    expect(signedInLoginDestination()).toBe("/dashboard");
+  it("sends a signed-in session on the login route to the Overview, or back to the card it left", () => {
+    expect(signedInLoginDestination()).toBe("/dashboard/overview");
 
     // Only a marker this module wrote counts; leftovers under the same key do not.
     window.sessionStorage.setItem("codex-lb.oidc-flow", JSON.stringify({ providerId: PROVIDER_ID }));
-    expect(signedInLoginDestination()).toBe("/dashboard");
+    expect(signedInLoginDestination()).toBe("/dashboard/overview");
 
     rememberFlow({ providerId: PROVIDER_ID, purpose: "test-login", verifiedAt: null });
     expect(signedInLoginDestination()).toBe(ORGANISATION_SETTINGS_RETURN_URL);
     // Looked at, never spent: the card is what consumes the marker.
     expect(takeFlow()).not.toBeNull();
-    expect(signedInLoginDestination()).toBe("/dashboard");
+    expect(signedInLoginDestination()).toBe("/dashboard/overview");
   });
 
   it("stops watching when the caller does", () => {

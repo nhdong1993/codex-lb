@@ -228,6 +228,19 @@ function RequestLogTableHead({
   );
 }
 
+// One request id can carry several log rows (for example a success row and then
+// an error row), so the id alone is not a React key: duplicate keys leave rows
+// from an earlier page in the DOM. The occurrence number only separates exact ties.
+function requestRowKeys(requests: RequestLog[]): string[] {
+  const seen = new Map<string, number>();
+  return requests.map(({ requestId, requestedAt }) => {
+    const pair = JSON.stringify([requestId, requestedAt]);
+    const occurrence = seen.get(pair) ?? 0;
+    seen.set(pair, occurrence + 1);
+    return JSON.stringify([requestId, requestedAt, occurrence]);
+  });
+}
+
 function formatRequestCostSummary(request: RequestLog | null, t: ReturnType<typeof useTranslation>["t"]): string | null {
   if (!request || request.status !== "ok") {
     return null;
@@ -361,6 +374,8 @@ export function RecentRequestsTable({
     );
   }
 
+  const rowKeys = requestRowKeys(requests);
+
   return (
     <div className="space-y-3">
     <div className="rounded-xl border bg-card">
@@ -386,7 +401,7 @@ export function RecentRequestsTable({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {requests.map((request) => {
+            {requests.map((request, index) => {
               const time = formatDateTimeLines(request.requestedAt, dateDisplayFormat);
               const accountLabel = request.accountId ? (accountLabelMap.get(request.accountId) ?? request.accountId) : t("dashboard.requests.unassigned");
               const isEmailLabel = !!(request.accountId && emailLabelIds.has(request.accountId));
@@ -401,7 +416,7 @@ export function RecentRequestsTable({
               const generationSpeed = formatGenerationSpeed(request);
 
               return (
-                <TableRow key={request.requestId}>
+                <TableRow key={rowKeys[index]}>
                   {isColumnVisible("time") ? <TableCell className="pl-4 align-top">
                     <div className="leading-tight">
                       <div className="text-sm font-medium">{time.primary}</div>

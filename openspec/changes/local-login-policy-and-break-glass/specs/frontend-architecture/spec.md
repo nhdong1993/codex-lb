@@ -113,7 +113,7 @@ The auth gate SHALL read the current location and SHALL render public routes bef
 #### Scenario: Signed in on the pending route
 
 - **WHEN** an authenticated session opens `/auth/pending`
-- **THEN** the router redirects to `/dashboard`
+- **THEN** the router redirects to `/dashboard/overview`
 
 #### Scenario: The pending screen is not a second door
 

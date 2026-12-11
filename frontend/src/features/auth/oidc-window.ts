@@ -6,6 +6,7 @@
 // first-party completion signal at all, and everything here exists to turn
 // "the window came back" into "ask the server again" — never into an answer.
 
+import { DASHBOARD_HOME } from "@/components/layout/nav-items";
 import { ORGANISATION_SETTINGS_RETURN_URL } from "@/features/settings/advanced-settings-deeplink";
 
 /**
@@ -50,8 +51,6 @@ const CLOSED_POLL_MS = 500;
  */
 const FLOW_WATCH_LIMIT_MS = 600_000;
 
-/** The dashboard, where a signed-in session on the login route ordinarily belongs. */
-const DASHBOARD_ROUTE = "/dashboard";
 
 export type OidcFlowPurpose = "test-login";
 
@@ -141,7 +140,7 @@ export function takeFlow(): OidcFlowMarker | null {
 /**
  * Where a signed-in session that landed on the login route belongs.
  *
- * Ordinarily the dashboard. But the server ends every *failed* sign-in flow at
+ * Ordinarily the dashboard Overview. But the server ends every *failed* sign-in flow at
  * the login screen, and a same-tab pre-flight is the one flow whose failure
  * arrives there with the operator still signed in: sending them to the
  * dashboard would strand them a page away from the card that started it, with
@@ -149,7 +148,7 @@ export function takeFlow(): OidcFlowMarker | null {
  * card is what consumes it, and what asks the server for the verdict.
  */
 export function signedInLoginDestination(): string {
-  return parseMarker(peekMarker()) === null ? DASHBOARD_ROUTE : ORGANISATION_SETTINGS_RETURN_URL;
+  return parseMarker(peekMarker()) === null ? DASHBOARD_HOME : ORGANISATION_SETTINGS_RETURN_URL;
 }
 
 /**
