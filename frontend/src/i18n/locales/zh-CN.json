@@ -2131,6 +2131,7 @@
   "dashboard.overview.apiKeys.columns.errors": "错误",
   "dashboard.overview.apiKeys.columns.limit": "限额",
   "dashboard.overview.apiKeys.limitBarLabel": "{{name}} 限额使用情况（{{window}}）",
+  "dashboard.overview.apiKeys.lifetimeShort": "永久",
   "dashboard.overview.apiKeys.limitDetails": "{{name}} 的限额详情",
   "dashboard.overview.apiKeys.showLess": "收起",
   "dashboard.overview.apiKeys.loadingWindow": "当前显示 {{shown}} 数据 · 正在加载 {{requested}}…",

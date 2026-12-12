@@ -2131,6 +2131,7 @@
   "dashboard.overview.apiKeys.columns.errors": "Errors",
   "dashboard.overview.apiKeys.columns.limit": "Limit",
   "dashboard.overview.apiKeys.limitBarLabel": "{{name}} limit usage ({{window}})",
+  "dashboard.overview.apiKeys.lifetimeShort": "Lifetime",
   "dashboard.overview.apiKeys.limitDetails": "Limit details for {{name}}",
   "dashboard.overview.apiKeys.showLess": "Show less",
   "dashboard.overview.apiKeys.loadingWindow": "Showing {{shown}} data · loading {{requested}}…",
