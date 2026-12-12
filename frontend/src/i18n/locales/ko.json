@@ -1933,6 +1933,7 @@
   "dashboard.overview.apiKeys.columns.errors": "오류",
   "dashboard.overview.apiKeys.columns.limit": "한도",
   "dashboard.overview.apiKeys.limitBarLabel": "{{name}} 한도 사용량 ({{window}})",
+  "dashboard.overview.apiKeys.lifetimeShort": "전체 기간",
   "dashboard.overview.apiKeys.limitDetails": "{{name}} 한도 상세",
   "dashboard.overview.apiKeys.showLess": "접기",
   "dashboard.overview.apiKeys.loadingWindow": "{{shown}} 데이터 표시 중 · {{requested}} 불러오는 중…",

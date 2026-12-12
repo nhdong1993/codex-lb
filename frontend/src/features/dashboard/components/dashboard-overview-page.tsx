@@ -795,7 +795,12 @@ function ApiKeyUsageRowItem({ row }: { row: DashboardApiKeyUsageRow }) {
                 />
               </span>
               <span className="shrink-0 text-foreground">{worstPercent}%</span>
-              <span className="col-span-2 min-w-0 truncate font-sans">{windowLabel(worst)}</span>
+              <span className="col-span-2 min-w-0 truncate font-sans">
+                {/* The cell is narrow: lifetime gets a short label, the details keep "(no reset)". */}
+                {worst.limitWindow === "lifetime"
+                  ? t("dashboard.overview.apiKeys.lifetimeShort")
+                  : windowLabel(worst)}
+              </span>
             </button>
           ) : (
             <span>{srLabel("limit")}—</span>

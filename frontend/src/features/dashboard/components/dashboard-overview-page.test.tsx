@@ -279,6 +279,7 @@ describe("DashboardOverviewPage", () => {
       row("edge", [limit(4, "total_tokens", "daily", 896, 1_000)]),
       row("warm", [limit(5, "total_tokens", "weekly", 696, 1_000)]),
       row("exact", [limit(6, "total_tokens", "daily", 58, 100)]),
+      row("forever", [limit(7, "total_tokens", "lifetime", 10, 100)]),
     ];
     server.use(
       http.get("/api/dashboard/overview", () =>
@@ -290,12 +291,12 @@ describe("DashboardOverviewPage", () => {
     renderWithProviders(<App />);
 
     const keysSection = await screen.findByRole("region", { name: "API keys in use" });
-    await waitFor(() => expect(within(keysSection).getAllByRole("listitem")).toHaveLength(6));
+    await waitFor(() => expect(within(keysSection).getAllByRole("listitem")).toHaveLength(7));
     const header = within(keysSection).getByTestId("api-keys-columns");
     for (const label of ["Key", "Last used", "Requests", "Tokens", "Errors", "Limit"]) {
       expect(within(header).getByText(label)).toBeInTheDocument();
     }
-    const [hot, tiny, open, edge, warm, exact] = within(keysSection).getAllByRole("listitem");
+    const [hot, tiny, open, edge, warm, exact, forever] = within(keysSection).getAllByRole("listitem");
     expect(within(hot).getByText("1.23K")).toBeInTheDocument();
     expect(within(hot).getByText("4.64M")).toBeInTheDocument();
     expect(within(hot).getByText("3")).toBeInTheDocument();
@@ -331,6 +332,12 @@ describe("DashboardOverviewPage", () => {
     expect(barFill(warm)).toHaveClass("bg-primary");
     // Whole percentages stay exact: 58/100 is 58%, not 57%.
     expect(within(exact).getByRole("button", { name: /58%/ })).toBeInTheDocument();
+
+    // Lifetime uses a short label in the cell; the details keep the full "(no reset)" wording.
+    const foreverLimit = within(forever).getByRole("button", { name: /10%/ });
+    expect(foreverLimit).toHaveTextContent(/Lifetime$/);
+    await user.click(foreverLimit);
+    expect(within(forever).getByText(/Lifetime \(no reset\): 10 \/ 100 \(10%\)/)).toBeInTheDocument();
   });
 
   it("writes the timeframe to the URL and refetches the overview for it", async () => {
