@@ -136,6 +136,9 @@ class SourceWebSocketTurn:
     replay_eligible: bool = False
     # Bridged attempts only; a failure before the relay starts keeps the empty trace.
     trace: _BridgeTrace | None = None
+    # Id of the latest ``response.created`` handed to the client; Codex interrupts by that id.
+    interrupt_response_id: str | None = None
+    interrupt_acknowledged: bool = False
 
     def __post_init__(self) -> None:
         if self.upstream == "http":
@@ -364,6 +367,8 @@ class SourceWebSocketSession:
         self.deadline: float | None = None
         self.turn: SourceWebSocketTurn | None = None
         self.deadline_expired = False
+        # Set when an interrupt acknowledgement could not be written: nothing may be handed off after it.
+        self.transport_failed = False
 
     def limit_preparation_deadline(self, deadline: float) -> float:
         """Apply a selected source's shorter budget before its policy awaits."""
@@ -372,6 +377,8 @@ class SourceWebSocketSession:
 
     async def send(self, event: dict[str, JsonValue], *, turn: SourceWebSocketTurn | None = None) -> None:
         async with self.send_lock:
+            if self.transport_failed:
+                raise WebSocketDisconnect(code=1006)
             if turn is not None:
                 kind = classify_responses_frame(str(event["type"]))
                 # Mark the transport handoff only after obtaining the write
@@ -385,10 +392,50 @@ class SourceWebSocketSession:
                     turn.owner.content_delivered = True
                 # Timed at the same handoff point, for native and bridged turns alike.
                 turn.owner.observe_relayed_event(str(event["type"]), event)
-            await self.scheduler.wait_for(
-                self.websocket.send_text(json.dumps(event, ensure_ascii=True, separators=(",", ":"))),
-                timeout=min(self.stream_idle_timeout, self.request_timeout, self.idle_timeout),
-            )
+                if event["type"] == "response.created" and not turn.interrupt_acknowledged:
+                    response = event.get("response")
+                    response_id = response.get("id") if isinstance(response, dict) else None
+                    turn.interrupt_response_id = response_id if isinstance(response_id, str) and response_id else None
+            await self._write(event)
+
+    async def _write(self, event: dict[str, JsonValue]) -> None:
+        """Write one event; the caller holds ``send_lock``."""
+        await self.scheduler.wait_for(
+            self.websocket.send_text(json.dumps(event, ensure_ascii=True, separators=(",", ":"))),
+            timeout=min(self.stream_idle_timeout, self.request_timeout, self.idle_timeout),
+        )
+
+    async def _acknowledge_interrupt(self, turn: SourceWebSocketTurn | None, response_id: JsonValue) -> bool:
+        """Acknowledge an interrupt of the active generation once; the generation still runs to its terminal.
+
+        Returns ``False`` only when the acknowledgement could not be written.
+        """
+        async with self.send_lock:
+            # Re-checked under the lock so the acknowledgement can never follow the terminal event.
+            if (
+                turn is None
+                or self.turn is not turn
+                or turn.owner.warmup
+                or turn.interrupt_acknowledged
+                or not isinstance(response_id, str)
+                or response_id != turn.interrupt_response_id
+                or turn.terminal_handed_off
+                or turn.owner.finished
+                or self.deadline_expired
+                # The lifecycle flag is polled; the turn may already be timing out.
+                or (self.deadline is not None and self.clock.monotonic() >= self.deadline)
+            ):
+                # shortcut: a provider reusing one response id across turns can get a late interrupt
+                # acknowledged on the later turn (the generation is unchanged); track past ids if that matters.
+                return True
+            turn.interrupt_acknowledged = True
+            try:
+                # A control frame: never passed through turn accounting.
+                await self._write({"type": "response.interrupt.accepted", "response_id": response_id})
+            except (TimeoutError, OSError, RuntimeError, WebSocketDisconnect):
+                self.transport_failed = True
+                return False
+            return True
 
     async def send_error(self, error: ModelSourceForwardingError) -> None:
         await self.send({"type": "error", "status": error.status_code, **error.payload})
@@ -494,6 +541,11 @@ class SourceWebSocketSession:
                 await self.send_error(source_ws_error("invalid_request_error", "Expected a bounded JSON text object"))
                 continue
             event_type = payload.get("type")
+            if event_type == "response.interrupt" and "stream_id" not in payload:
+                # Codex drains or cancels the active response this way; it never takes a queue slot.
+                if not await self._acknowledge_interrupt(self.turn, payload.get("response_id")):
+                    return
+                continue
             if event_type != "response.create" or "stream_id" in payload:
                 await self.send_error(
                     source_ws_error(

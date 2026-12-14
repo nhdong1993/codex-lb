@@ -7,7 +7,7 @@ Clients can talk Responses WebSocket to any streaming Responses model source. Ho
 - **Native**: the source has **Responses WebSocket** enabled. codex-lb keeps one upstream WebSocket per client socket.
 - **Bridged**: every other streaming Responses source. codex-lb keeps the client WebSocket and sends one streaming HTTP Responses request (`POST …/responses`, SSE) per turn. No setting is needed.
 
-Clients can use `/v1/responses` or `/backend-api/codex/responses`, with or without the final slash. Sequential `response.create`, tool-result follow-ups and `generate:false` are supported. Each socket allows one active request and one waiting request. Named streams, steering, application cancellation and background responses are not supported; close the socket to cancel.
+Clients can use `/v1/responses` or `/backend-api/codex/responses`, with or without the final slash. Sequential `response.create`, tool-result follow-ups and `generate:false` are supported. Each socket allows one active request and one waiting request. A `response.interrupt` for the running response (sent by Codex when a subagent result or a steer message is waiting) is acknowledged with `response.interrupt.accepted` and the response still runs to completion; other interrupts are ignored. Named streams, other steering, application cancellation and background responses are not supported; close the socket to cancel.
 
 ## Enabling native WebSocket
 
