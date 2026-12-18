@@ -393,6 +393,7 @@ class SourceDispatch:
     claims: SourceAdmission
     admission_budget: ApiKeyRequestUsageBudget | None
     requested_service_tier: str | None
+    reasoning_effort: str | None = None
     request_kind: str = "normal"
     request_log_source: str = DEFAULT_REQUEST_LOG_SOURCE
     dispatch_kind: str = DEFAULT_DISPATCH_KIND
@@ -743,6 +744,7 @@ class SourceDispatch:
                     api_key_id=self.api_key.id if self.api_key is not None else None,
                     session_id=_owner_lookup_session_id_from_headers(headers),
                     model=self.model,
+                    reasoning_effort=self.reasoning_effort,
                     input_tokens=usage.input_tokens if usage is not None else None,
                     output_tokens=usage.output_tokens if usage is not None else None,
                     cached_input_tokens=usage.cached_input_tokens if usage is not None else None,

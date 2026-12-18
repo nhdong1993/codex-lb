@@ -252,6 +252,43 @@ def normalize_source_reasoning_aliases(payload: dict[str, JsonValue]) -> None:
         payload["thinking"] = preserved_thinking
 
 
+_SOURCE_REASONING_EFFORT_KEYS: tuple[str, ...] = (
+    "reasoning",
+    "reasoning_effort",
+    "reasoningEffort",
+    "thinking",
+    "enable_thinking",
+)
+
+
+def extract_source_reasoning_effort(payload: Mapping[str, JsonValue]) -> str | None:
+    """Return the normalized reasoning effort from a final outbound source payload without mutating it."""
+    probe: dict[str, JsonValue] = {}
+    for key in _SOURCE_REASONING_EFFORT_KEYS:
+        if key in payload:
+            probe[key] = payload[key]
+    if not probe:
+        return None
+    reasoning = probe.get("reasoning")
+    if is_json_mapping(reasoning) and "effort" in reasoning and reasoning["effort"] is None:
+        # An explicit null canonical effort must not hide an alias that is still forwarded.
+        probe["reasoning"] = {key: value for key, value in reasoning.items() if key != "effort"}
+    normalize_reasoning_aliases(probe)
+    reasoning = probe.get("reasoning")
+    if not is_json_mapping(reasoning):
+        return None
+    effort = reasoning.get("effort")
+    if not isinstance(effort, str) or not effort.strip():
+        return None
+    effort = effort.strip().lower()
+    # Log-only metadata: PostgreSQL text rejects NUL and lone surrogates, which would drop the whole row.
+    try:
+        effort.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return None if "\x00" in effort else effort
+
+
 class ApiKeyEnforcementResult(NamedTuple):
     """What :func:`apply_api_key_enforcement` observed while mutating the payload.
 

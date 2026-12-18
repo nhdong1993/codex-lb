@@ -1314,3 +1314,36 @@ async def test_bridge_empty_completion_settlement_failure_is_not_replayed(async_
     assert [(row.status, row.error_code) for row in rows] == [("error", "usage_settlement_failed")]
     assert [reservation.status for reservation in reservations] == ["released"]
     assert get_source_bulkhead().in_flight(source_id) == 0
+
+
+async def test_bridge_turn_records_the_overridden_reasoning_effort(async_client, app_instance):
+    bodies: list[dict[str, Any]] = []
+
+    async def handler(request: web.Request) -> web.StreamResponse:
+        bodies.append(await request.json())
+        return await _sse(request, _turn_events("resp_effort", [MESSAGE]))
+
+    metadata = json.dumps({"supports_reasoning": True, "source_request_overrides": {"reasoning": {"effort": "high"}}})
+    async with stub_source_upstreams() as start:
+        source_id = await create_source(
+            async_client, await start(handler, shutdown_timeout=1), enabled=False, metadata=metadata
+        )
+        key = await create_key(async_client, source_id)
+        async with websocket_client(app_instance, "/v1/responses", key["key"]) as ws:
+            await ws.send(
+                {
+                    "type": "response.create",
+                    "model": "source-ws-model",
+                    "input": [USER_MESSAGE],
+                    "reasoning": {"effort": "minimal"},
+                }
+            )
+            assert (await _receive_turn(ws))[-1]["type"] == "response.completed"
+        rows, _ = await _rows(source_id)
+        logs = await async_client.get("/api/request-logs", params={"limit": 10})
+    assert [body["reasoning"]["effort"] for body in bodies] == ["high"]
+    assert [(row.status, row.reasoning_effort) for row in rows] == [("success", "high")]
+    assert logs.status_code == 200, logs.text
+    assert [entry["reasoningEffort"] for entry in logs.json()["requests"] if entry["model"] == "source-ws-model"] == [
+        "high"
+    ]

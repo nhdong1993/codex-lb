@@ -1018,3 +1018,28 @@ async def test_compact_keeps_history_and_trigger_despite_source_input_override(a
     assert response.status_code == 200, response.text
     assert provider.calls[0][1]["input"] == compact_body(trigger=True)["input"]
     assert provider.calls[0][1]["store"] is False
+
+
+@pytest.mark.parametrize("path", COMPACT_PATHS)
+@pytest.mark.parametrize(
+    "control",
+    [{"thinking": "minimal"}, {"reasoning_effort": "minimal"}, {"reasoning": {"effort": "minimal"}}],
+)
+async def test_compact_logs_record_the_forwarded_reasoning_effort(async_client, provider, path, control):
+    changed = await async_client.patch(f"/api/model-sources/{provider.ids[1]}", json={"isEnabled": False})
+    assert changed.status_code == 200
+    compact = await async_client.post(path, headers=provider.headers, json={**compact_body(), **control})
+    trigger = await async_client.post(
+        path.removesuffix("/compact"), headers=provider.headers, json={**compact_body(trigger=True), **control}
+    )
+    assert compact.status_code == trigger.status_code == 200, (compact.text, trigger.text)
+    assert [
+        forwarded.get("thinking") or forwarded.get("reasoning_effort") or forwarded["reasoning"]["effort"]
+        for _, forwarded in provider.calls
+    ] == ["minimal", "minimal"]
+    async with SessionLocal() as session:
+        logs = (await session.scalars(select(RequestLog).order_by(RequestLog.id))).all()
+    assert [(log.status, log.reasoning_effort) for log in logs] == [("success", "minimal"), ("success", "minimal")]
+    listed = await async_client.get("/api/request-logs", params={"limit": 10})
+    assert listed.status_code == 200, listed.text
+    assert [entry["reasoningEffort"] for entry in listed.json()["requests"]] == ["minimal", "minimal"]

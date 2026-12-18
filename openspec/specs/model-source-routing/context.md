@@ -266,3 +266,9 @@ shared ownership database; they are not evidence of a production rollout. See
 `_source_stream_body` now stops after the chunk that completes the first Responses terminal and closes the source response. Bytes sharing that chunk are still relayed, and settlement keeps its existing rules, including failure precedence. Chat-completions streams are unchanged. The WebSocket→HTTP bridge already closed at its terminal.
 
 Example: the source sends `created`, an output item, a delta and `completed`, then keeps the body open. The client stream now ends right after `completed`, the row is `success` with usage, and the reservation is settled at once. See the change `end-source-streams-at-terminal`.
+
+## Reasoning effort on source request logs
+
+Source-routed Responses (HTTP and WebSocket, native and bridged, including compaction) and Chat Completions record `reasoning_effort` read-only from the final outbound payload, after shaping, source overrides, API-key enforcement and sanitization, so the request log shows what the provider received. No effort in the final payload means an empty value; nothing is inferred from the model, and a later WebSocket turn does not inherit the previous one. An explicit `null` canonical effort does not hide a forwarded alias, and an effort PostgreSQL text cannot store (NUL, lone surrogate) is logged empty so the row survives. Reasoning-token parsing is unchanged.
+
+Example: a client sends `reasoning.effort = "minimal"` to a source whose model override sets `high`; the row and `GET /api/request-logs` report `reasoningEffort: "high"`. See the change `record-source-reasoning-effort`.

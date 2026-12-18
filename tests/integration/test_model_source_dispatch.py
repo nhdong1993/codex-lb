@@ -1766,3 +1766,116 @@ def test_direct_routing_claims_only_inside_the_source_route_helper() -> None:
     assert claim_sites, "the source route no longer claims through the bulkhead"
     assert set(claim_sites) == {"_source_responses_response", "_prepare_source_websocket_turn"}
     assert "context: ProxyContext | None = None" in inspect.getsource(proxy_api._source_responses_response)
+
+
+# -- reasoning effort on the request log -------------------------------------------------------
+
+
+async def _api_log_efforts(async_client: Any, model: str) -> list[str | None]:
+    response = await async_client.get("/api/request-logs", params={"limit": 50})
+    assert response.status_code == 200, response.text
+    return [entry["reasoningEffort"] for entry in response.json()["requests"] if entry["model"] == model]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("label", "client_reasoning", "overrides", "expected"),
+    [
+        ("plain", {"effort": "high"}, None, "high"),
+        ("override", {"effort": "minimal"}, {"reasoning": {"effort": "high"}}, "high"),
+        ("none", None, None, None),
+    ],
+)
+async def test_source_stream_records_the_outbound_reasoning_effort(
+    async_client,
+    source_upstream,
+    label: str,
+    client_reasoning: dict[str, Any] | None,
+    overrides: dict[str, Any] | None,
+    expected: str | None,
+) -> None:
+    await _enable_api_key_auth(async_client)
+    state = _StubState()
+    base_url = await source_upstream(
+        _sse_handler(state, before_hold=[_created(), _ITEM_ADDED, _DELTA, _completed(_USAGE)])
+    )
+    model = f"dispatch-effort-{label}"
+    metadata: dict[str, Any] = {"supports_reasoning": True}
+    if overrides is not None:
+        metadata["source_request_overrides"] = overrides
+    source_id = await _create_model_source(
+        async_client,
+        name=model,
+        model=model,
+        base_url=base_url,
+        supports_responses=True,
+        raw_metadata_json=json.dumps(metadata),
+    )
+    key, _key_id = await _create_unlimited_key(async_client, source_id, name=f"{model}-key")
+    extra = {"reasoning": client_reasoning} if client_reasoning is not None else {}
+
+    async with async_client.stream(
+        "POST", "/v1/responses", headers={"Authorization": f"Bearer {key}"}, json=_request_body(model, **extra)
+    ) as response:
+        assert response.status_code == 200
+        text = "".join([chunk async for chunk in response.aiter_text()])
+    assert "response.completed" in text
+    await _drain(async_client)
+
+    [sent] = state.requests
+    assert (sent.get("reasoning") or {}).get("effort") == expected
+    rows = await _source_rows(source_id)
+    assert [(row.status, row.reasoning_effort) for row in rows] == [("success", expected)]
+    assert await _api_log_efforts(async_client, model) == [expected]
+
+
+@pytest.mark.asyncio
+async def test_stream_disconnect_before_usage_records_the_reasoning_effort(
+    async_client,
+    source_upstream,
+) -> None:
+    await _enable_api_key_auth(async_client)
+    state = _StubState()
+    hold = asyncio.Event()
+    base_url = await source_upstream(
+        _sse_handler(
+            state,
+            before_hold=[_created(), _ITEM_ADDED, _DELTA],
+            hold=hold,
+            after_hold=[_completed(_USAGE)],
+        )
+    )
+    model = "dispatch-cancel-effort"
+    source_id = await _create_model_source(
+        async_client,
+        name=model,
+        model=model,
+        base_url=base_url,
+        supports_responses=True,
+        raw_metadata_json='{"supports_reasoning": true}',
+    )
+    key, _key_id = await _create_unlimited_key(async_client, source_id, name=f"{model}-key")
+
+    stream = _AsgiStream(
+        app=_app(async_client),
+        path="/v1/responses",
+        headers={"authorization": f"Bearer {key}"},
+        body=json.dumps(_request_body(model, reasoning={"effort": "high"})).encode(),
+    )
+    runner = asyncio.create_task(stream.run())
+    try:
+        await stream.wait_for_text("response.output_text.delta")
+        stream.disconnect()
+        await asyncio.wait_for(runner, timeout=10)
+        await _drain(async_client)
+    finally:
+        hold.set()
+        if not runner.done():
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    [sent] = state.requests
+    assert sent["reasoning"]["effort"] == "high"
+    rows = await _source_rows(source_id)
+    assert [(row.status, row.reasoning_effort) for row in rows] == [("cancelled", "high")]
+    assert await _api_log_efforts(async_client, model) == ["high"]

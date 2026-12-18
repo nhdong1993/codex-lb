@@ -1112,3 +1112,48 @@ async def test_source_websocket_concurrent_session_rejected_before_quota(async_c
         async with SessionLocal() as session:
             reservations = (await session.execute(select(ApiKeyUsageReservation))).scalars().all()
         assert len(reservations) == 1 and reservations[0].status == "finalized"
+
+
+async def test_source_native_turns_record_their_own_reasoning_effort(async_client, app_instance):
+    requests = []
+
+    async def handler(request):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        async for message in ws:
+            if message.type == WSMsgType.TEXT:
+                requests.append(json.loads(message.data))
+                await complete(ws, response_id=f"resp_native_{len(requests)}")
+        return ws
+
+    async with stub_source_upstreams() as start:
+        source_id = await create_source(async_client, await start(handler), metadata='{"supports_reasoning": true}')
+        key = await create_key(async_client, source_id)
+        async with websocket_client(app_instance, "/v1/responses", key["key"]) as ws:
+            for i in range(2):
+                payload = {"type": "response.create", "model": "source-ws-model", "input": "hi"}
+                if i == 0:
+                    payload["reasoning"] = {"effort": "high"}
+                else:
+                    payload["previous_response_id"] = "resp_native_1"
+                await ws.send(payload)
+                assert (await ws.receive())["type"] == "response.created"
+                assert (await ws.receive())["delta"] == "hello"
+                assert (await ws.receive())["type"] == "response.completed"
+        async with SessionLocal() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(RequestLog).where(RequestLog.api_key_id == key["id"]).order_by(RequestLog.id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        logs = await async_client.get("/api/request-logs", params={"limit": 10})
+    assert requests[0]["reasoning"]["effort"] == "high"
+    assert "effort" not in (requests[1].get("reasoning") or {})
+    assert [(row.status, row.reasoning_effort) for row in rows] == [("success", "high"), ("success", None)]
+    assert logs.status_code == 200, logs.text
+    api_efforts = [entry["reasoningEffort"] for entry in logs.json()["requests"] if entry["model"] == "source-ws-model"]
+    assert sorted(api_efforts, key=lambda effort: effort is None) == ["high", None]

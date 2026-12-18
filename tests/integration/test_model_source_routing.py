@@ -1998,6 +1998,7 @@ async def test_source_stream_setup_cancellation_logs_visible_error_even_if_relea
             "api_key": None,
             "model": "stream-setup-cancel",
             "status": "cancelled",
+            "reasoning_effort": None,
             "error_code": "client_disconnected",
             "error_message": "client disconnected during source stream setup",
         }
@@ -2081,6 +2082,7 @@ async def test_source_request_setup_cancellation_logs_disconnect_even_if_release
             "api_key": None,
             "model": "request-setup-cancel-release-fail",
             "status": "cancelled",
+            "reasoning_effort": None,
             "error_code": "client_disconnected",
             "error_message": "client disconnected during source request setup",
         }
@@ -4262,3 +4264,292 @@ async def test_source_embeddings_without_usage_fails_closed_for_limited_key(asyn
 
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "usage_unavailable"
+
+
+def _chat_usage_stream_frames(chat_id: str) -> bytes:
+    return (
+        f'data: {{"id":"{chat_id}","object":"chat.completion.chunk","choices":'
+        '[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}\n\n'
+        f'data: {{"id":"{chat_id}","object":"chat.completion.chunk","choices":[],'
+        '"usage":{"prompt_tokens":14,"completion_tokens":12}}\n\n'
+        "data: [DONE]\n\n"
+    ).encode()
+
+
+def _effort_chat_completion_body(chat_id: str, model: str) -> dict[str, object]:
+    return {
+        "id": chat_id,
+        "object": "chat.completion",
+        "created": 1,
+        "model": model,
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 8, "completion_tokens": 4},
+    }
+
+
+@pytest.mark.asyncio
+async def test_chat_completion_source_records_reasoning_effort_across_modes(
+    async_client,
+    source_upstream,
+) -> None:
+    await _enable_api_key_auth(async_client)
+    seen_bodies: list[dict[str, object]] = []
+
+    async def handler(request: web.Request) -> web.StreamResponse:
+        body = await request.json()
+        seen_bodies.append(body)
+        if body.get("stream"):
+            response = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
+            await response.prepare(request)
+            await response.write(_chat_usage_stream_frames(f"chatcmpl_{len(seen_bodies)}"))
+            await response.write_eof()
+            return response
+        return web.json_response(_effort_chat_completion_body(f"chatcmpl_{len(seen_bodies)}", str(body["model"])))
+
+    base_url = await source_upstream(handler)
+    reasoning_model = "chat-effort-model"
+    plain_model = "chat-no-effort-model"
+    reasoning_source_id = await _create_model_source(
+        async_client,
+        name="chat-effort-src",
+        model=reasoning_model,
+        base_url=base_url,
+        raw_metadata_json='{"supports_reasoning": true}',
+    )
+    plain_source_id = await _create_model_source(
+        async_client, name="chat-plain-effort-src", model=plain_model, base_url=base_url
+    )
+    unlimited_created = await async_client.post(
+        "/api/api-keys/",
+        json={"name": "chat-effort-unlimited", "assignedSourceIds": [reasoning_source_id, plain_source_id]},
+    )
+    assert unlimited_created.status_code == 200
+    unlimited = {"Authorization": f"Bearer {unlimited_created.json()['key']}"}
+    limited_created = await async_client.post(
+        "/api/api-keys/",
+        json={
+            "name": "chat-effort-limited",
+            "assignedSourceIds": [reasoning_source_id],
+            "limits": [{"limitType": "total_tokens", "limitWindow": "weekly", "maxValue": 10_000}],
+        },
+    )
+    assert limited_created.status_code == 200
+    limited = {"Authorization": f"Bearer {limited_created.json()['key']}"}
+    messages = [{"role": "user", "content": "hi"}]
+
+    # Non-stream, canonical field, normalized to lowercase.
+    res = await async_client.post(
+        "/v1/chat/completions",
+        headers=unlimited,
+        json={"model": reasoning_model, "messages": messages, "reasoning_effort": "HIGH"},
+    )
+    assert res.status_code == 200
+    # Unbuffered stream through the settlement generator, provider alias `thinking`.
+    async with async_client.stream(
+        "POST",
+        "/v1/chat/completions",
+        headers=unlimited,
+        json={"model": reasoning_model, "messages": messages, "thinking": {"type": "enabled"}, "stream": True},
+    ) as streamed:
+        assert streamed.status_code == 200
+        await streamed.aread()
+    # Buffered limited-key stream.
+    async with async_client.stream(
+        "POST",
+        "/v1/chat/completions",
+        headers=limited,
+        json={"model": reasoning_model, "messages": messages, "reasoning_effort": "low", "stream": True},
+    ) as buffered:
+        assert buffered.status_code == 200
+        await buffered.aread()
+    # A model without reasoning support: the canonical field is stripped, the provider alias is forwarded.
+    stripped = await async_client.post(
+        "/v1/chat/completions",
+        headers=unlimited,
+        json={"model": plain_model, "messages": messages, "reasoning_effort": "high"},
+    )
+    assert stripped.status_code == 200
+    aliased = await async_client.post(
+        "/v1/chat/completions",
+        headers=unlimited,
+        json={"model": plain_model, "messages": messages, "reasoningEffort": "low"},
+    )
+    assert aliased.status_code == 200
+
+    assert seen_bodies[0]["reasoning_effort"] == "HIGH"
+    assert seen_bodies[1]["thinking"] == {"type": "enabled"}
+    assert seen_bodies[2]["reasoning_effort"] == "low"
+    assert "reasoning_effort" not in seen_bodies[3] and "reasoningEffort" not in seen_bodies[3]
+    assert seen_bodies[4]["reasoningEffort"] == "low" and "reasoning_effort" not in seen_bodies[4]
+
+    expected = [
+        (reasoning_model, "success", "high", 8, 4),
+        (reasoning_model, "success", "medium", 14, 12),
+        (reasoning_model, "success", "low", 14, 12),
+        (plain_model, "success", None, 8, 4),
+        (plain_model, "success", "low", 8, 4),
+    ]
+    async with SessionLocal() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(RequestLog)
+                    .where(RequestLog.model_source_id.in_([reasoning_source_id, plain_source_id]))
+                    .order_by(RequestLog.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert [
+        (row.model, row.status, row.reasoning_effort, row.input_tokens, row.output_tokens) for row in rows
+    ] == expected
+    logs_resp = await async_client.get("/api/request-logs", params={"limit": 10})
+    assert logs_resp.status_code == 200
+    entries = list(reversed(logs_resp.json()["requests"]))
+    assert [(entry["model"], entry["reasoningEffort"]) for entry in entries] == [
+        (model, effort) for model, _status, effort, _input, _output in expected
+    ]
+
+
+@pytest.mark.asyncio
+async def test_chat_settlement_failure_keeps_reasoning_effort_without_changing_billing_fields(
+    async_client,
+    source_upstream,
+    monkeypatch,
+) -> None:
+    await _enable_api_key_auth(async_client)
+    seen_bodies: list[dict[str, object]] = []
+
+    async def handler(request: web.Request) -> web.StreamResponse:
+        body = await request.json()
+        seen_bodies.append(body)
+        if body.get("stream"):
+            response = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
+            await response.prepare(request)
+            await response.write(_chat_usage_stream_frames("chatcmpl_buf_fail"))
+            await response.write_eof()
+            return response
+        return web.json_response(_effort_chat_completion_body("chatcmpl_ns_fail", str(body["model"])))
+
+    base_url = await source_upstream(handler)
+    model = "chat-settle-fail-effort"
+    source_id = await _create_model_source(
+        async_client, name=model, model=model, base_url=base_url, raw_metadata_json='{"supports_reasoning": true}'
+    )
+    created = await async_client.post(
+        "/api/api-keys/",
+        json={
+            "name": "settle-fail-effort-key",
+            "assignedSourceIds": [source_id],
+            "limits": [{"limitType": "total_tokens", "limitWindow": "weekly", "maxValue": 1_000}],
+        },
+    )
+    assert created.status_code == 200
+    headers = {"Authorization": f"Bearer {created.json()['key']}"}
+
+    async def broken_finalize(self, reservation_id, **kwargs):
+        raise RuntimeError("settlement boom")
+
+    monkeypatch.setattr(ApiKeysService, "finalize_usage_reservation", broken_finalize)
+    messages = [{"role": "user", "content": "hi"}]
+
+    ns_resp = await async_client.post(
+        "/v1/chat/completions",
+        headers=headers,
+        json={"model": model, "messages": messages, "reasoning_effort": "high"},
+    )
+    assert ns_resp.status_code == 502
+    assert ns_resp.json()["error"]["code"] == "usage_settlement_failed"
+    buf_resp = await async_client.post(
+        "/v1/chat/completions",
+        headers=headers,
+        json={"model": model, "messages": messages, "reasoning_effort": "medium", "stream": True},
+    )
+    assert buf_resp.status_code == 502
+    assert buf_resp.json()["error"]["code"] == "usage_settlement_failed"
+    assert [body["reasoning_effort"] for body in seen_bodies] == ["high", "medium"]
+
+    async with SessionLocal() as session:
+        reserved = (
+            (await session.execute(select(ApiKeyUsageReservation).where(ApiKeyUsageReservation.status == "reserved")))
+            .scalars()
+            .all()
+        )
+        logs = (
+            (
+                await session.execute(
+                    select(RequestLog).where(RequestLog.model_source_id == source_id).order_by(RequestLog.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert reserved == []
+    assert [
+        (row.status, row.error_code, row.reasoning_effort, row.input_tokens, row.output_tokens, row.cost_usd)
+        for row in logs
+    ] == [
+        ("error", "usage_settlement_failed", "high", None, None, 0.0),
+        ("error", "usage_settlement_failed", "medium", None, None, 0.0),
+    ]
+    logs_resp = await async_client.get("/api/request-logs", params={"limit": 10})
+    assert logs_resp.status_code == 200
+    assert [entry["reasoningEffort"] for entry in reversed(logs_resp.json()["requests"])] == ["high", "medium"]
+
+
+@pytest.mark.asyncio
+async def test_chat_stream_abandoned_before_the_body_records_the_reasoning_effort(async_client, source_upstream):
+    prepared = asyncio.Event()
+    release_token = asyncio.Event()
+    seen_bodies: list[dict[str, object]] = []
+
+    async def slow_prompt_processing(request: web.Request) -> web.StreamResponse:
+        seen_bodies.append(await request.json())
+        response = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        prepared.set()
+        await release_token.wait()
+        await response.write_eof()
+        return response
+
+    base_url = await source_upstream(slow_prompt_processing, handler_cancellation=True, shutdown_timeout=1.0)
+    model = "source-pre-body-effort-model"
+    await _create_model_source(
+        async_client,
+        name="pre-body-effort",
+        model=model,
+        base_url=base_url,
+        raw_metadata_json='{"supports_reasoning": true}',
+    )
+    body = {"model": model, "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "high", "stream": True}
+    stream = _AsgiStream(
+        app=async_client._transport.app,
+        path="/v1/chat/completions",
+        headers={},
+        body=json.dumps(body).encode(),
+        stall_response_start=True,
+    )
+    runner = asyncio.create_task(stream.run())
+    try:
+        await asyncio.wait_for(prepared.wait(), timeout=5)
+        await stream.wait_for_response_start(timeout=5)
+        stream.disconnect()
+        await asyncio.wait_for(runner, timeout=5)
+    finally:
+        release_token.set()
+        if not runner.done():
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
+
+    assert [sent["reasoning_effort"] for sent in seen_bodies] == ["high"]
+    async with SessionLocal() as session:
+        log = (await session.execute(select(RequestLog).where(RequestLog.model == model))).scalar_one()
+    assert (log.status, log.error_code, log.reasoning_effort) == (
+        "cancelled",
+        "client_disconnected_before_body",
+        "high",
+    )
+    logs_resp = await async_client.get("/api/request-logs", params={"limit": 10})
+    assert logs_resp.status_code == 200
+    assert [entry["reasoningEffort"] for entry in logs_resp.json()["requests"] if entry["model"] == model] == ["high"]
