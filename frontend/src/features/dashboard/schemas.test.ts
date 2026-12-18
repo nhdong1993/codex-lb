@@ -148,6 +148,45 @@ describe("DashboardOverviewSchema", () => {
         },
       ],
     });
+    const withSlots = DashboardOverviewSchema.parse({
+      ...base,
+      apiKeyUsage: {
+        window: "1h",
+        usedKeyCount: 1,
+        rows: [
+          {
+            apiKeyId: "key_1",
+            name: "prod-key",
+            requestCount: 1,
+            errorCount: 0,
+            totalTokens: 1,
+            cachedInputTokens: 0,
+            streamSlots: 2,
+            oldestSlotAcquiredAt: "2026-12-18T09:53:00Z",
+          },
+        ],
+        streamSlots: {
+          status: "partial",
+          slotCount: 3,
+          keyCount: 2,
+          unlistedKeys: [
+            { apiKeyId: "key_2", name: "other", streamSlots: 1, oldestSlotAcquiredAt: "2026-12-18T09:51:00Z" },
+          ],
+        },
+      },
+    });
+    expect(withSlots.apiKeyUsage?.rows[0].streamSlots).toBe(2);
+    expect(withSlots.apiKeyUsage?.streamSlots?.status).toBe("partial");
+    expect(() =>
+      DashboardOverviewSchema.parse({
+        ...base,
+        apiKeyUsage: {
+          usedKeyCount: 0,
+          rows: [],
+          streamSlots: { status: "stale", slotCount: 0, keyCount: 0, unlistedKeys: [] },
+        },
+      }),
+    ).toThrow();
     expect(parseApiKeyUsageWindow("30m")).toBe("30m");
     expect(parseApiKeyUsageWindow("1h")).toBe("1h");
     expect(parseApiKeyUsageWindow("4h")).toBe("4h");

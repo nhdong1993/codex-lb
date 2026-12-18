@@ -1332,6 +1332,85 @@ async def test_lifespan_registers_bridge_without_waiting_for_advertise_self_prob
         assert startup_module._startup_complete is True
 
 
+@pytest.mark.asyncio
+async def test_lifespan_heartbeat_loop_publishes_stream_slot_samples_and_survives_snapshot_failure(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import app.main as main
+
+    settings = Settings(
+        otel_enabled=False,
+        otel_exporter_endpoint="",
+        metrics_enabled=False,
+        shutdown_drain_timeout_seconds=1,
+        http_responses_session_bridge_instance_id="pod-a",
+    )
+    settings_cache = SimpleNamespace(
+        invalidate=AsyncMock(),
+        refresh=AsyncMock(return_value=SimpleNamespace()),
+        get=AsyncMock(return_value=SimpleNamespace()),
+    )
+    published: list[str | None] = []
+    loop_done = asyncio.Event()
+
+    async def _heartbeat(instance_id: str, **kwargs: object) -> None:
+        published.append(cast(str | None, kwargs.get("inflight_json")))
+        if len(published) == 3:
+            loop_done.set()
+        if len(published) >= 3:
+            await asyncio.Event().wait()
+
+    ring_service = SimpleNamespace(
+        register=AsyncMock(),
+        mark_stale=AsyncMock(),
+        unregister=AsyncMock(),
+        heartbeat=_heartbeat,
+        list_active=AsyncMock(return_value=[]),
+    )
+    cache_poller = SimpleNamespace(on_invalidation=Mock(), prime=AsyncMock(), start=AsyncMock(), stop=AsyncMock())
+    samples = iter(['{"tick":1}', RuntimeError("snapshot failed"), '{"tick":3}'])
+
+    async def _collect(_proxy_service: object) -> str:
+        sample = next(samples)
+        if isinstance(sample, Exception):
+            raise sample
+        return sample
+
+    monkeypatch.setattr(main, "get_settings", lambda: settings)
+    monkeypatch.setattr(main, "get_settings_cache", lambda: settings_cache)
+    monkeypatch.setattr(main, "ensure_auto_bootstrap_token", AsyncMock(return_value=None))
+    monkeypatch.setattr(main, "get_rate_limit_headers_cache", lambda: SimpleNamespace(invalidate=AsyncMock()))
+    monkeypatch.setattr(main, "reload_additional_quota_registry", lambda: None)
+    monkeypatch.setattr(main, "init_db", AsyncMock())
+    monkeypatch.setattr(main, "init_background_db", Mock())
+    monkeypatch.setattr(main, "init_http_client", AsyncMock())
+    monkeypatch.setattr(main, "_ensure_bridge_durable_schema_ready", AsyncMock())
+    monkeypatch.setattr(main, "verify_encryption_key_fingerprint", AsyncMock(return_value=None))
+    monkeypatch.setattr(main, "close_http_client", AsyncMock())
+    monkeypatch.setattr(main, "close_db", AsyncMock())
+    monkeypatch.setattr(main, "build_usage_refresh_scheduler", lambda: _DummyScheduler())
+    monkeypatch.setattr(main, "build_api_key_limit_reset_scheduler", lambda: _DummyScheduler())
+    monkeypatch.setattr(main, "build_model_refresh_scheduler", lambda: _DummyScheduler())
+    monkeypatch.setattr(main, "build_sticky_session_cleanup_scheduler", lambda: _DummyScheduler())
+    monkeypatch.setattr(main, "RingMembershipService", lambda session_factory: ring_service)
+    monkeypatch.setattr(main, "mark_process_dead", Mock())
+    monkeypatch.setattr(main, "RING_HEARTBEAT_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(main, "run_http_bridge_heartbeat_maintenance", AsyncMock())
+    monkeypatch.setattr(main, "refresh_cap_partition", AsyncMock())
+    monkeypatch.setattr(main, "collect_api_key_stream_slots", _collect)
+    monkeypatch.setattr(
+        "app.core.cache.invalidation.CacheInvalidationPoller",
+        lambda session_factory: cache_poller,
+    )
+
+    async with main.lifespan(main.app):
+        await asyncio.wait_for(loop_done.wait(), timeout=5)
+
+    ring_service.register.assert_awaited_once_with("pod-a", endpoint_base_url=None)
+    # Each periodic tick refreshes the member; a failed snapshot clears the sample instead of skipping the heartbeat.
+    assert published == ['{"tick":1}', None, '{"tick":3}']
+
+
 def test_metrics_bind_failure_is_only_benign_in_multiprocess_mode(monkeypatch: pytest.MonkeyPatch):
     import app.main as main
 
