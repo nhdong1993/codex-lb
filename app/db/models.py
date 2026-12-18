@@ -2017,6 +2017,8 @@ class BridgeRingMember(Base):
     registered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=func.now())
     last_heartbeat_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=func.now())
     metadata_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Per-API-key stream slot sample (``app/modules/proxy/api_key_stream_slots.py``); NULL = no sample.
+    inflight_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class HttpBridgeSessionState(str, Enum):

@@ -183,12 +183,30 @@ export const DashboardApiKeyUsageRowSchema = z.object({
   // Optional: older backends omit it, and the whole overview payload must still parse.
   lastRequestAt: z.iso.datetime({ offset: true }).optional(),
   limits: z.array(LimitRuleSchema).optional(),
+  // Live account stream slots; optional so older backends still parse.
+  streamSlots: z.number().int().nonnegative().optional(),
+  oldestSlotAcquiredAt: z.iso.datetime({ offset: true }).nullable().optional(),
+});
+
+export const DashboardApiKeyStreamSlotsSchema = z.object({
+  status: z.enum(["ok", "partial", "unavailable"]),
+  slotCount: z.number().int().nonnegative(),
+  keyCount: z.number().int().nonnegative(),
+  unlistedKeys: z.array(
+    z.object({
+      apiKeyId: z.string(),
+      name: z.string(),
+      streamSlots: z.number().int().nonnegative(),
+      oldestSlotAcquiredAt: z.iso.datetime({ offset: true }),
+    }),
+  ),
 });
 
 export const DashboardApiKeyUsageSummarySchema = z.object({
   window: ApiKeyUsageWindowSchema.optional(),
   usedKeyCount: z.number().int().nonnegative(),
   rows: z.array(DashboardApiKeyUsageRowSchema),
+  streamSlots: DashboardApiKeyStreamSlotsSchema.optional(),
 });
 
 export const DashboardOverviewSchema = z.object({

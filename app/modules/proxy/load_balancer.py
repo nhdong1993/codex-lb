@@ -365,6 +365,10 @@ class LoadBalancer:
                 api_key_id=api_key_id,
             )
 
+    async def detached_runtime_with_clock(self) -> tuple[dict[str, RuntimeState], Clock]:
+        async with self._runtime_lock:
+            return self._detached_runtime_snapshot(routing_tunables=self.current_routing_tunables()), self._clock
+
     async def account_pressure_snapshot(self, account_id: str) -> tuple[int, int, float]:
         async with self._runtime_lock:
             runtime = self._runtime.get(account_id)

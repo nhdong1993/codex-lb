@@ -535,4 +535,118 @@ describe("DashboardOverviewPage", () => {
     expect(screen.getByRole("heading", { name: "Activity over time" })).toBeInTheDocument();
     expect(await screen.findByRole("table")).toBeInTheDocument();
   });
+  it("shows held stream slots per key, the slot total, live keys outside the list, and partial or unavailable samples", async () => {
+    const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const row = (apiKeyId: string, streamSlots: number, oldestSlotAcquiredAt: string | null) => ({
+      apiKeyId,
+      name: `${apiKeyId}-name`,
+      requestCount: 3,
+      errorCount: 0,
+      totalTokens: 100,
+      cachedInputTokens: 0,
+      lastRequestAt: minutesAgo(1),
+      limits: [],
+      streamSlots,
+      oldestSlotAcquiredAt,
+    });
+    const rows = [row("busy", 2, minutesAgo(14)), row("idle", 0, null)];
+    let streamSlots: {
+      status: "ok" | "partial" | "unavailable";
+      slotCount: number;
+      keyCount: number;
+      unlistedKeys: { apiKeyId: string; name: string; streamSlots: number; oldestSlotAcquiredAt: string }[];
+    } = {
+      status: "ok",
+      slotCount: 3,
+      keyCount: 2,
+      unlistedKeys: [
+        { apiKeyId: "hung", name: "hung-name", streamSlots: 1, oldestSlotAcquiredAt: minutesAgo(125) },
+      ],
+    };
+    server.use(
+      http.get("/api/dashboard/overview", () =>
+        HttpResponse.json(
+          createDashboardOverview({ apiKeyUsage: { window: "1h", usedKeyCount: rows.length, rows, streamSlots } }),
+        ),
+      ),
+    );
+
+    window.history.pushState({}, "", "/dashboard/overview");
+    const { unmount } = renderWithProviders(<App />);
+
+    const keysSection = await screen.findByRole("region", { name: "API keys in use" });
+    const total = await within(keysSection).findByText("3 stream slots");
+    expect(total).toHaveAttribute("title", expect.stringContaining("across all keys"));
+    const [busy, idle] = within(keysSection).getAllByRole("listitem");
+    const badge = within(busy).getByLabelText("2 stream slots held, oldest for 14m");
+    expect(badge).toHaveTextContent("2 · 14m");
+    expect(badge).toHaveAttribute("title", expect.stringContaining("Model-source traffic is excluded"));
+    expect(within(idle).queryByLabelText(/stream slots held/)).not.toBeInTheDocument();
+
+    const unlisted = within(keysSection).getByRole("list", { name: "Holding slots outside the list above" });
+    const [hung] = within(unlisted).getAllByRole("listitem");
+    expect(hung).toHaveTextContent("hung-name");
+    expect(within(hung).getByLabelText("1 stream slot held, oldest for 2h")).toBeInTheDocument();
+    unmount();
+
+    streamSlots = { ...streamSlots, status: "partial" };
+    const partialRender = renderWithProviders(<App />);
+    const partialSection = await screen.findByRole("region", { name: "API keys in use" });
+    expect(await within(partialSection).findByText("3 stream slots · partial")).toBeInTheDocument();
+    partialRender.unmount();
+
+    streamSlots = { status: "unavailable", slotCount: 0, keyCount: 0, unlistedKeys: [] };
+    renderWithProviders(<App />);
+    const unavailableSection = await screen.findByRole("region", { name: "API keys in use" });
+    expect(await within(unavailableSection).findByText("Stream slots: —")).toBeInTheDocument();
+    expect(within(unavailableSection).queryByLabelText(/stream slots held/)).not.toBeInTheDocument();
+  });
+
+
+  it("keeps the stream slot sample state visible next to stale window data", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get("/api/dashboard/overview", ({ request }) => {
+        if (new URL(request.url).searchParams.get("apiKeyWindow") === "8h") {
+          return HttpResponse.json({ error: { code: "window_failed", message: "8h overview failed" } }, { status: 500 });
+        }
+        return HttpResponse.json(
+          createDashboardOverview({
+            apiKeyUsage: {
+              window: "1h",
+              usedKeyCount: 1,
+              rows: [
+                {
+                  apiKeyId: "k_1h",
+                  name: "one-hour-working",
+                  requestCount: 1,
+                  errorCount: 0,
+                  totalTokens: 10,
+                  cachedInputTokens: 0,
+                  streamSlots: 1,
+                  oldestSlotAcquiredAt: new Date(Date.now() - 5 * 60_000).toISOString(),
+                },
+              ],
+              streamSlots: { status: "partial", slotCount: 1, keyCount: 1, unlistedKeys: [] },
+            },
+          }),
+        );
+      }),
+    );
+
+    window.history.pushState({}, "", "/dashboard/overview");
+    renderWithProviders(<App />);
+    const keysSection = await screen.findByRole("region", { name: "API keys in use" });
+    const summary = await within(keysSection).findByText("1 stream slot · partial");
+    expect(summary).toHaveAttribute("title", expect.stringContaining("Some replicas did not report"));
+
+    const windowGroup = within(keysSection).getByRole("group", { name: "API keys activity window" });
+    await user.click(within(windowGroup).getByRole("button", { name: "8h" }));
+
+    const status = await within(keysSection).findByText("Showing 1h data · 8h failed");
+    const banner = status.closest("[role=status]") as HTMLElement;
+    expect(within(banner).getByText("1 stream slot · partial")).toBeInTheDocument();
+    expect(within(keysSection).getByLabelText("1 stream slot held, oldest for 5m")).toBeInTheDocument();
+  });
+
 });

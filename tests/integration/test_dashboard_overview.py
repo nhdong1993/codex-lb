@@ -19,6 +19,13 @@ from app.modules.usage.repository import UsageRepository
 pytestmark = pytest.mark.integration
 
 
+@pytest.fixture
+def app_instance(app_instance, isolated_ring):
+    """Keep ``bridge_ring_members`` deterministic: no ambient ring writes during these tests."""
+    del isolated_ring
+    return app_instance
+
+
 def _make_account(
     account_id: str,
     email: str,
@@ -1636,7 +1643,12 @@ async def test_dashboard_overview_api_key_usage_top_25_ordering_filters_and_time
     # Empty state returns { window: "1h", usedKeyCount: 0, rows: [] } for authorized admin caller.
     empty_resp = await async_client.get("/api/dashboard/overview", params={"timeframe": "7d", "weeklyPace": "false"})
     assert empty_resp.status_code == 200
-    assert empty_resp.json()["apiKeyUsage"] == {"window": "1h", "usedKeyCount": 0, "rows": []}
+    assert empty_resp.json()["apiKeyUsage"] == {
+        "window": "1h",
+        "usedKeyCount": 0,
+        "rows": [],
+        "streamSlots": {"status": "unavailable", "slotCount": 0, "keyCount": 0, "unlistedKeys": []},
+    }
 
     async with SessionLocal() as session:
         await AccountsRepository(session).upsert(_make_account("acc_ku", "ku@example.com"))
@@ -1887,6 +1899,8 @@ async def test_dashboard_overview_api_key_usage_top_25_ordering_filters_and_time
         "cachedInputTokens",
         "lastRequestAt",
         "limits",
+        "streamSlots",
+        "oldestSlotAcquiredAt",
     }
 
     assert rows_8h[0] == {
@@ -1898,6 +1912,8 @@ async def test_dashboard_overview_api_key_usage_top_25_ordering_filters_and_time
         "cachedInputTokens": 30,
         "lastRequestAt": "2026-04-15T10:35:00Z",
         "limits": [],
+        "streamSlots": 0,
+        "oldestSlotAcquiredAt": None,
     }
     assert [r["apiKeyId"] for r in rows_8h[1:5]] == [
         "key_02_tie_high_tok",
@@ -1917,6 +1933,8 @@ async def test_dashboard_overview_api_key_usage_top_25_ordering_filters_and_time
         "cachedInputTokens": 5,
         "lastRequestAt": "2026-04-15T07:30:00Z",
         "limits": [],
+        "streamSlots": 0,
+        "oldestSlotAcquiredAt": None,
     }
     assert "deleted_key_missing" not in by_id_8h
     assert "key_27_old_30d" not in by_id_8h
@@ -2052,8 +2070,11 @@ async def test_dashboard_overview_e2e_model_source_request_appears_in_logs_and_k
                 "totalTokens": 65,
                 "cachedInputTokens": 8,
                 "limits": [],
+                "streamSlots": 0,
+                "oldestSlotAcquiredAt": None,
             }
         ],
+        "streamSlots": {"status": "unavailable", "slotCount": 0, "keyCount": 0, "unlistedKeys": []},
     }
 
 
@@ -2262,6 +2283,8 @@ async def test_dashboard_overview_api_key_usage_clamps_negative_cached_and_total
                 "cachedInputTokens": 100,
                 "lastRequestAt": "2026-05-11T14:15:00Z",
                 "limits": [],
+                "streamSlots": 0,
+                "oldestSlotAcquiredAt": None,
             },
             {
                 "apiKeyId": "ku_ctrl_total",
@@ -2272,6 +2295,8 @@ async def test_dashboard_overview_api_key_usage_clamps_negative_cached_and_total
                 "cachedInputTokens": 0,
                 "lastRequestAt": "2026-05-11T08:30:00Z",
                 "limits": [],
+                "streamSlots": 0,
+                "oldestSlotAcquiredAt": None,
             },
             {
                 "apiKeyId": "ku_neg_total",
@@ -2282,8 +2307,11 @@ async def test_dashboard_overview_api_key_usage_clamps_negative_cached_and_total
                 "cachedInputTokens": 0,
                 "lastRequestAt": "2026-05-11T08:30:00Z",
                 "limits": [],
+                "streamSlots": 0,
+                "oldestSlotAcquiredAt": None,
             },
         ],
+        "streamSlots": {"status": "unavailable", "slotCount": 0, "keyCount": 0, "unlistedKeys": []},
     }
 
     await run_hourly_fold_pass(now=fixed_now)
@@ -2509,3 +2537,310 @@ async def test_dashboard_overview_api_key_usage_rows_carry_limits(
         stored = (await session.execute(select(ApiKeyLimit).where(ApiKeyLimit.api_key_id == "limited"))).scalars().all()
         assert sorted(limit.current_value for limit in stored) == [70, 95]
         assert fixed_now - timedelta(seconds=1) in {limit.reset_at for limit in stored}
+
+
+# --- API key stream slots (live, ring-heartbeat aggregated) ---
+
+
+def _epoch(value: datetime) -> float:
+    from datetime import timezone
+
+    return value.replace(tzinfo=timezone.utc).timestamp()
+
+
+def _slot_payload(sampled_at: datetime, keys: dict[str, tuple[int, datetime]]) -> str:
+    import json
+
+    return json.dumps(
+        {"v": 1, "sampled_at": _epoch(sampled_at), "keys": {k: [c, _epoch(t)] for k, (c, t) in keys.items()}}
+    )
+
+
+async def _seed_ring(members: list[tuple[str, datetime, str | None]]) -> None:
+    from sqlalchemy import delete
+
+    from app.db.models import BridgeRingMember
+
+    async with SessionLocal() as session:
+        await session.execute(delete(BridgeRingMember))
+        for instance_id, heartbeat_at, inflight_json in members:
+            session.add(
+                BridgeRingMember(
+                    instance_id=instance_id,
+                    registered_at=heartbeat_at,
+                    last_heartbeat_at=heartbeat_at,
+                    inflight_json=inflight_json,
+                )
+            )
+        await session.commit()
+
+
+async def _seed_keys(key_ids: list[str]) -> None:
+    async with SessionLocal() as session:
+        for key_id in key_ids:
+            session.add(ApiKey(id=key_id, name=f"Name {key_id}", key_hash=f"hash-{key_id}", key_prefix="sk-t"))
+        await session.commit()
+
+
+async def _stream_slots(async_client) -> dict:
+    response = await async_client.get("/api/dashboard/overview", params={"timeframe": "7d", "weeklyPace": "false"})
+    assert response.status_code == 200, response.text
+    return response.json()["apiKeyUsage"]
+
+
+@pytest.mark.asyncio
+async def test_dashboard_overview_stream_slots_sum_fresh_replicas_and_report_states(
+    async_client, db_setup, monkeypatch: pytest.MonkeyPatch
+):
+    fixed_now = datetime(2026, 12, 18, 10, 0, 0)
+    monkeypatch.setattr("app.modules.dashboard.service.utcnow", lambda: fixed_now)
+    async with SessionLocal() as session:
+        await AccountsRepository(session).upsert(_make_account("acc_slots", "slots@example.com"))
+    await _seed_keys(["key_listed", "key_live_only"])
+    async with SessionLocal() as session:
+        await RequestLogsRepository(session).add_log(
+            account_id="acc_slots",
+            request_id="req_slots_1",
+            model="gpt-5.1",
+            input_tokens=10,
+            output_tokens=5,
+            latency_ms=10,
+            status="success",
+            error_code=None,
+            requested_at=fixed_now - timedelta(minutes=5),
+            api_key_id="key_listed",
+        )
+
+    # No fresh member: no observation, never an authoritative zero.
+    await _seed_ring([])
+    assert (await _stream_slots(async_client))["streamSlots"] == {
+        "status": "unavailable",
+        "slotCount": 0,
+        "keyCount": 0,
+        "unlistedKeys": [],
+    }
+    # Only a registered member without a sample (or a malformed one) is still unavailable.
+    await _seed_ring([("replica-a", fixed_now, None), ("replica-b", fixed_now, "{broken")])
+    assert (await _stream_slots(async_client))["streamSlots"]["status"] == "unavailable"
+
+    replica_a = _slot_payload(
+        fixed_now,
+        {"key_listed": (1, fixed_now - timedelta(minutes=3)), "key_live_only": (2, fixed_now - timedelta(minutes=9))},
+    )
+    replica_b = _slot_payload(
+        fixed_now - timedelta(seconds=10),
+        {"key_listed": (2, fixed_now - timedelta(minutes=7)), "key_deleted": (4, fixed_now - timedelta(hours=1))},
+    )
+    stale = _slot_payload(fixed_now - timedelta(seconds=31), {"key_listed": (9, fixed_now - timedelta(hours=2))})
+    await _seed_ring(
+        [
+            ("replica-a", fixed_now, replica_a),
+            ("replica-b", fixed_now - timedelta(seconds=10), replica_b),
+            ("replica-old", fixed_now - timedelta(seconds=31), stale),
+        ]
+    )
+
+    usage = await _stream_slots(async_client)
+    row = usage["rows"][0]
+    assert row["apiKeyId"] == "key_listed"
+    assert row["streamSlots"] == 3
+    assert row["oldestSlotAcquiredAt"] == "2026-12-18T09:53:00Z"
+    # The deleted key is dropped before totals; the stale replica is ignored.
+    assert usage["streamSlots"] == {
+        "status": "ok",
+        "slotCount": 5,
+        "keyCount": 2,
+        "unlistedKeys": [
+            {
+                "apiKeyId": "key_live_only",
+                "name": "Name key_live_only",
+                "streamSlots": 2,
+                "oldestSlotAcquiredAt": "2026-12-18T09:51:00Z",
+            }
+        ],
+    }
+
+    # A fresh member without a usable sample makes the sum visibly partial.
+    await _seed_ring([("replica-a", fixed_now, replica_a), ("replica-c", fixed_now, None)])
+    partial = (await _stream_slots(async_client))["streamSlots"]
+    assert partial["status"] == "partial"
+    assert partial["slotCount"] == 3
+
+    # A sample whose key cannot be stored as text is rejected on its own; the request still succeeds.
+    surrogate = '{"v":1,"sampled_at":%r,"keys":{"\\ud800":[1,%r]}}' % (_epoch(fixed_now), _epoch(fixed_now))
+    await _seed_ring([("replica-a", fixed_now, replica_a), ("replica-bad", fixed_now, surrogate)])
+    malformed = (await _stream_slots(async_client))["streamSlots"]
+    assert malformed["status"] == "partial"
+    assert malformed["slotCount"] == 3
+
+    nul_key = _slot_payload(fixed_now, {"before\x00after": (1, fixed_now)})
+    await _seed_ring([("replica-a", fixed_now, replica_a), ("replica-nul", fixed_now, nul_key)])
+    with_nul = (await _stream_slots(async_client))["streamSlots"]
+    assert with_nul["status"] == "partial"
+    assert with_nul["slotCount"] == 3
+
+
+@pytest.mark.asyncio
+async def test_dashboard_overview_stream_slots_order_unlisted_keys_by_the_clamped_time(
+    async_client, db_setup, monkeypatch: pytest.MonkeyPatch
+):
+    fixed_now = datetime(2026, 12, 18, 10, 0, 0, 500000)
+    monkeypatch.setattr("app.modules.dashboard.service.utcnow", lambda: fixed_now)
+    await _seed_keys(["key_a", "key_z"])
+    # A writer clock running ahead reports acquisitions after the reader's time; both clamp to now.
+    ahead = _slot_payload(
+        fixed_now,
+        {"key_z": (1, fixed_now + timedelta(seconds=1)), "key_a": (1, fixed_now + timedelta(seconds=2))},
+    )
+    await _seed_ring([("replica-a", fixed_now, ahead)])
+
+    unlisted = (await _stream_slots(async_client))["streamSlots"]["unlistedKeys"]
+
+    assert [entry["apiKeyId"] for entry in unlisted] == ["key_a", "key_z"]
+    assert {entry["oldestSlotAcquiredAt"] for entry in unlisted} == {"2026-12-18T10:00:00.500000Z"}
+
+
+@pytest.mark.asyncio
+async def test_dashboard_overview_stream_slots_list_every_live_key_outside_the_activity_rows(
+    async_client, db_setup, monkeypatch: pytest.MonkeyPatch
+):
+    fixed_now = datetime(2026, 12, 18, 10, 0, 0)
+    monkeypatch.setattr("app.modules.dashboard.service.utcnow", lambda: fixed_now)
+    async with SessionLocal() as session:
+        await AccountsRepository(session).upsert(_make_account("acc_many", "many@example.com"))
+    historical = [f"key_hist_{i:02d}" for i in range(26)]
+    live_only = [f"key_live_{i:02d}" for i in range(26)]
+    await _seed_keys(historical + live_only)
+    async with SessionLocal() as session:
+        logs = RequestLogsRepository(session)
+        for i, key_id in enumerate(historical):
+            await logs.add_log(
+                account_id="acc_many",
+                request_id=f"req_many_{i}",
+                model="gpt-5.1",
+                input_tokens=1,
+                output_tokens=1,
+                latency_ms=1,
+                status="success",
+                error_code=None,
+                requested_at=fixed_now - timedelta(minutes=50 - i),
+                api_key_id=key_id,
+            )
+    # key_hist_00 is the oldest request, so it ranks #26 and falls outside the top-25 rows.
+    keys = {key_id: (1, fixed_now - timedelta(seconds=100 + i)) for i, key_id in enumerate(live_only)}
+    keys["key_hist_00"] = (1, fixed_now - timedelta(seconds=10))
+    await _seed_ring([("replica-a", fixed_now, _slot_payload(fixed_now, keys))])
+
+    usage = await _stream_slots(async_client)
+    assert len(usage["rows"]) == 25
+    assert "key_hist_00" not in {row["apiKeyId"] for row in usage["rows"]}
+    unlisted = [entry["apiKeyId"] for entry in usage["streamSlots"]["unlistedKeys"]]
+    assert unlisted == [*reversed(live_only), "key_hist_00"]
+    assert usage["streamSlots"]["keyCount"] == 27
+
+
+@pytest.mark.asyncio
+async def test_dashboard_repository_looks_up_live_key_names_in_bounded_batches(
+    db_setup, monkeypatch: pytest.MonkeyPatch
+):
+    from app.modules.dashboard.repository import DashboardRepository
+
+    await _seed_keys(["k1", "k2", "k3", "k5"])
+    async with SessionLocal() as session:
+        repo = DashboardRepository(session)
+        calls: list[int] = []
+        execute = session.execute
+
+        async def _counting_execute(statement, *args, **kwargs):
+            calls.append(1)
+            return await execute(statement, *args, **kwargs)
+
+        monkeypatch.setattr(session, "execute", _counting_execute)
+        names = await repo.api_key_names_for(["k1", "k2", "k3", "k4", "k5"], batch_size=2)
+        assert names == {"k1": "Name k1", "k2": "Name k2", "k3": "Name k3", "k5": "Name k5"}
+        assert len(calls) == 3
+        assert await repo.api_key_names_for([], batch_size=2) == {}
+        assert len(calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_dashboard_overview_stream_slots_end_to_end_through_the_real_writer(
+    async_client, app_instance, isolated_ring, monkeypatch: pytest.MonkeyPatch
+):
+    from datetime import timezone
+
+    import app.main as main_module
+    from app.dependencies import get_proxy_service_for_app
+    from app.modules.proxy._load_balancer.types import AccountConcurrencyCaps
+    from app.modules.proxy.ring_membership import RingMembershipService
+    from tests.simulation.virtual_time import VirtualClock
+
+    clock = VirtualClock(monotonic_value=1_000.0, epoch_value=_epoch(datetime(2026, 12, 18, 10, 0, 0)))
+
+    def _now() -> datetime:
+        return datetime.fromtimestamp(clock.epoch_value, timezone.utc).replace(tzinfo=None)
+
+    monkeypatch.setattr("app.modules.dashboard.service.utcnow", _now)
+    monkeypatch.setattr("app.modules.proxy.ring_membership.utcnow", _now)
+    balancer = get_proxy_service_for_app(app_instance)._load_balancer
+    monkeypatch.setattr(balancer, "_clock", clock)
+    ring = RingMembershipService(SessionLocal)
+    caps = AccountConcurrencyCaps(response_create_limit=0, stream_limit=0)
+    await _seed_keys(["key_e2e"])
+    await _seed_ring([])
+
+    async def _publish_a() -> None:
+        await isolated_ring(ring, "replica-a", inflight_json=await main_module._ring_inflight_json(app_instance))
+
+    async def _publish_b(keys: dict[str, tuple[int, datetime]]) -> None:
+        await isolated_ring(ring, "replica-b", inflight_json=_slot_payload(_now(), keys))
+
+    async def _entry() -> tuple[str, dict | None]:
+        slots = (await _stream_slots(async_client))["streamSlots"]
+        return slots["status"], next((e for e in slots["unlistedKeys"] if e["apiKeyId"] == "key_e2e"), None)
+
+    t0 = _now()
+    lease = await balancer.acquire_account_lease("acc-e2e", kind="stream", concurrency_caps=caps, api_key_id="key_e2e")
+    await _publish_a()
+    await _publish_b({"key_e2e": (1, t0 - timedelta(seconds=60))})
+    status, entry = await _entry()
+    assert status == "ok"
+    assert entry is not None
+    assert entry["streamSlots"] == 2
+    assert entry["oldestSlotAcquiredAt"] == "2026-12-18T09:59:00Z"
+
+    await balancer.release_account_lease(lease)
+    await _publish_a()
+    status, entry = await _entry()
+    assert entry is not None
+    assert entry["streamSlots"] == 1
+
+    clock.advance(120)
+    await _publish_b({})
+    lease = await balancer.acquire_account_lease("acc-e2e", kind="stream", concurrency_caps=caps, api_key_id="key_e2e")
+    await _publish_a()
+    status, entry = await _entry()
+    assert status == "ok"
+    assert entry is not None
+    assert entry["streamSlots"] == 1
+    assert entry["oldestSlotAcquiredAt"] == "2026-12-18T10:02:00Z"
+
+    await _publish_b({"key_e2e": (1, _now() - timedelta(seconds=5))})
+
+    async def _broken(_service) -> str:
+        raise RuntimeError("snapshot failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(main_module, "collect_api_key_stream_slots", _broken)
+        await _publish_a()
+    status, entry = await _entry()
+    assert status == "partial"
+    assert entry is not None
+    assert entry["streamSlots"] == 1
+
+    await _publish_a()
+    status, entry = await _entry()
+    assert status == "ok"
+    assert entry is not None
+    assert entry["streamSlots"] == 2
+    await balancer.release_account_lease(lease)

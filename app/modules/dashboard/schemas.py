@@ -154,12 +154,31 @@ class DashboardApiKeyUsageRow(DashboardModel):
     cached_input_tokens: int
     last_request_at: datetime
     limits: list[LimitRuleResponse] = Field(default_factory=list)
+    stream_slots: int = 0
+    oldest_slot_acquired_at: datetime | None = None
+
+
+class DashboardApiKeyStreamSlotKey(DashboardModel):
+    api_key_id: str
+    name: str
+    stream_slots: int
+    oldest_slot_acquired_at: datetime
+
+
+class DashboardApiKeyStreamSlots(DashboardModel):
+    """Account stream slots held per key, summed over fresh replica samples."""
+
+    status: Literal["ok", "partial", "unavailable"]
+    slot_count: int
+    key_count: int
+    unlisted_keys: list[DashboardApiKeyStreamSlotKey] = Field(default_factory=list)
 
 
 class DashboardApiKeyUsageSummary(DashboardModel):
     window: DashboardApiKeyUsageWindowKey = "1h"
     used_key_count: int
     rows: list[DashboardApiKeyUsageRow] = Field(default_factory=list)
+    stream_slots: DashboardApiKeyStreamSlots
 
 
 class DashboardOverviewResponse(DashboardModel):

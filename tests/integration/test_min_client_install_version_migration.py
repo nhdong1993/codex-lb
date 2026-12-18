@@ -20,7 +20,7 @@ def test_min_client_install_version_migration_backfill_downgrade_reupgrade_and_s
     database = tmp_path / "min-client-install-version.db"
     url = f"sqlite+aiosqlite:///{database}"
     config = _build_alembic_config(url)
-    assert ScriptDirectory.from_config(config).get_heads() == [REVISION]
+    assert ScriptDirectory.from_config(config).get_heads() == ["20261218_000000_add_bridge_ring_inflight_json"]
     run_upgrade(url, PARENT, bootstrap_legacy=False)
     engine = create_engine(f"sqlite:///{database}")
     try:

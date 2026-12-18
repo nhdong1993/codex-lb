@@ -2650,3 +2650,68 @@ async def test_account_reserved_api_key_migration_upgrade_and_downgrade(tmp_path
             assert await conn.run_sync(_state) == {"column": True, "index": True, "fk": True}
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_bridge_ring_inflight_json_migration_upgrade_and_downgrade(tmp_path):
+    """Upgrade adds a nullable ``inflight_json`` to ``bridge_ring_members`` without
+    touching existing ring rows; downgrade drops it and re-upgrade restores it."""
+    from alembic import command
+    from sqlalchemy import inspect as sa_inspect
+
+    from app.db.migrate import _build_alembic_config
+
+    db_url = f"sqlite+aiosqlite:///{tmp_path / 'bridge-ring-inflight.sqlite'}"
+    revision = "20261218_000000_add_bridge_ring_inflight_json"
+    parent_revision = "20261210_000000_add_min_client_install_version"
+
+    def _has_column(sync_conn) -> bool:
+        return "inflight_json" in {
+            column["name"] for column in sa_inspect(sync_conn).get_columns("bridge_ring_members")
+        }
+
+    async def _rows(conn) -> list[tuple[str, str | None]]:
+        result = await conn.execute(text("SELECT instance_id, metadata_json FROM bridge_ring_members"))
+        return [tuple(row) for row in result.all()]
+
+    await to_thread.run_sync(lambda: run_upgrade(db_url, parent_revision, bootstrap_legacy=False))
+    engine = create_async_engine(db_url, future=True)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO bridge_ring_members "
+                    "(id, instance_id, registered_at, last_heartbeat_at, metadata_json) "
+                    "VALUES ('ring-1', 'pod-a', '2026-12-18 00:00:00', '2026-12-18 00:00:00', "
+                    '\'{"endpoint_base_url":"http://pod-a:2455"}\')'
+                )
+            )
+            assert await conn.run_sync(_has_column) is False
+        before = [("pod-a", '{"endpoint_base_url":"http://pod-a:2455"}')]
+
+        await to_thread.run_sync(lambda: run_upgrade(db_url, revision, bootstrap_legacy=False))
+        async with engine.connect() as conn:
+            assert await conn.run_sync(_has_column) is True
+            assert await _rows(conn) == before
+            inflight = (await conn.execute(text("SELECT inflight_json FROM bridge_ring_members"))).scalar_one()
+            assert inflight is None
+
+        await to_thread.run_sync(lambda: command.downgrade(_build_alembic_config(db_url), parent_revision))
+        async with engine.connect() as conn:
+            assert await conn.run_sync(_has_column) is False
+            assert await _rows(conn) == before
+
+        result = await to_thread.run_sync(lambda: run_upgrade(db_url, "head", bootstrap_legacy=False))
+        assert result.current_revision == _HEAD_REVISION
+        async with engine.begin() as conn:
+            assert await conn.run_sync(_has_column) is True
+            assert await _rows(conn) == before
+            with pytest.raises(Exception):
+                await conn.execute(
+                    text(
+                        "INSERT INTO bridge_ring_members (id, instance_id, registered_at, last_heartbeat_at) "
+                        "VALUES ('ring-2', 'pod-a', '2026-12-18 00:00:00', '2026-12-18 00:00:00')"
+                    )
+                )
+    finally:
+        await engine.dispose()

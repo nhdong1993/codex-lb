@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from app.core import usage as usage_core
 from app.core.config.settings import get_settings
@@ -17,6 +17,8 @@ from app.modules.dashboard.builders import (
 )
 from app.modules.dashboard.repository import DashboardRepository
 from app.modules.dashboard.schemas import (
+    DashboardApiKeyStreamSlotKey,
+    DashboardApiKeyStreamSlots,
     DashboardApiKeyUsageRow,
     DashboardApiKeyUsageSummary,
     DashboardApiKeyUsageWindowKey,
@@ -31,6 +33,8 @@ from app.modules.dashboard.schemas import (
     WeeklyCreditPaceResponse,
 )
 from app.modules.dashboard.weekly_pace import DEMAND_WINDOW, FLEET_BURN_WINDOW, build_weekly_credit_pace
+from app.modules.proxy.api_key_stream_slots import StreamSlotUsage, merge_stream_slot_samples
+from app.modules.proxy.ring_membership import RING_STALE_THRESHOLD_SECONDS
 from app.modules.usage import plan_checks
 from app.modules.usage.builders import (
     align_bucket_window_start,
@@ -242,6 +246,7 @@ class DashboardService:
             if key_usage_rows:
                 for limit in await self._repo.api_key_limits_for([row.api_key_id for row in key_usage_rows]):
                     limits_by_key.setdefault(limit.api_key_id, []).append(_limit_rule_view(limit, now))
+            slots, stream_slots = await self._api_key_stream_slots({row.api_key_id for row in key_usage_rows}, now)
             api_key_usage = DashboardApiKeyUsageSummary(
                 window=api_key_window,
                 used_key_count=used_key_count,
@@ -255,9 +260,14 @@ class DashboardService:
                         cached_input_tokens=row.cached_input_tokens,
                         last_request_at=row.last_request_at,
                         limits=limits_by_key.get(row.api_key_id, []),
+                        stream_slots=slots[row.api_key_id].count if row.api_key_id in slots else 0,
+                        oldest_slot_acquired_at=(
+                            _slot_time(slots[row.api_key_id], now) if row.api_key_id in slots else None
+                        ),
                     )
                     for row in key_usage_rows
                 ],
+                stream_slots=stream_slots,
             )
 
         additional_ts = await self._repo.latest_additional_recorded_at()
@@ -270,6 +280,35 @@ class DashboardService:
             trends=trends,
             weekly_credit_pace=weekly_credit_pace,
             api_key_usage=api_key_usage,
+        )
+
+    async def _api_key_stream_slots(
+        self, listed_key_ids: set[str], now: datetime
+    ) -> tuple[dict[str, StreamSlotUsage], DashboardApiKeyStreamSlots]:
+        """Live stream slots of existing keys, summed over fresh ring members (authorized path only)."""
+        payloads = await self._repo.fresh_ring_inflight_payloads(now - timedelta(seconds=RING_STALE_THRESHOLD_SECONDS))
+        aggregate = merge_stream_slot_samples(payloads, now_epoch=now.replace(tzinfo=timezone.utc).timestamp())
+        unlisted_ids = sorted(key for key in aggregate.slots if key not in listed_key_ids)
+        names = await self._repo.api_key_names_for(unlisted_ids) if unlisted_ids else {}
+        slots = {key: slot for key, slot in aggregate.slots.items() if key in listed_key_ids or key in names}
+        # Sort on the clamped time the response shows, so skew-clamped ties fall back to the key ID.
+        unlisted = sorted(
+            (key for key in slots if key not in listed_key_ids),
+            key=lambda key: (_slot_time(slots[key], now), key),
+        )
+        return slots, DashboardApiKeyStreamSlots(
+            status=aggregate.status,
+            slot_count=sum(slot.count for slot in slots.values()),
+            key_count=len(slots),
+            unlisted_keys=[
+                DashboardApiKeyStreamSlotKey(
+                    api_key_id=key,
+                    name=names[key],
+                    stream_slots=slots[key].count,
+                    oldest_slot_acquired_at=_slot_time(slots[key], now),
+                )
+                for key in unlisted
+            ],
         )
 
     async def get_projections(self) -> DashboardProjectionsResponse:
@@ -594,3 +633,9 @@ def _latest_recorded_at(
     if additional_ts is not None:
         timestamps.append(additional_ts)
     return max(timestamps) if timestamps else None
+
+
+def _slot_time(slot: StreamSlotUsage, now: datetime) -> datetime:
+    # Clamp writer clock skew so a slot never reads as acquired in the future.
+    acquired = datetime.fromtimestamp(slot.oldest_acquired_at, timezone.utc).replace(tzinfo=None)
+    return min(acquired, now)
