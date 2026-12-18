@@ -207,3 +207,37 @@ async def test_mark_stale_preserves_endpoint_within_grace_window(ring_service: R
     endpoint = await ring_service.resolve_endpoint("pod-grace-endpoint")
 
     assert endpoint == "http://10.0.0.15:8080"
+
+
+async def _inflight(factory: Callable[[], AsyncSession], instance_id: str) -> str | None:
+    from sqlalchemy import select
+
+    async with factory() as session:
+        return (
+            await session.execute(
+                select(BridgeRingMember.inflight_json).where(BridgeRingMember.instance_id == instance_id)
+            )
+        ).scalar_one()
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_replaces_inflight_payload_and_register_clears_it(
+    ring_service: RingMembershipService, async_session_factory: Callable[[], AsyncSession]
+) -> None:
+    await ring_service.register("pod-a", endpoint_base_url="http://10.0.0.12:8080")
+    assert await _inflight(async_session_factory, "pod-a") is None
+
+    await ring_service.heartbeat("pod-a", endpoint_base_url="http://10.0.0.12:8080", inflight_json='{"v":1}')
+    assert await _inflight(async_session_factory, "pod-a") == '{"v":1}'
+
+    await ring_service.heartbeat("pod-a", endpoint_base_url="http://10.0.0.12:8080", inflight_json='{"v":2}')
+    assert await _inflight(async_session_factory, "pod-a") == '{"v":2}'
+
+    # A heartbeat without a payload (registration, failed snapshot) never keeps the previous sample.
+    await ring_service.heartbeat("pod-a", endpoint_base_url="http://10.0.0.12:8080")
+    assert await _inflight(async_session_factory, "pod-a") is None
+
+    await ring_service.heartbeat("pod-a", endpoint_base_url="http://10.0.0.12:8080", inflight_json='{"v":3}')
+    await ring_service.register("pod-a", endpoint_base_url="http://10.0.0.12:8080")
+    assert await _inflight(async_session_factory, "pod-a") is None
+    assert await ring_service.list_active(require_endpoint=True) == ["pod-a"]

@@ -109,6 +109,7 @@ from app.modules.health import api as health_api
 from app.modules.model_sources import api as model_sources_api
 from app.modules.oauth import api as oauth_api
 from app.modules.proxy import api as proxy_api
+from app.modules.proxy.api_key_stream_slots import collect_api_key_stream_slots
 from app.modules.proxy.cap_partitioning import refresh_cap_partition
 from app.modules.proxy.durable_bridge_coordinator import DurableBridgeSessionCoordinator
 from app.modules.proxy.durable_bridge_repository import (
@@ -176,6 +177,15 @@ def _ensure_web_asset_mime_types() -> None:
 
 
 _ensure_web_asset_mime_types()
+
+
+async def _ring_inflight_json(app: FastAPI) -> str | None:
+    """Stream-slot sample for this replica's ring heartbeat; None (cleared) when it cannot be taken."""
+    try:
+        return await collect_api_key_stream_slots(getattr(app.state, "proxy_service", None))
+    except Exception:
+        logger.warning("API key stream slot snapshot failed", exc_info=True)
+        return None
 
 
 async def run_http_bridge_heartbeat_maintenance(proxy_service: Any) -> None:
@@ -777,7 +787,9 @@ async def lifespan(app: FastAPI):
         while True:
             await asyncio.sleep(RING_HEARTBEAT_INTERVAL_SECONDS)
             try:
-                await svc.heartbeat(iid, endpoint_base_url=bridge_endpoint_base_url)
+                await svc.heartbeat(
+                    iid, endpoint_base_url=bridge_endpoint_base_url, inflight_json=await _ring_inflight_json(app)
+                )
             except Exception:
                 logger.warning("Ring heartbeat failed", exc_info=True)
             await run_http_bridge_heartbeat_maintenance(getattr(app.state, "proxy_service", None))

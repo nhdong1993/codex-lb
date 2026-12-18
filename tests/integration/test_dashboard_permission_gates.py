@@ -30,6 +30,13 @@ from app.core.auth.dashboard_mode import DashboardAuthMode
 pytestmark = pytest.mark.integration
 
 
+@pytest.fixture
+def app_instance(app_instance, isolated_ring):
+    """Keep ``bridge_ring_members`` deterministic: no ambient ring writes during these tests."""
+    del isolated_ring
+    return app_instance
+
+
 def _principal_without(*removed: Permission) -> DashboardPrincipal:
     grants = {permission: scope for permission, scope in ADMIN_GRANTS.items() if permission not in removed}
     return DashboardPrincipal(
@@ -542,6 +549,8 @@ async def test_dashboard_overview_and_projections_gate_api_key_usage_on_api_keys
 
         with monkeypatch.context() as patch:
             patch.setattr(DashboardRepository, "api_key_limits_for", _forbid_projection_limits, raising=False)
+            patch.setattr(DashboardRepository, "fresh_ring_inflight_payloads", _forbid_projection_limits)
+            patch.setattr(DashboardRepository, "api_key_names_for", _forbid_projection_limits)
             proj = await async_client.get("/api/dashboard/projections")
         assert proj.status_code == 200, proj.text
         proj_json = proj.json()
@@ -574,6 +583,12 @@ async def test_dashboard_overview_and_projections_gate_api_key_usage_on_api_keys
         raise AssertionError("api_key_limits_for must not execute without api_keys:read:all")
 
     monkeypatch.setattr(DashboardRepository, "api_key_limits_for", _forbid_key_limits)
+
+    async def _forbid_stream_slots(*_args, **_kwargs):
+        raise AssertionError("stream slot reads must not execute without api_keys:read:all")
+
+    monkeypatch.setattr(DashboardRepository, "fresh_ring_inflight_payloads", _forbid_stream_slots)
+    monkeypatch.setattr(DashboardRepository, "api_key_names_for", _forbid_stream_slots)
 
     for redacted_principal in (
         guest_principal(),

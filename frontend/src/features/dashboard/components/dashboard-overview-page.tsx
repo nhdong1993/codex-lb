@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, RefreshCw, Users } from "lucide-react";
+import { ArrowLeftRight, KeyRound, RefreshCw, Users } from "lucide-react";
 import { lazy, Suspense, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -653,6 +653,57 @@ function formatLastRequestAge(iso: string, t: (key: string, options?: Record<str
   return t("dashboard.overview.apiKeys.agoDays", { count: Math.floor(hours / 24) });
 }
 
+type ApiKeyStreamSlots = NonNullable<DashboardApiKeyUsageSummary["streamSlots"]>;
+
+function formatHeldAge(iso: string, t: (key: string, options?: Record<string, unknown>) => string): string {
+  const minutes = Math.floor(Math.max(0, Date.now() - new Date(iso).getTime()) / 60_000);
+  if (minutes < 1) return t("dashboard.overview.apiKeys.slots.ageUnderMinute");
+  if (minutes < 60) return t("dashboard.overview.apiKeys.slots.ageMinutes", { count: minutes });
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return t("dashboard.overview.apiKeys.slots.ageHours", { count: hours });
+  return t("dashboard.overview.apiKeys.slots.ageDays", { count: Math.floor(hours / 24) });
+}
+
+// Account stream slots held by a key: a resource count, not a "hung" verdict, so it carries no warning color.
+function StreamSlotBadge({ count, oldestSlotAcquiredAt }: { count: number; oldestSlotAcquiredAt: string }) {
+  const { t } = useTranslation();
+  const age = formatHeldAge(oldestSlotAcquiredAt, t);
+  return (
+    <span
+      role="img"
+      aria-label={t("dashboard.overview.apiKeys.slots.badgeLabel", { count, age })}
+      title={t("dashboard.overview.apiKeys.slots.tooltip")}
+      className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-primary/10 px-1.5 py-px font-mono text-[10px] tabular-nums text-primary"
+    >
+      <ArrowLeftRight className="h-2.5 w-2.5" aria-hidden="true" />
+      {count} · {age}
+    </span>
+  );
+}
+
+function streamSlotSummaryText(
+  slots: ApiKeyStreamSlots | undefined,
+  t: (key: string, options?: Record<string, unknown>) => string,
+): string {
+  if (!slots || slots.status === "unavailable") return t("dashboard.overview.apiKeys.slots.unavailable");
+  const total = t("dashboard.overview.apiKeys.slots.total", { count: slots.slotCount });
+  return slots.status === "partial" ? t("dashboard.overview.apiKeys.slots.partial", { total }) : total;
+}
+
+// Fleet-wide slot total and sample state; shown beside the key count, including while a window change is pending.
+function StreamSlotSummary({ slots }: { slots: ApiKeyStreamSlots | undefined }) {
+  const { t } = useTranslation();
+  const partial = slots?.status === "partial";
+  return (
+    <span
+      title={t(partial ? "dashboard.overview.apiKeys.slots.partialHint" : "dashboard.overview.apiKeys.slots.totalTooltip")}
+      className={cn("text-xs tabular-nums text-muted-foreground", partial && "text-amber-600 dark:text-amber-400")}
+    >
+      {streamSlotSummaryText(slots, t)}
+    </span>
+  );
+}
+
 function ApiKeysUsageSection({
   summary,
   apiKeyWindow,
@@ -683,7 +734,10 @@ function ApiKeysUsageSection({
       <div className="flex flex-wrap items-center gap-3">
         <SectionTitle id="overview-api-keys">{t("dashboard.overview.apiKeys.title")}</SectionTitle>
         {!isTransitionOrStale ? (
-          <span className="text-xs font-medium tabular-nums text-muted-foreground">{countLabel}</span>
+          <>
+            <span className="text-xs font-medium tabular-nums text-muted-foreground">{countLabel}</span>
+            <StreamSlotSummary slots={summary.streamSlots} />
+          </>
         ) : null}
         <div className="h-px min-w-8 flex-1 bg-border" />
         <Segmented
@@ -737,7 +791,7 @@ function limitBarColor(percent: number): string {
   return percent >= 90 ? "bg-red-500" : percent >= 70 ? "bg-orange-500" : "bg-primary";
 }
 
-function ApiKeyUsageRowItem({ row }: { row: DashboardApiKeyUsageRow }) {
+function ApiKeyUsageRowItem({ row, showSlots }: { row: DashboardApiKeyUsageRow; showSlots: boolean }) {
   const { t } = useTranslation();
   const [showLimits, setShowLimits] = useState(false);
   const detailsId = useId();
@@ -767,7 +821,13 @@ function ApiKeyUsageRowItem({ row }: { row: DashboardApiKeyUsageRow }) {
             className={cn("h-1.5 w-1.5 shrink-0 rounded-full", row.errorCount > 0 ? "bg-red-500" : "bg-emerald-500")}
             aria-hidden="true"
           />
-          <span className="min-w-0 truncate font-medium text-foreground">{row.name}</span>
+          {/* Lines break before items shrink, so the badge drops under a long name instead of squeezing it to nothing. */}
+          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="min-w-0 max-w-full truncate font-medium text-foreground">{row.name}</span>
+            {showSlots && row.streamSlots && row.oldestSlotAcquiredAt ? (
+              <StreamSlotBadge count={row.streamSlots} oldestSlotAcquiredAt={row.oldestSlotAcquiredAt} />
+            ) : null}
+          </span>
         </span>
         <span className="text-right text-[11px] tabular-nums text-muted-foreground">
           {row.lastRequestAt ? (
@@ -861,6 +921,8 @@ function ApiKeysChipCard({
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const rows = summary.rows;
+  const showSlots = summary.streamSlots !== undefined && summary.streamSlots.status !== "unavailable";
+  const unlistedKeys = showSlots ? (summary.streamSlots?.unlistedKeys ?? []) : [];
   const canExpand = rows.length > API_KEYS_COLLAPSED_LIMIT;
   const visibleRows = canExpand && !expanded ? rows.slice(0, API_KEYS_COLLAPSED_LIMIT) : rows;
   const hiddenCount = rows.length - visibleRows.length;
@@ -906,7 +968,10 @@ function ApiKeysChipCard({
           )}
         >
           <span>{transitionStatusText}</span>
-          <span className="font-medium tabular-nums">{countLabel}</span>
+          <span className="flex flex-wrap items-center gap-2">
+            <span className="font-medium tabular-nums">{countLabel}</span>
+            <StreamSlotSummary slots={summary.streamSlots} />
+          </span>
         </div>
       ) : null}
       {rows.length === 0 ? (
@@ -942,7 +1007,7 @@ function ApiKeysChipCard({
             </div>
             <div role="list" aria-label={t("dashboard.overview.apiKeys.title")} className="divide-y">
               {visibleRows.map((row) => (
-                <ApiKeyUsageRowItem key={row.apiKeyId} row={row} />
+                <ApiKeyUsageRowItem key={row.apiKeyId} row={row} showSlots={showSlots} />
               ))}
             </div>
           </div>
@@ -969,6 +1034,25 @@ function ApiKeysChipCard({
           ) : null}
         </>
       )}
+      {unlistedKeys.length > 0 ? (
+        <div className="mt-2.5 border-t pt-2">
+          <p className="mb-1 text-[11px] font-medium text-muted-foreground">
+            {t("dashboard.overview.apiKeys.slots.unlisted")}
+          </p>
+          {/* Every live key is listed (no cap); a bounded scroll keeps a long list inside the card. */}
+          <ul
+            aria-label={t("dashboard.overview.apiKeys.slots.unlisted")}
+            className="max-h-[min(30dvh,12rem)] divide-y overflow-y-auto pr-0.5"
+          >
+            {unlistedKeys.map((entry) => (
+              <li key={entry.apiKeyId} className="flex min-w-0 items-center gap-2 px-1 py-1 text-xs">
+                <span className="min-w-0 truncate font-medium text-foreground">{entry.name}</span>
+                <StreamSlotBadge count={entry.streamSlots} oldestSlotAcquiredAt={entry.oldestSlotAcquiredAt} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -59,6 +59,7 @@ class RingMembershipService:
                             "last_heartbeat_at": utcnow(),
                             "registered_at": utcnow(),
                             "metadata_json": metadata_json,
+                            "inflight_json": None,
                         },
                     )
                 )
@@ -78,6 +79,7 @@ class RingMembershipService:
                             "last_heartbeat_at": utcnow(),
                             "registered_at": utcnow(),
                             "metadata_json": metadata_json,
+                            "inflight_json": None,
                         },
                     )
                 )
@@ -86,8 +88,17 @@ class RingMembershipService:
             await session.execute(stmt)
             await session.commit()
 
-    async def heartbeat(self, instance_id: str, *, endpoint_base_url: str | None = None) -> None:
-        """Upsert heartbeat — recovers from mark_stale or unregister by sibling workers."""
+    async def heartbeat(
+        self,
+        instance_id: str,
+        *,
+        endpoint_base_url: str | None = None,
+        inflight_json: str | None = None,
+    ) -> None:
+        """Upsert heartbeat — recovers from mark_stale or unregister by sibling workers.
+
+        ``inflight_json`` replaces the stored stream-slot sample; None clears it.
+        """
         async with self._session() as session:
             dialect = session.get_bind().dialect.name
             now = utcnow()
@@ -101,10 +112,11 @@ class RingMembershipService:
                         registered_at=now,
                         last_heartbeat_at=now,
                         metadata_json=metadata_json,
+                        inflight_json=inflight_json,
                     )
                     .on_conflict_do_update(
                         index_elements=["instance_id"],
-                        set_={"last_heartbeat_at": now, "metadata_json": metadata_json},
+                        set_={"last_heartbeat_at": now, "metadata_json": metadata_json, "inflight_json": inflight_json},
                     )
                 )
             elif dialect == "sqlite":
@@ -116,17 +128,18 @@ class RingMembershipService:
                         registered_at=now,
                         last_heartbeat_at=now,
                         metadata_json=metadata_json,
+                        inflight_json=inflight_json,
                     )
                     .on_conflict_do_update(
                         index_elements=["instance_id"],
-                        set_={"last_heartbeat_at": now, "metadata_json": metadata_json},
+                        set_={"last_heartbeat_at": now, "metadata_json": metadata_json, "inflight_json": inflight_json},
                     )
                 )
             else:
                 stmt = (
                     update(BridgeRingMember)
                     .where(BridgeRingMember.instance_id == instance_id)
-                    .values(last_heartbeat_at=now, metadata_json=metadata_json)
+                    .values(last_heartbeat_at=now, metadata_json=metadata_json, inflight_json=inflight_json)
                 )
             await session.execute(stmt)
             await session.commit()

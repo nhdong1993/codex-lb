@@ -14,6 +14,7 @@ from app.db.models import (
     AccountLimitWarmup,
     ApiKey,
     ApiKeyLimit,
+    BridgeRingMember,
     DashboardSettings,
     RequestLog,
     UsageHistory,
@@ -37,6 +38,8 @@ from app.modules.usage.repository import (
 # mirroring the request-log COUNT cache (app/modules/request_logs/repository.py);
 # the test suite patches the TTL to 0 so pace figures stay exact within a test.
 _TRAILING_DEMAND_TTL_SECONDS = 60.0
+# Stays far below the bind-parameter ceilings (asyncpg 32,767; SQLite) for live key-name lookups.
+_NAME_LOOKUP_BATCH = 500
 _TRAILING_DEMAND_MAX_ENTRIES = 16
 # (window span in whole seconds, sorted account -> window pairs)
 _TrailingDemandKey = tuple[int, tuple[tuple[str, NormalizedUsageWindow], ...]]
@@ -187,6 +190,25 @@ class DashboardRepository:
         limit: int = 25,
     ) -> tuple[int, list[ApiKeyUsageAggregateRow]]:
         return await aggregate_api_key_usage_window(self._session, since, until, limit=limit)
+
+    async def fresh_ring_inflight_payloads(self, cutoff: datetime) -> list[str | None]:
+        """Stream-slot samples of ring members whose heartbeat is at or after ``cutoff``."""
+        result = await self._session.execute(
+            select(BridgeRingMember.inflight_json).where(BridgeRingMember.last_heartbeat_at >= cutoff)
+        )
+        return list(result.scalars().all())
+
+    async def api_key_names_for(
+        self, api_key_ids: list[str], *, batch_size: int = _NAME_LOOKUP_BATCH
+    ) -> dict[str, str]:
+        """Names of the given keys that still exist, looked up in bounded ``IN`` batches."""
+        names: dict[str, str] = {}
+        for start in range(0, len(api_key_ids), batch_size):
+            batch = api_key_ids[start : start + batch_size]
+            key_name = func.coalesce(func.nullif(ApiKey.name, ""), "(unnamed)")
+            result = await self._session.execute(select(ApiKey.id, key_name).where(ApiKey.id.in_(batch)))
+            names.update({key_id: name for key_id, name in result.tuples().all()})
+        return names
 
     async def api_key_limits_for(self, api_key_ids: list[str]) -> list[ApiKeyLimit]:
         result = await self._session.execute(

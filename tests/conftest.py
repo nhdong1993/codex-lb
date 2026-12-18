@@ -797,3 +797,24 @@ def _reap_leaked_audit_log_tasks_fence():
     loop = _session_loop
     if loop is not None and not loop.is_closed() and not loop.is_running():
         loop.run_until_complete(_reap_leaked_audit_log_tasks())
+
+
+@pytest.fixture
+def isolated_ring(_reset_db_state, monkeypatch):
+    """Silence the lifespan's ring registration/heartbeat producer; returns the real heartbeat.
+
+    Request it from an ``app_instance`` override so the patch is in place before
+    the client's lifespan starts registering, and stays until it exits. Tests
+    then build the exact ``bridge_ring_members`` state they assert on.
+    """
+    from app.modules.proxy.ring_membership import RingMembershipService
+
+    del _reset_db_state
+    real_heartbeat = RingMembershipService.heartbeat
+
+    async def _silent(self, instance_id, **kwargs):
+        del self, instance_id, kwargs
+
+    monkeypatch.setattr(RingMembershipService, "register", _silent)
+    monkeypatch.setattr(RingMembershipService, "heartbeat", _silent)
+    return real_heartbeat
