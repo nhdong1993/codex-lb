@@ -3554,6 +3554,72 @@ async def test_source_responses_stream_preserves_split_utf8_and_crlf(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_source_responses_stream_ends_when_the_source_budget_expires(monkeypatch):
+    """The source's total-budget ``TimeoutError`` ends the body instead of flooding keepalives (2026-12-19 hang)."""
+    from app.db.models import ModelSource
+    from app.modules.model_sources.forwarding import SourceResponsesStream, SourceUsageHolder
+
+    async def budget_expired_body():
+        yield b'data: {"type":"response.created","response":{"id":"resp_budget"}}\n\n'
+        raise TimeoutError
+
+    async def fake_stream_source_responses(_source, _payload, **_kwargs):
+        return SourceResponsesStream(
+            body=budget_expired_body(),
+            usage_holder=SourceUsageHolder(),
+            upstream_status_code=200,
+        )
+
+    async def allow_request_limits(*args, **kwargs):
+        del args, kwargs
+        return None
+
+    settings = SimpleNamespace(sse_keepalive_interval_seconds=10, max_sse_event_bytes=16 * 1024 * 1024)
+    monkeypatch.setattr(proxy_api_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(proxy_api_module, "stream_source_responses", fake_stream_source_responses)
+    monkeypatch.setattr(proxy_api_module, "_enforce_request_limits", allow_request_limits)
+
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/v1/responses",
+            "headers": [],
+            "client": ("203.0.113.12", 54321),
+        }
+    )
+    payload = proxy_api_module.ResponsesRequest.model_validate(
+        {"model": "src-model", "instructions": "hi", "input": [], "stream": True}
+    )
+    source = ModelSource(
+        id="src_budget_expired",
+        name="budget-expired-source",
+        kind="openai_compatible",
+        base_url="http://127.0.0.1:9/v1",
+        is_enabled=True,
+        supports_chat_completions=False,
+        supports_responses=True,
+    )
+
+    response = await proxy_api_module._source_responses_response(
+        request,
+        payload,
+        source=source,
+        api_key=None,
+        rate_limit_headers={},
+        pre_normalization_effort=None,
+    )
+    assert isinstance(response, StreamingResponse)
+    chunks: list[str] = []
+    with pytest.raises(TimeoutError):
+        async for chunk in response.body_iterator:
+            chunks.append(cast(str, chunk))
+            assert len(chunks) < 100, "keepalives emitted without an idle gap"
+    assert "resp_budget" in "".join(chunks)
+    assert SSE_KEEPALIVE_FRAME not in chunks
+
+
+@pytest.mark.asyncio
 async def test_source_responses_normalize_error_still_settles_reservation(monkeypatch):
     """Normalize early-return must not aclose settlement as client_disconnected.
 

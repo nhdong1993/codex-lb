@@ -194,6 +194,22 @@ async def test_inject_sse_keepalives_does_not_leave_stream_end_unretrieved(
 
 
 @pytest.mark.asyncio
+async def test_inject_sse_keepalives_propagates_the_sources_own_timeout() -> None:
+    """A source ``TimeoutError`` ends the stream; read as an idle gap it busy-loops keepalives."""
+
+    async def source() -> AsyncIterator[str]:
+        yield "a\n\n"
+        raise TimeoutError("source total budget")
+
+    out: list[str] = []
+    with pytest.raises(TimeoutError, match="source total budget"):
+        async for chunk in inject_sse_keepalives(source(), 10.0):
+            out.append(chunk)
+            assert len(out) < 100, "keepalives emitted without an idle gap"
+    assert out == ["a\n\n"]
+
+
+@pytest.mark.asyncio
 async def test_inject_sse_keepalives_can_emit_codex_event_frame():
     out = [
         chunk
