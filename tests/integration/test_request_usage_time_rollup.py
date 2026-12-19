@@ -1054,16 +1054,25 @@ async def test_model_rewrite_skips_folded_rows(db_setup):
         await _add_log(logs, account_id="acc_rw", request_id="r_rw", requested_at=at_lifetime)
 
     async with SessionLocal() as session:
-        updated = await RequestLogsRepository(session).update_model_for_request("r_rw", "gpt-image-1")
+        updated = await RequestLogsRepository(session).update_model_for_request(
+            "r_rw", "gpt-image-1", input_tokens=7, output_tokens=13, cached_input_tokens=2
+        )
     assert updated == 1  # the live-tail row only
 
     async with SessionLocal() as session:
-        model_rows = (await session.execute(select(RequestLog.requested_at, RequestLog.model))).all()
-        models_by_age = {requested_at: model for requested_at, model in model_rows}
+        rows = (await session.execute(select(RequestLog))).scalars().all()
+        models_by_age = {row.requested_at: row.model for row in rows}
+        usage_by_age = {
+            row.requested_at: (row.input_tokens, row.output_tokens, row.cached_input_tokens, row.cost_usd)
+            for row in rows
+        }
     assert models_by_age[old_at] == "gpt-5.1-codex"  # below both watermarks
     assert models_by_age[between_at] == "gpt-5.1-codex"  # below the lifetime watermark
     assert models_by_age[at_lifetime] == "gpt-5.1-codex"  # AT the inclusive lifetime watermark
     assert models_by_age[now] == "gpt-image-1"
+    for folded_at in (old_at, between_at, at_lifetime):
+        assert usage_by_age[folded_at] == (100, 50, 0, 0.01)
+    assert usage_by_age[now][:3] == (7, 13, 2)
 
     # The folded hourly bucket still carries the original model dimension.
     hourly, _, _, _ = await _dump_all_rollups()
@@ -1074,6 +1083,38 @@ async def test_model_rewrite_skips_folded_rows(db_setup):
     async with SessionLocal() as session:
         assert await RequestLogsRepository(session).update_model_for_request("r_missing", "gpt-image-1") == 0
     assert await run_hourly_fold_pass(now=now) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("image_tokens", "expected"),
+    [
+        ({"output_tokens": 13}, (0, 13, 0, None)),
+        ({"input_tokens": 0}, (0, 0, 0, None)),
+        ({}, (100, 50, 10, 40)),
+        ({"cached_input_tokens": 2}, (100, 50, 10, 40)),
+    ],
+)
+async def test_model_rewrite_normalizes_partial_image_usage(db_setup, image_tokens, expected):
+    """One known counter makes image usage authoritative (as in API-key
+    settlement); with none, the host tokens stay."""
+    async with SessionLocal() as session:
+        await AccountsRepository(session).upsert(_make_account("acc_img", "img-usage@example.com"))
+        repo = RequestLogsRepository(session)
+        await _add_log(
+            repo,
+            account_id="acc_img",
+            request_id="r_img",
+            requested_at=utcnow(),
+            cached_input_tokens=10,
+            reasoning_tokens=40,
+        )
+        assert await repo.update_model_for_request("r_img", "gpt-image-2", **image_tokens) == 1
+
+    async with SessionLocal() as session:
+        row = (await session.execute(select(RequestLog).where(RequestLog.request_id == "r_img"))).scalar_one()
+    assert (row.input_tokens, row.output_tokens, row.cached_input_tokens, row.reasoning_tokens) == expected
+    assert row.cost_usd is not None
 
 
 @pytest.mark.asyncio

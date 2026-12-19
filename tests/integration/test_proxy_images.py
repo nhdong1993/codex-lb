@@ -418,6 +418,201 @@ async def test_images_generations_returns_envelope_on_success(async_client, monk
     )
 
 
+async def _fake_ensure_fresh(self, account, **kwargs):
+    del self, kwargs
+    return account
+
+
+def _image_done_event() -> str:
+    return _sse(
+        {
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "item": {"type": "image_generation_call", "id": "ig", "status": "completed", "result": "B64"},
+        }
+    )
+
+
+def _image_completed_event(response_id: str) -> str:
+    """Terminal event whose host usage differs from its image usage."""
+    return _sse(
+        {
+            "type": "response.completed",
+            "response": {
+                "id": response_id,
+                "object": "response",
+                "status": "completed",
+                "usage": {
+                    "input_tokens": 1000,
+                    "input_tokens_details": {"cached_tokens": 100},
+                    "output_tokens": 200,
+                    "output_tokens_details": {"reasoning_tokens": 50},
+                    "total_tokens": 1200,
+                },
+                "tool_usage": {
+                    "image_gen": {
+                        "input_tokens": 7,
+                        "input_tokens_details": {"cached_tokens": 2},
+                        "output_tokens": 13,
+                    }
+                },
+            },
+        }
+    )
+
+
+async def _post_image_request(async_client, route: str, *, stream: bool = False, headers=None):
+    fields = {"model": "gpt-image-2", "prompt": "x", "size": "1024x1024", "quality": "low"}
+    if route == "generations":
+        return await async_client.post("/v1/images/generations", headers=headers, json={**fields, "stream": stream})
+    return await async_client.post(
+        "/v1/images/edits",
+        headers=headers,
+        data={**fields, "stream": str(stream).lower()},
+        files={"image": ("source.png", b"png-bytes", "image/png")},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["generations", "edits"])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_images_request_log_records_image_tokens_and_cost(async_client, monkeypatch, route, stream):
+    await _import_account(async_client, "acc_images_log", "img-log@example.com")
+
+    async def fake_stream(payload, headers, access_token, account_id, base_url=None, raise_for_status=False, **kwargs):
+        del payload, headers, access_token, account_id, base_url, raise_for_status, kwargs
+        yield _image_done_event()
+        yield _image_completed_event("resp_images_log")
+
+    monkeypatch.setattr(proxy_module, "core_stream_responses", fake_stream)
+    monkeypatch.setattr(proxy_module.ProxyService, "_ensure_fresh_with_budget", _fake_ensure_fresh)
+
+    response = await _post_image_request(async_client, route, stream=stream)
+    assert response.status_code == 200, response.text
+    assert await async_client._transport.app.state.proxy_service.drain_persistence_tasks(timeout_seconds=5)
+
+    async with SessionLocal() as session:
+        row = (await session.execute(select(RequestLog).where(RequestLog.request_id == "resp_images_log"))).scalar_one()
+    assert row.model == "gpt-image-2"
+    assert (row.input_tokens, row.output_tokens, row.cached_input_tokens) == (7, 13, 2)
+    assert row.reasoning_tokens is None
+    # 5 uncached input at $5/M, 2 cached at $2/M, 13 output at $30/M.
+    assert row.cost_usd == pytest.approx(0.000419)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["generations", "edits"])
+@pytest.mark.parametrize(
+    ("captured", "failure", "expected_status", "expected_tokens"),
+    [
+        (False, asyncio.CancelledError("cancelled"), "released", 0),
+        (False, RuntimeError("boom"), "released", 0),
+        (True, asyncio.CancelledError("cancelled"), "finalized", 20),
+        (True, RuntimeError("boom"), "finalized", 20),
+        (True, proxy_module.ProxyResponseError(502, {"error": {"message": "late"}}), "finalized", 20),
+    ],
+    ids=["cancel-before", "error-before", "cancel-after", "error-after", "proxy-error-after"],
+)
+async def test_non_streaming_failure_settles_captured_usage(
+    async_client, monkeypatch, route, captured, failure, expected_status, expected_tokens
+):
+    """Quota is charged once the image exists and returned otherwise."""
+    await _enable_api_key_auth(async_client)
+    created = await async_client.post(
+        "/api/api-keys/",
+        json={
+            "name": "images-failure",
+            "limits": [{"limitType": "total_tokens", "limitWindow": "weekly", "maxValue": 1_000_000}],
+        },
+    )
+    assert created.status_code == 200, created.text
+    key = created.json()
+
+    async def failing_stream(self, *args, **kwargs):
+        del self, args, kwargs
+        yield _image_done_event()
+        if captured:
+            # No response id: this stub writes no log row, and settlement must not need one.
+            yield _image_completed_event("")
+        raise failure
+
+    monkeypatch.setattr(proxy_module.ProxyService, "stream_responses", failing_stream)
+
+    request = _post_image_request(async_client, route, headers={"Authorization": f"Bearer {key['key']}"})
+    if isinstance(failure, proxy_module.ProxyResponseError):
+        assert (await request).status_code == 502
+    else:
+        with pytest.raises(type(failure)) as exc_info:
+            await request
+        assert exc_info.value is failure
+    # The client's drain hook only runs on responses, so flush explicitly.
+    assert await async_client._transport.app.state.proxy_service.drain_persistence_tasks(timeout_seconds=5)
+
+    async with SessionLocal() as session:
+        statuses = (
+            await session.scalars(
+                select(ApiKeyUsageReservation.status).where(ApiKeyUsageReservation.api_key_id == key["id"])
+            )
+        ).all()
+        limits = await ApiKeysRepository(session).get_limits_by_key(key["id"])
+    assert statuses == [expected_status]
+    assert [limit.current_value for limit in limits] == [expected_tokens]
+
+
+@pytest.mark.asyncio
+async def test_prime_upstream_stream_unexpected_error_runs_cleanup():
+    failure = RuntimeError("boom")
+    cleanups: list[str] = []
+
+    async def broken() -> AsyncIterator[str]:
+        raise failure
+        yield ""  # pragma: no cover - generator marker only
+
+    async def on_error() -> None:
+        cleanups.append("released")
+
+    request = Request({"type": "http", "method": "POST", "path": "/v1/images/generations", "headers": []})
+    with pytest.raises(RuntimeError) as exc_info:
+        await proxy_api_module._prime_upstream_stream(request, broken(), {}, on_error=on_error)
+
+    assert exc_info.value is failure
+    assert cleanups == ["released"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("count", "expected_status"), [(16, 200), (17, 400)])
+async def test_codex_images_edits_image_count(async_client, monkeypatch, count, expected_status):
+    decoded: list[str] = []
+    delegated: list[int] = []
+
+    def spy_decode(url: str) -> tuple[bytes, str | None]:
+        decoded.append(url)
+        return b"png-bytes", "image/png"
+
+    async def fake_edit(**kwargs) -> JSONResponse:
+        delegated.append(len(kwargs["images"]))
+        return JSONResponse({})
+
+    monkeypatch.setattr(proxy_api_module.images_service_module, "decode_data_url", spy_decode)
+    monkeypatch.setattr(proxy_api_module, "_proxy_images_edit_request", fake_edit)
+
+    response = await async_client.post(
+        "/backend-api/codex/images/edits",
+        json={
+            "model": "gpt-image-2",
+            "prompt": "x",
+            "images": [{"image_url": "data:image/png;base64,eA=="}] * count,
+        },
+    )
+
+    assert response.status_code == expected_status, response.text
+    if expected_status == 200:
+        assert delegated == [16]
+    else:
+        assert response.json()["error"]["param"] == "images"
+        assert decoded == [] and delegated == []
+
+
 @pytest.mark.asyncio
 async def test_images_generations_streaming_emits_canonical_events(async_client, monkeypatch):
     await _import_account(async_client, "acc_images_stream", "img-stream@example.com")
