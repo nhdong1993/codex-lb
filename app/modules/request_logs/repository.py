@@ -1175,8 +1175,20 @@ class RequestLogsRepository:
         )
         return await self._session.scalar(stmt)
 
-    async def update_model_for_request(self, request_id: str, model: str) -> int:
+    async def update_model_for_request(
+        self,
+        request_id: str,
+        model: str,
+        *,
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+        cached_input_tokens: int | None = None,
+    ) -> int:
         """Override the ``model`` field of any logs matching ``request_id``.
+
+        When ``input_tokens`` or ``output_tokens`` is given, the counts also
+        replace the row's host-model usage (a missing one counts as zero, as
+        in image settlement), so tokens and cost describe ``model``.
 
         Used by route handlers that translate a public request shape (e.g.
         ``/v1/images/generations``) into an internal Responses request: the
@@ -1240,6 +1252,11 @@ class RequestLogsRepository:
                     return 0
                 for log in logs:
                     log.model = model
+                    if input_tokens is not None or output_tokens is not None:
+                        log.input_tokens = input_tokens or 0
+                        log.output_tokens = output_tokens or 0
+                        log.cached_input_tokens = cached_input_tokens or 0
+                        log.reasoning_tokens = None
                     log.cost_usd = calculated_cost_from_log(typing_cast(RequestLogLike, log))
                 await self._session.commit()
             except sa_exc.ResourceClosedError:

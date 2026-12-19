@@ -96,9 +96,28 @@ keeps `requires_openai_auth = true` does not activate the actor-authorized path.
 
 ## Internal host compatibility
 
-Images and default account probes prefer `gpt-5.6-luna`, then `gpt-5.5`,
-using registry plan visibility and suppression. With neither candidate available,
-they default to Luna. For example, a stale catalog still advertising both now
-selects Luna rather than the withdrawn host reported in #2134. Visibility does
+Images and default account probes prefer `gpt-6-luna`, then `gpt-5.6-luna`, then
+`gpt-5.5`, using registry plan visibility and suppression. With no candidate
+available, they default to `gpt-6-luna`. The bootstrap catalog does not list
+`gpt-6-luna`, so a cold registry selects `gpt-5.6-luna` until the first refresh. Visibility does
 not establish account entitlement. Existing errors are preserved; no host retry
 is performed. Public image models and explicit account-probe models are unchanged.
+
+## Edit masks
+
+OpenAI masks mark the area to edit with fully transparent pixels. codex-lb sends
+the mask as the last attached image and explains it in the prompt, so the host
+model follows it as guidance, not as a pixel-exact limit. The public Responses
+`image_generation` tool also has `input_image_mask`; it is not used because the
+Codex backend is not confirmed to accept it, and a rejected field would fail
+every masked edit. Switching needs a live check of both acceptance and result.
+
+## Request-log accounting
+
+The host model's `response.usage` and the image tool's `tool_usage.image_gen` are
+separate counts. Image log rows carry only the image counts, the same ones that
+are charged to the API key. For example, host usage of 1,000 input and 200 output
+tokens with image usage of 7 input (2 cached) and 13 output tokens is logged as
+7/13/2 and costs $0.000419. The rewrite runs in the background with a 30-second
+retry budget; if it fails, the row keeps the host model and usage, and a warning
+is logged.

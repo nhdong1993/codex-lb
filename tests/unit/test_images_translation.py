@@ -167,7 +167,10 @@ class TestImagesEditToResponsesRequest:
         assert first_part["type"] == "input_text"
         text_value = cast(str, first_part["text"])
         assert "edit this" in text_value
-        assert "mask" in text_value.lower()
+        # OpenAI masks mark the area to edit with fully transparent pixels.
+        assert "mask for the first source image" in text_value
+        assert "Edit only the fully transparent regions (alpha = 0)" in text_value
+        assert "non-transparent" not in text_value
         # Two input_image parts: source + mask.
         image_parts = [
             part for part in (cast(Mapping[str, JsonValue], p) for p in content) if part.get("type") == "input_image"
