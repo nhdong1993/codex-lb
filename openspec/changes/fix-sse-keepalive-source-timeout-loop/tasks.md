@@ -1,0 +1,2 @@
+- [x] Add regression tests for the injector and the source-routed Responses body.
+- [x] Propagate the source's own `TimeoutError` from the keepalive injector.

@@ -87,6 +87,10 @@ async def inject_sse_keepalives(
                         timeout=interval_seconds,
                     )
                 except asyncio.TimeoutError:
+                    if pending.done() and not pending.cancelled() and isinstance(pending.exception(), TimeoutError):
+                        # The source's own timeout, not an idle gap: retrying the
+                        # finished task would emit keepalives without ever yielding.
+                        raise
                     if on_keepalive is not None:
                         on_keepalive()
                     yield keepalive_frame
