@@ -57,7 +57,8 @@ class _RequestLogsRepo:
             await self.insert_release.wait()
         self.rows.append(dict(kwargs))
 
-    async def update_model_for_request(self, request_id: str, model: str) -> int:
+    async def update_model_for_request(self, request_id: str, model: str, **tokens: int | None) -> int:
+        del tokens
         self.update_calls.append((request_id, model))
         if len(self.rowcounts) > 1:
             return self.rowcounts.pop(0)

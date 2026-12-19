@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -287,9 +288,10 @@ async def test_probe_refresh_failure_returns_structured_409(async_client, monkey
     "catalog, requested_model, expected_model",
     [
         (None, None, "gpt-5.6-luna"),
+        (("gpt-5.5", "gpt-5.6-luna", "gpt-6-luna"), None, "gpt-6-luna"),
         (("gpt-5.6-luna", "gpt-5.5"), None, "gpt-5.6-luna"),
         (("gpt-5.5",), None, "gpt-5.5"),
-        ((), None, "gpt-5.6-luna"),
+        ((), None, "gpt-6-luna"),
         (None, "gpt-5.5-test", "gpt-5.5-test"),
     ],
 )
@@ -298,7 +300,9 @@ async def test_probe_active_account_returns_snapshot(
 ):
     if catalog is not None:
         registry = get_model_registry()
-        models = registry.get_models_with_fallback()
+        models = dict(registry.get_models_with_fallback())
+        # Deliberately absent from the bootstrap catalog, so build it here.
+        models["gpt-6-luna"] = replace(models["gpt-5.6-luna"], slug="gpt-6-luna")
         catalog_models = [models[slug] for slug in catalog]
         await registry.update(
             {"pro": catalog_models},

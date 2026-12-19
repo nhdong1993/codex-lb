@@ -49,11 +49,13 @@ _IMAGE_GENERATION_INSTRUCTIONS: Final[str] = (
     "prompt argument."
 )
 
-#: Instruction tail appended to edit prompts so the host model knows that any
-#: trailing input_image acts as a mask (since OpenAI's Images Edits API has a
-#: distinct ``mask`` slot but the Responses image_generation tool does not).
+#: Instruction tail appended to edit prompts so the host model knows that the
+#: trailing input_image is the mask. Polarity follows OpenAI's Images Edits API:
+#: fully transparent pixels mark the area to edit. The public tool also has an
+#: ``input_image_mask`` field, but the Codex backend is not known to accept it.
 _IMAGE_EDIT_MASK_HINT: Final[str] = (
-    "\n\n(The final attached image is a transparent mask: only modify the regions where the mask is non-transparent.)"
+    "\n\n(The final attached image is the mask for the first source image. Edit only the fully "
+    "transparent regions (alpha = 0) and preserve all other regions.)"
 )
 
 #: SSE event types we *consume* from the upstream Responses stream.
