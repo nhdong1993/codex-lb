@@ -766,6 +766,7 @@ from app.modules.proxy.load_balancer import (
     effective_account_concurrency_caps,
     effective_routing_tunables,
 )
+from app.modules.proxy.paid_accounts import no_paid_account_selection, paid_account_scope
 from app.modules.proxy.repo_bundle import ProxyRepoFactory
 from app.modules.proxy.ring_membership import (
     RingMembershipService,
@@ -1749,6 +1750,7 @@ class ProxyService(
         preferred_account_is_continuity_owner: bool = False,
         preferred_account_overrides_single_account_routing: bool = False,
         require_security_work_authorized: bool = False,
+        require_paid_plan: bool = False,
         lease_kind: Literal["response_create", "stream"] | None = None,
         estimated_lease_tokens: float = 0.0,
         fallback_on_preferred_account_unavailable: bool = True,
@@ -1846,6 +1848,10 @@ class ProxyService(
                         )
                     single_account_routing_id = selected_account_id
                     routing_strategy = "single_account"
+                if require_paid_plan:
+                    scoped_account_ids = await paid_account_scope(self._repo_factory, scoped_account_ids)
+                    if not scoped_account_ids or single_account_routing_id not in (None, *scoped_account_ids):
+                        return no_paid_account_selection()
                 preferred_eligible = (
                     preferred_account_id is not None
                     and preferred_account_id not in excluded_account_ids_set
