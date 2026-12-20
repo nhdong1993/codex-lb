@@ -493,6 +493,7 @@ class _StreamingMixin(_StreamingRetryMixin):
         tool_call_dedupe: _WebSocketUpstreamControl | None = None,
         enforce_openai_sdk_contract: bool = True,
         plan_exempt: bool = True,
+        require_paid_plan: bool = False,
     ) -> AsyncIterator[str]:
         proxy = cast(_StreamingServiceProtocol, self)
         clock = clock_for(proxy)
@@ -570,9 +571,10 @@ class _StreamingMixin(_StreamingRetryMixin):
             response_create_lease = await proxy._get_work_admission().acquire_response_create()
             attempt_started_at = clock.monotonic()
             latency_queue_ms = max(0, int((attempt_started_at - request_started_at) * 1000))
-            await model_admission.ensure_native_dispatch_allowed(
-                account, model, api_key.id if api_key and plan_exempt else None
-            )
+            if not require_paid_plan:  # Images: ``model`` is only the host, so its Plan policy does not apply
+                await model_admission.ensure_native_dispatch_allowed(
+                    account, model, api_key.id if api_key and plan_exempt else None
+                )
             iterator = hold_capacity_replay_prelude(
                 _native_stream_iterator(
                     account,

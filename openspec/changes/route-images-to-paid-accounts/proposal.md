@@ -6,6 +6,7 @@ ChatGPT removes the `image_generation` tool from Codex requests made with a Free
 
 - Images generation and edit requests select only accounts whose plan is not `free`, within the API key's account scope.
 - When no such account is usable, the request fails before any upstream call with `no_plan_support_for_model` (HTTP 503, or the Images `error` event when streaming) and a message that a paid ChatGPT account is needed.
+- Images requests ignore a subscription Plan restriction on their internal host model; otherwise restricting that model to `free` leaves no account for images.
 - Responses requests keep the normal selection on every transport, so ordinary turns still use Free accounts.
 
 ## Capabilities

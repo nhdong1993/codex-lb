@@ -952,6 +952,7 @@ class _StreamingRetryMixin:
                     tool_call_dedupe=tool_call_dedupe,
                     enforce_openai_sdk_contract=enforce_openai_sdk_contract,
                     plan_exempt=plan_exempt,
+                    require_paid_plan=require_paid_plan,
                 )
                 try:
                     try:
@@ -2238,6 +2239,7 @@ class _StreamingRetryMixin:
                                 allow_retry_flag,
                                 request_started_at=start,
                                 plan_exempt=plan_exempt,
+                                require_paid_plan=require_paid_plan,
                                 # An account-bound payload (``register_payload_owner``,
                                 # e.g. encrypted reasoning items) is pinned to this
                                 # account once dispatched, so it can never move.

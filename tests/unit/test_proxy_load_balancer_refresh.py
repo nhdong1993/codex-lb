@@ -1842,8 +1842,9 @@ async def test_select_account_does_not_open_repo_before_runtime_lock(monkeypatch
         service_tier: str | None = None,
         additional_limit_name: str | None = None,
         account_ids: Collection[str] | None = None,
+        apply_plan_policy: bool = True,
     ):
-        del model, service_tier, additional_limit_name, account_ids
+        del model, service_tier, additional_limit_name, account_ids, apply_plan_policy
         return load_balancer_module._SelectionInputs(
             accounts=[account],
             latest_primary={account.id: primary_entry},
@@ -2106,6 +2107,7 @@ async def test_select_account_reloads_inputs_after_version_conflict(monkeypatch)
         service_tier: str | None = None,
         additional_limit_name: str | None = None,
         account_ids: Collection[str] | None = None,
+        apply_plan_policy: bool = True,
     ):
         nonlocal load_calls
         load_calls += 1
@@ -2114,6 +2116,7 @@ async def test_select_account_reloads_inputs_after_version_conflict(monkeypatch)
             service_tier=service_tier,
             additional_limit_name=additional_limit_name,
             account_ids=account_ids,
+            apply_plan_policy=apply_plan_policy,
         )
 
     original_select_account = load_balancer_module.select_account
@@ -2248,6 +2251,7 @@ async def test_select_account_sticky_reloads_inputs_after_stale_selected_persist
         service_tier: str | None = None,
         additional_limit_name: str | None = None,
         account_ids: Collection[str] | None = None,
+        apply_plan_policy: bool = True,
     ):
         nonlocal load_calls
         load_calls += 1
@@ -2256,6 +2260,7 @@ async def test_select_account_sticky_reloads_inputs_after_stale_selected_persist
             service_tier=service_tier,
             additional_limit_name=additional_limit_name,
             account_ids=account_ids,
+            apply_plan_policy=apply_plan_policy,
         )
 
     async def pinned_account_id(
@@ -2335,6 +2340,7 @@ async def test_select_account_sticky_does_not_return_stale_selection_at_retry_ca
         service_tier: str | None = None,
         additional_limit_name: str | None = None,
         account_ids: Collection[str] | None = None,
+        apply_plan_policy: bool = True,
     ):
         nonlocal load_calls
         load_calls += 1
@@ -2343,6 +2349,7 @@ async def test_select_account_sticky_does_not_return_stale_selection_at_retry_ca
             service_tier=service_tier,
             additional_limit_name=additional_limit_name,
             account_ids=account_ids,
+            apply_plan_policy=apply_plan_policy,
         )
 
     async def pinned_account_id(

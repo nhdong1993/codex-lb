@@ -33,6 +33,7 @@ from app.core.openai.model_registry import get_model_registry
 from app.db.models import Account, AccountStatus, ApiKeyUsageReservation, DashboardSettings, RequestLog
 from app.db.session import SessionLocal
 from app.modules.api_keys.repository import ApiKeysRepository
+from app.modules.proxy.account_cache import get_account_selection_cache
 
 pytestmark = pytest.mark.integration
 
@@ -566,6 +567,49 @@ async def test_images_single_account_pinned_to_free_reports_paid_requirement(asy
     assert used == []
     assert response.status_code == 503, response.text
     assert response.json()["error"]["code"] == "no_plan_support_for_model"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["generations", "edits"])
+async def test_images_ignore_host_model_plan_policy(async_client, monkeypatch, route):
+    await _import_account(async_client, "acc_img_free", "policy-free@example.com", "free")
+    await _import_account(async_client, "acc_img_paid", "policy-paid@example.com")
+    monkeypatch.setattr(get_account_selection_cache(), "_ttl_seconds", 60)
+    host_model = "gpt-6-luna"
+    saved = await async_client.put("/api/settings", json={"modelPlanRoutingPolicies": {host_model: ["free"]}})
+    assert saved.status_code == 200, saved.text
+    used = _capture_image_accounts(monkeypatch)
+    chat = {"model": host_model, "instructions": "", "input": [{"role": "user", "content": "hi"}], "stream": True}
+
+    for _ in range(2):
+        assert (await async_client.post("/backend-api/codex/responses", json=chat)).status_code == 200
+        response = await _post_image_request(async_client, route)
+        assert response.status_code == 200, response.text
+
+    assert used == ["acc_img_free", "acc_img_paid"] * 2
+
+
+@pytest.mark.asyncio
+async def test_images_do_not_reuse_policy_restricted_selection_cache(async_client, monkeypatch):
+    # The key's scope equals the paid scope, so only the policy tells the two cache entries apart.
+    await _import_account(async_client, "acc_img_paid", "cache-paid@example.com")
+    paid_id = (await async_client.get("/api/accounts")).json()["accounts"][0]["accountId"]
+    created = await async_client.post("/api/api-keys/", json={"name": "img-cache", "assignedAccountIds": [paid_id]})
+    assert created.status_code == 200, created.text
+    await _enable_api_key_auth(async_client)
+    saved = await async_client.put("/api/settings", json={"modelPlanRoutingPolicies": {"gpt-6-luna": ["free"]}})
+    assert saved.status_code == 200, saved.text
+    monkeypatch.setattr(get_account_selection_cache(), "_ttl_seconds", 60)
+    used = _capture_image_accounts(monkeypatch)
+    headers = {"Authorization": f"Bearer {created.json()['key']}"}
+    chat = {"model": "gpt-6-luna", "instructions": "", "input": [{"role": "user", "content": "hi"}]}
+
+    for images_sent in (1, 2):
+        await async_client.post("/backend-api/codex/responses", json=chat, headers=headers)
+        assert len(used) == images_sent - 1
+        response = await _post_image_request(async_client, "generations", headers=headers)
+        assert response.status_code == 200, response.text
+        assert used == ["acc_img_paid"] * images_sent
 
 
 @pytest.mark.asyncio

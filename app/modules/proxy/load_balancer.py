@@ -590,6 +590,7 @@ class LoadBalancer:
         allow_usage_exhaustion_error: bool = True,
         api_key_id: str | None = None,
         plan_exempt: bool = True,
+        apply_plan_policy: bool = True,
         api_key_stream_fair_share_threshold_pct: int = 0,
         routing_tunables: RoutingTunables | None = None,
         dashboard_settings: object | None = None,
@@ -613,6 +614,7 @@ class LoadBalancer:
                 self._load_selection_inputs,
                 api_key_id,
                 exempt=plan_exempt,
+                apply_plan_policy=apply_plan_policy,
                 model=model,
                 service_tier=service_tier,
                 additional_limit_name=additional_limit_name,
@@ -676,9 +678,9 @@ class LoadBalancer:
                         selection_inputs.quota_admitted_catalog_omission_account_ids
                     ),
                 )
-            exempt_to = api_key_id if plan_exempt else None
-            rejected_ids = await model_admission.rejected_model_account_ids(selection_inputs.accounts, model, exempt_to)
-            blocked_ids = excluded_ids | rejected_ids
+            blocked_ids = excluded_ids | await model_admission.rejected_model_account_ids(
+                selection_inputs.accounts, model, api_key_id if plan_exempt else None, apply_plan_policy
+            )
             if blocked_ids and selection_inputs.accounts:
                 filtered_accounts = [account for account in selection_inputs.accounts if account.id not in blocked_ids]
                 if require_security_work_authorized and not filtered_accounts:
@@ -1159,10 +1161,11 @@ class LoadBalancer:
         additional_limit_name: str | None = None,
         account_ids: Collection[str] | None = None,
         plan_exempt_api_key_id: str | None = None,
+        apply_plan_policy: bool = True,
     ) -> _SelectionInputs:
         mapped_limit_name = _gated_limit_name_for_model(model)
         effective_limit_name = additional_limit_name or mapped_limit_name
-        dashboard_settings, model_plan_policies = await model_admission.routing_policy_snapshot()
+        dashboard_settings, model_plan_policies = await model_admission.routing_policy_snapshot(apply_plan_policy)
         quota_policies = (
             _parse_additional_quota_routing_policies(dashboard_settings.additional_quota_routing_policies_json)
             if effective_limit_name is not None

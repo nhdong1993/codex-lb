@@ -30,7 +30,8 @@ class _Policies:
         self._sequence = list(sequence) or [{MODEL: ["free"]}]
         self.reads = 0
 
-    async def __call__(self) -> tuple[Any, dict[str, list[str]]]:
+    async def __call__(self, apply_plan_policy: bool = True) -> tuple[Any, dict[str, list[str]]]:
+        assert apply_plan_policy
         policies = self._sequence[min(self.reads, len(self._sequence) - 1)]
         self.reads += 1
         return SimpleNamespace(additional_quota_routing_policies_json="{}"), policies

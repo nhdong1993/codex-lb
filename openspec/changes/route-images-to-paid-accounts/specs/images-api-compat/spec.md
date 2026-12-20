@@ -28,3 +28,13 @@ The system SHALL select only accounts whose ChatGPT plan is not `free` for Image
 
 - **WHEN** a Responses request lists the `image_generation` tool and the pool has only `free` accounts
 - **THEN** the request is sent with a `free` account
+
+### Requirement: Image requests ignore the Plan restriction of their internal host model
+
+Images generation and edit requests run on an internal Responses host model that the client did not choose. The system SHALL NOT apply a `modelPlanRoutingPolicies` restriction configured for that host model to them, neither at account selection nor at the check before dispatch. Every other request for the same model MUST keep the restriction.
+
+#### Scenario: Host model restricted to Free
+
+- **GIVEN** the host model is configured with `["free"]` and the pool has an active `free` and an active `plus` account
+- **WHEN** a client sends Images requests and Responses requests for the host model in turn
+- **THEN** each Images request is sent with the `plus` account and each Responses request with the `free` account

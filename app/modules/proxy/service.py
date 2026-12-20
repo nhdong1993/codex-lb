@@ -1926,6 +1926,7 @@ class ProxyService(
                         allow_usage_exhaustion_error=not required_preferred_account,
                         api_key_id=api_key_id,
                         plan_exempt=plan_exempt,
+                        apply_plan_policy=not require_paid_plan,
                         api_key_stream_fair_share_threshold_pct=api_key_fair_share_threshold_pct,
                     )
                     if preferred_selection.account is not None:
@@ -1989,6 +1990,7 @@ class ProxyService(
                     redact_sensitive_details=redact_sensitive_details,
                     api_key_id=api_key_id,
                     plan_exempt=plan_exempt,
+                    apply_plan_policy=not require_paid_plan,
                     api_key_stream_fair_share_threshold_pct=api_key_fair_share_threshold_pct,
                     routing_tunables=routing_tunables,
                 )

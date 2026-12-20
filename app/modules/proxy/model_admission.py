@@ -39,10 +39,10 @@ async def ensure_native_dispatch_allowed(account: Account, model: str | None, ap
 
 
 async def rejected_model_account_ids(
-    accounts: list[Account], model: str | None, api_key_id: str | None = None
+    accounts: list[Account], model: str | None, api_key_id: str | None = None, apply_plan_policy: bool = True
 ) -> set[str]:
     try:
-        _, policies = await routing_policy_snapshot()
+        _, policies = await routing_policy_snapshot(apply_plan_policy)
         rejected = await plan_checks.rejected_model_account_ids(accounts, model)
     except Exception as exc:
         raise _lookup_failure(exc) from exc
@@ -55,10 +55,12 @@ async def policy_rejected_account_ids(accounts: list[Account], model: str | None
     return await _plan_policy_rejected_ids(policies, accounts, model, api_key_id)
 
 
-async def routing_policy_snapshot() -> tuple[DashboardSettings, ModelPlanPolicies]:
+async def routing_policy_snapshot(apply_plan_policy: bool = True) -> tuple[DashboardSettings, ModelPlanPolicies]:
+    """Settings and the Plan policy; no policy for a request whose model is only an internal host (Images)."""
     try:
         settings = await get_settings_cache().get()
-        return settings, parse_model_plan_policies(settings.model_plan_routing_policies_json)
+        policies = parse_model_plan_policies(settings.model_plan_routing_policies_json)
+        return settings, policies if apply_plan_policy else {}
     except Exception as exc:
         logger.warning("Routing policy lookup failed: %s", type(exc).__name__)
         raise ProxyResponseError(

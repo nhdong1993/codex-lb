@@ -57,7 +57,7 @@ The settings API SHALL accept exact nonblank model IDs without whitespace, inclu
 
 ### Requirement: Configurable subscription model Plan restriction
 
-For a configured native model, selection SHALL intersect configured plans with existing eligibility gates and preserve ranking within that pool. Membership SHALL use normalized plan equality, not entitlement equivalences. A mapping SHALL NOT grant upstream entitlement or widen API-key scope. Unconfigured native models and model-source dispatch SHALL retain their existing behavior.
+For a configured native model, selection SHALL intersect configured plans with existing eligibility gates and preserve ranking within that pool. Membership SHALL use normalized plan equality, not entitlement equivalences. A mapping SHALL NOT grant upstream entitlement or widen API-key scope. Unconfigured native models and model-source dispatch SHALL retain their existing behavior. Images requests are not requests for their internal host model; `images-api-compat` governs their accounts.
 
 #### Scenario: Selected models use Free accounts
 
