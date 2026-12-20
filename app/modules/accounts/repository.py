@@ -241,6 +241,19 @@ class AccountsRepository:
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
 
+    async def list_routable_account_plans(self) -> dict[str, tuple[str, AccountStatus]]:
+        """Plan and status of listed accounts with a plan that selection may still route.
+
+        ``REAUTH_REQUIRED`` accounts stay routable until their access token expires.
+        """
+        stmt = select(Account.id, Account.plan_type, Account.status).where(
+            Account.delete_requested_at.is_(None),
+            Account.status.not_in((AccountStatus.PAUSED, AccountStatus.DEACTIVATED)),
+            Account.plan_type != "",
+        )
+        result = await self._session.execute(stmt)
+        return {account_id: (plan_type, status) for account_id, plan_type, status in result.all()}
+
     async def list_limit_warmup_stagger_account_ids(
         self,
         *,

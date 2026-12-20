@@ -3,6 +3,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
+from collections import Counter
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import cast
 
@@ -14,6 +17,7 @@ from app.core.clients.model_fetcher import ModelFetchError, _parse_upstream_mode
 from app.core.config.settings import get_settings
 from app.core.crypto import TokenEncryptor
 from app.core.openai.model_registry import (
+    ModelRegistrySnapshot,
     UpstreamModel,
     _merge_service_tier_metadata,
     get_model_registry,
@@ -22,6 +26,7 @@ from app.core.openai.model_registry_store import (
     encode_registry_export,
     persist_registry_snapshot,
     reconcile_model_registry_from_store,
+    registry_publication_lock,
 )
 from app.core.scheduling.leader_election_handle import get_leader_election as _get_leader_election
 from app.core.types import JsonValue
@@ -44,6 +49,14 @@ _REFRESH_INTERVAL_SECONDS = 300
 # shared across accounts within one refresh cycle; see _pool_models.
 _POOL_MIN_CHARS = 1024
 
+# While a cycle runs, accounts of plans missing from the registry are looked
+# for at most this often, plus once before the first fetch and once before the
+# final publish. A cycle over ~2,600 accounts takes ~40 minutes.
+_NEW_PLAN_LOOK_INTERVAL_SECONDS = 60
+# Lets one or two broken accounts of a plan coexist with a working one while
+# keeping a look to a few seconds (~0.9 s per fetch).
+_NEW_PLAN_ACCOUNTS_PER_LOOK = 3
+
 
 @dataclass(slots=True)
 class _TransportRecoveryState:
@@ -54,6 +67,13 @@ class _TransportRecoveryState:
 class _FetchResult:
     models: list[UpstreamModel]
     account_models: dict[str, tuple[str, list[UpstreamModel]]]
+
+
+@dataclass(slots=True)
+class _CycleResults:
+    per_plan_results: dict[str, list[UpstreamModel]]
+    per_account_results: dict[str, tuple[str, list[UpstreamModel]]]
+    active_account_plans: dict[str, str]
 
 
 async def _warm_codex_version_cache() -> None:
@@ -126,10 +146,7 @@ class ModelRefreshScheduler:
                 detach_session_objects(session)
             grouped = _group_by_plan(accounts)
             if not grouped:
-                await get_model_registry().clear()
-                get_account_selection_cache().invalidate()
-                logger.info("Model registry cleared because no active accounts remain")
-                await _persist_registry_state_and_bump()
+                await _clear_registry_and_bump()
                 return True
 
             encryptor = TokenEncryptor()
@@ -140,7 +157,103 @@ class ModelRefreshScheduler:
             per_plan_results: dict[str, list[UpstreamModel]] = {}
             per_account_results: dict[str, tuple[str, list[UpstreamModel]]] = {}
             active_account_plans: dict[str, str] = {}
+            registry = get_model_registry()
 
+            # Accounts of a plan with no models in the snapshot match nothing
+            # until the cycle that fetched them ends, so the cycle publishes them
+            # early (see openspec change route-new-plans-during-model-refresh).
+            last_look_at: float | None = None
+            look_tries: Counter[str] = Counter()
+            failed_in_look: set[str] = set()
+            observed_plans: dict[str, str] = {}
+            early_results: dict[str, tuple[str, list[UpstreamModel]]] = {}
+            main_after_early: set[str] = set()
+            snapshot_before_early: ModelRegistrySnapshot | None = None
+            early_snapshot: ModelRegistrySnapshot | None = None
+            early_slugs: set[str] = set()
+            write_pending = False
+
+            async def look_for_new_plans(*, final: bool = False) -> None:
+                """Fetch accounts of missing plans; the final look leaves publishing to the cycle."""
+                nonlocal last_look_at, snapshot_before_early, early_snapshot, write_pending
+                if (
+                    not final
+                    and last_look_at is not None
+                    and time.monotonic() - last_look_at < _NEW_PLAN_LOOK_INTERVAL_SECONDS
+                ):
+                    return
+                snapshot = registry.get_snapshot()
+                if snapshot is None:
+                    return
+                added: dict[str, tuple[str, list[UpstreamModel]]] = {}
+                try:
+                    async with get_background_session() as session:
+                        accounts_repo = AccountsRepository(session)
+                        routable = await accounts_repo.list_routable_account_plans()
+                        observed_plans.clear()
+                        observed_plans.update(
+                            (account_id, plan_type) for account_id, (plan_type, _status) in routable.items()
+                        )
+                        held_plans = snapshot.account_plans | {
+                            account_id: plan_type for account_id, (plan_type, _models) in early_results.items()
+                        }
+                        picked = _new_plan_candidates(routable, snapshot, held_plans, look_tries, failed_in_look)
+                        rows = await accounts_repo.list_accounts_by_ids(picked)
+                        detach_session_objects(session)
+                    rows_by_plan: dict[str, list[Account]] = {}
+                    for row in rows:
+                        if row.status == AccountStatus.ACTIVE and row.plan_type == routable[row.id][0]:
+                            rows_by_plan.setdefault(row.plan_type, []).append(row)
+
+                    fetched_accounts: dict[str, tuple[str, list[UpstreamModel]]] = {}
+                    for plan_rows in rows_by_plan.values():
+                        look_tries.update(row.id for row in plan_rows)
+                        result = await _fetch_with_failover(plan_rows, encryptor, string_pool=string_pool)
+                        fetched = result.account_models if result is not None else {}
+                        failed_in_look.update(row.id for row in plan_rows if row.id not in fetched)
+                        failed_in_look.difference_update(fetched)
+                        fetched_accounts.update(fetched)
+                    for account_id, (plan_type, _models) in fetched_accounts.items():
+                        # Authentication may adopt a refreshed row with a new plan.
+                        observed_plans[account_id] = plan_type
+                        main_after_early.discard(account_id)
+                    early_results.update(fetched_accounts)
+                    added = fetched_accounts
+                except Exception:
+                    logger.warning("Model registry look for missing plans failed", exc_info=True)
+                if not final:
+                    async with registry_publication_lock:
+                        if write_pending:
+                            # A reconcile may have replaced the unpersisted catalogs; add them again.
+                            added = {
+                                account_id: result
+                                for account_id, result in early_results.items()
+                                if observed_plans.get(account_id) == result[0]
+                            }
+                        if added:
+                            if registry.get_snapshot() is not early_snapshot:
+                                # The first early publish, or a reconcile imported a newer catalog since.
+                                snapshot_before_early = registry.get_snapshot()
+                            await registry.add_account_catalogs(added, current_plans=observed_plans)
+                            early_snapshot = registry.get_snapshot()
+                            early_slugs.update(model.slug for _plan, models in added.values() for model in models)
+                            get_account_selection_cache().invalidate()
+                            logger.info(
+                                "Model registry published accounts of missing plans accounts=%d plans=%s",
+                                len(added),
+                                sorted({plan_type for plan_type, _models in added.values()}),
+                            )
+                            await _persist_registry_state_and_bump()
+                            write_pending = registry.applied_content_hash is None
+                # Counted from the end, so slow fetches or writes cannot fill the cycle with looks.
+                last_look_at = time.monotonic()
+
+            async def before_main_account(account: Account) -> None:
+                await look_for_new_plans()
+                if account.id in early_results:
+                    main_after_early.add(account.id)
+
+            await look_for_new_plans()
             for plan_type, candidates in grouped.items():
                 for account in candidates:
                     active_account_plans[account.id] = plan_type
@@ -148,27 +261,46 @@ class ModelRefreshScheduler:
                     candidates,
                     encryptor,
                     string_pool=string_pool,
+                    before_account=before_main_account,
                 )
                 if result is not None:
                     per_plan_results[plan_type] = result.models
                     per_account_results.update(result.account_models)
 
             if per_plan_results:
-                registry = get_model_registry()
-                await registry.update(
-                    per_plan_results,
-                    per_account_results=per_account_results,
-                    active_account_plans=active_account_plans,
-                )
-                snapshot = registry.get_snapshot()
-                total_models = len(snapshot.models) if snapshot else 0
-                logger.info(
-                    "Model registry refreshed plans=%d total_models=%d",
-                    len(per_plan_results),
-                    total_models,
-                )
-                get_account_selection_cache().invalidate()
-                await _persist_registry_state_and_bump()
+                await look_for_new_plans(final=True)
+                if early_results:
+                    reconciled = _reconcile_cycle_results(
+                        cycle_plans=active_account_plans,
+                        main_results=per_account_results,
+                        refreshed_plans=per_plan_results.keys(),
+                        early_results=early_results,
+                        main_after_early=main_after_early,
+                        observed_plans=observed_plans,
+                    )
+                    if not reconciled.active_account_plans:
+                        await _clear_registry_and_bump()
+                        return True
+                    per_plan_results = reconciled.per_plan_results
+                    per_account_results = reconciled.per_account_results
+                    active_account_plans = reconciled.active_account_plans
+                async with registry_publication_lock:
+                    await registry.update(
+                        per_plan_results,
+                        per_account_results=per_account_results,
+                        active_account_plans=active_account_plans,
+                        carry_over_from=snapshot_before_early if registry.get_snapshot() is early_snapshot else None,
+                        early_slugs=early_slugs,
+                    )
+                    snapshot = registry.get_snapshot()
+                    total_models = len(snapshot.models) if snapshot else 0
+                    logger.info(
+                        "Model registry refreshed plans=%d total_models=%d",
+                        len(per_plan_results),
+                        total_models,
+                    )
+                    get_account_selection_cache().invalidate()
+                    await _persist_registry_state_and_bump()
             else:
                 logger.warning("Model registry refresh failed for all plans")
                 # Every upstream fetch failed, so the leader made no change and
@@ -185,6 +317,87 @@ class ModelRefreshScheduler:
         # Ran as leader (even on internal failure): signal completion so the
         # caller does not additionally reconcile from the persisted snapshot.
         return True
+
+
+async def _clear_registry_and_bump() -> None:
+    async with registry_publication_lock:
+        await get_model_registry().clear()
+        get_account_selection_cache().invalidate()
+        logger.info("Model registry cleared because no active accounts remain")
+        await _persist_registry_state_and_bump()
+
+
+def _new_plan_candidates(
+    routable: Mapping[str, tuple[str, AccountStatus]],
+    snapshot: ModelRegistrySnapshot,
+    held_plans: Mapping[str, str],
+    tries: Counter[str],
+    failed: Collection[str],
+) -> list[str]:
+    """Least-tried active accounts per plan that the snapshot cannot route by catalog yet.
+
+    An account qualifies when neither the snapshot nor this cycle holds a
+    catalog for it under its current plan (``held_plans``), and either the plan
+    has no models or the account failed an earlier look; siblings of one plan
+    can advertise different models.
+    """
+    by_plan: dict[str, list[str]] = {}
+    for account_id, (plan_type, status) in routable.items():
+        if status != AccountStatus.ACTIVE or held_plans.get(account_id) == plan_type:
+            continue
+        if snapshot.plan_models.get(plan_type) and account_id not in failed:
+            continue
+        by_plan.setdefault(plan_type, []).append(account_id)
+    return [
+        account_id
+        for account_ids in by_plan.values()
+        for account_id in sorted(account_ids, key=lambda account_id: (tries[account_id], account_id))[
+            :_NEW_PLAN_ACCOUNTS_PER_LOOK
+        ]
+    ]
+
+
+def _reconcile_cycle_results(
+    *,
+    cycle_plans: Mapping[str, str],
+    main_results: Mapping[str, tuple[str, list[UpstreamModel]]],
+    refreshed_plans: Iterable[str],
+    early_results: Mapping[str, tuple[str, list[UpstreamModel]]],
+    main_after_early: Collection[str],
+    observed_plans: Mapping[str, str],
+) -> _CycleResults:
+    """Combine the main pass with the catalogs published early, per account.
+
+    Accounts missing from the latest observation are dropped, results recorded
+    under a plan the account no longer has are discarded, and of the rest the
+    newer one wins. Plan results are rebuilt from the kept accounts, so a
+    superseded or withdrawn catalog leaves nothing behind; a refreshed plan
+    with no result left stays as an empty entry so ``update`` withdraws it.
+    """
+    active_account_plans = {
+        account_id: observed_plans[account_id]
+        for account_id in (*cycle_plans, *early_results)
+        if account_id in observed_plans
+    }
+    per_account_results: dict[str, tuple[str, list[UpstreamModel]]] = {}
+    for account_id, plan_type in active_account_plans.items():
+        main = main_results.get(account_id)
+        early = early_results.get(account_id)
+        main = main if main is not None and main[0] == plan_type else None
+        early = early if early is not None and early[0] == plan_type else None
+        newer = main if main is not None and (early is None or account_id in main_after_early) else early
+        if newer is not None:
+            per_account_results[account_id] = newer
+    plan_results: dict[str, list[list[UpstreamModel]]] = {plan_type: [] for plan_type in refreshed_plans}
+    for plan_type, models in per_account_results.values():
+        plan_results.setdefault(plan_type, []).append(models)
+    return _CycleResults(
+        per_plan_results={
+            plan_type: _merge_same_plan_model_results(results) for plan_type, results in plan_results.items()
+        },
+        per_account_results=per_account_results,
+        active_account_plans=active_account_plans,
+    )
 
 
 async def _persist_registry_state_and_bump() -> None:
@@ -208,6 +421,10 @@ async def _persist_registry_state_and_bump() -> None:
                 leader_id=get_settings().http_responses_session_bridge_instance_id,
             )
         registry.note_applied_content_hash(encoded.content_hash)
+    except asyncio.CancelledError:
+        # Lease lost mid-persist: let the follower reconcile restore the stored row.
+        registry.note_applied_content_hash(None)
+        raise
     except Exception:
         registry.note_applied_content_hash(None)
         logger.warning(
@@ -261,6 +478,7 @@ async def _fetch_with_failover(
     accounts_repo: AccountsRepository | None = None,
     *,
     string_pool: dict[str, str] | None = None,
+    before_account: Callable[[Account], Awaitable[None]] | None = None,
 ) -> _FetchResult | None:
     transport_recovery = _TransportRecoveryState()
     successful_results: list[list[UpstreamModel]] = []
@@ -269,6 +487,8 @@ async def _fetch_with_failover(
     auth_manager = AuthManager(auth_accounts_repo)
 
     for account in candidates:
+        if before_account is not None:
+            await before_account(account)
         try:
             account = await _ensure_fresh_with_transport_recovery(
                 auth_manager,
@@ -303,7 +523,7 @@ async def _fetch_with_failover(
                     successful_results.append(models)
                     account_models[account.id] = (account.plan_type, models)
                     continue
-                except (ModelFetchError, RefreshError) as retry_exc:
+                except Exception as retry_exc:
                     logger.warning(
                         "Model fetch auth retry failed account=%s plan=%s initial_error=%s retry_error=%s",
                         account.id,

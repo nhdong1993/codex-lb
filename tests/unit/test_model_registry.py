@@ -1261,3 +1261,264 @@ async def test_plan_models_reverse_index():
     assert snapshot is not None
     assert snapshot.plan_models["plus"] == frozenset({"a", "b"})
     assert snapshot.plan_models["pro"] == frozenset({"b", "c"})
+
+
+# --- add_account_catalogs: additive early publish of missing plans ---
+
+_FAST = {"service_tiers": [{"id": "priority", "name": "Fast"}], "additional_speed_tiers": ["fast"]}
+
+
+async def _free_registry(*, complete: bool = True) -> ModelRegistry:
+    """free-1/free-2 serve ``free-model`` (free-1 with Fast); complete coverage unless told otherwise."""
+    registry = ModelRegistry(ttl_seconds=60.0)
+    fast_free = replace(_model("free-model"), raw=dict(_FAST))
+    await registry.update(
+        {"free": [fast_free]},
+        per_account_results={"free-1": ("free", [fast_free]), "free-2": ("free", [_model("free-model")])},
+        active_account_plans={"free-1": "free", "free-2": "free", **({} if complete else {"free-3": "free"})},
+    )
+    return registry
+
+
+@pytest.mark.asyncio
+async def test_add_account_catalogs_only_adds_the_new_account() -> None:
+    registry = await _free_registry()
+    before = registry.get_snapshot()
+    assert before is not None and before.account_catalogs_authoritative is True
+
+    await registry.add_account_catalogs(
+        {"plus-1": ("plus", [_model("plus-model")])},
+        current_plans={"free-1": "free", "free-2": "free", "plus-1": "plus"},
+    )
+
+    after = registry.get_snapshot()
+    assert after is not None and after is not before
+    assert after.account_plans == {**before.account_plans, "plus-1": "plus"}
+    assert after.model_accounts == {**before.model_accounts, "plus-model": frozenset({"plus-1"})}
+    assert after.model_plans == {**before.model_plans, "plus-model": frozenset({"plus"})}
+    assert after.plan_models == {**before.plan_models, "plus": frozenset({"plus-model"})}
+    assert after.model_service_tier_plans == before.model_service_tier_plans
+    assert after.model_service_tier_accounts == before.model_service_tier_accounts
+    assert after.models == {**before.models, "plus-model": _model("plus-model")}
+    assert after.suppressed_model_slugs == before.suppressed_model_slugs
+    assert (after.account_catalogs_authoritative, after.bootstrap_floor_active) == (True, False)
+    assert registry.account_ids_for_model("plus-model") == frozenset({"plus-1"})
+    assert registry.account_ids_for_model("free-model") == frozenset({"free-1", "free-2"})
+    assert registry.get_models_for_metadata()["plus-model"] == _model("plus-model")
+
+
+@pytest.mark.asyncio
+async def test_add_account_catalogs_keeps_live_entry_and_unions_tiers() -> None:
+    registry = await _free_registry()
+    live = registry.get_snapshot().models["free-model"]  # type: ignore[union-attr]
+    fetched = replace(_model("free-model"), display_name="plus copy", raw={"additional_speed_tiers": ["flex"]})
+
+    await registry.add_account_catalogs({"plus-1": ("plus", [fetched])}, current_plans={"plus-1": "plus"})
+
+    snapshot = registry.get_snapshot()
+    assert snapshot is not None
+    merged = snapshot.models["free-model"]
+    assert merged.display_name == live.display_name
+    assert merged.raw["additional_speed_tiers"] == ["fast", "flex"]
+    assert merged.raw["service_tiers"] == live.raw["service_tiers"]
+    assert registry.get_models_for_metadata()["free-model"] is merged
+    assert snapshot.model_plans["free-model"] == frozenset({"free", "plus"})
+    assert snapshot.model_service_tier_plans["free-model"]["flex"] == frozenset({"plus"})
+    assert snapshot.model_service_tier_plans["free-model"]["priority"] == frozenset({"free"})
+    assert snapshot.model_service_tier_accounts["free-model"]["flex"] == frozenset({"plus-1"})
+    assert snapshot.model_service_tier_accounts["free-model"]["priority"] == frozenset({"free-1"})
+
+
+@pytest.mark.asyncio
+async def test_add_account_catalogs_keeps_bootstrap_plans_of_shared_slug_on_partial_snapshot() -> None:
+    registry = await _free_registry(complete=False)
+    snapshot = registry.get_snapshot()
+    assert snapshot is not None and snapshot.bootstrap_floor_active and not snapshot.account_catalogs_authoritative
+    floor_plans = registry.plan_types_for_model("gpt-5.5")
+    assert floor_plans is not None and "free" in floor_plans and "gpt-5.5" not in snapshot.model_plans
+
+    await registry.add_account_catalogs({"plus-1": ("plus", [_model("gpt-5.5")])}, current_plans={"plus-1": "plus"})
+
+    plans = registry.plan_types_for_model("gpt-5.5")
+    assert plans is not None and floor_plans <= plans and {"free", "plus"} <= plans
+    after = registry.get_snapshot()
+    assert after is not None
+    assert (after.account_catalogs_authoritative, after.bootstrap_floor_active) == (False, True)
+    assert after.plan_models["plus"] == frozenset({"gpt-5.5"})
+    assert after.plan_models["free"] == snapshot.plan_models["free"]
+
+
+@pytest.mark.asyncio
+async def test_add_account_catalogs_keeps_plan_only_entries() -> None:
+    registry = ModelRegistry(ttl_seconds=60.0)
+    await registry.update({"pro": [_model("pro-only")]})
+
+    await registry.add_account_catalogs({"plus-1": ("plus", [_model("plus-model")])}, current_plans={"plus-1": "plus"})
+
+    snapshot = registry.get_snapshot()
+    assert snapshot is not None
+    assert snapshot.model_plans == {"pro-only": frozenset({"pro"}), "plus-model": frozenset({"plus"})}
+    assert snapshot.plan_models == {"pro": frozenset({"pro-only"}), "plus": frozenset({"plus-model"})}
+    assert snapshot.model_accounts == {"plus-model": frozenset({"plus-1"})}
+    assert "pro-only" in snapshot.models
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plans", [("plus", "pro"), ("pro", "plus")])
+async def test_add_account_catalogs_two_plans_in_one_batch_share_a_slug(plans: tuple[str, str]) -> None:
+    registry = await _free_registry()
+    first, second = plans
+
+    await registry.add_account_catalogs(
+        {
+            f"{first}-1": (first, [replace(_model("shared"), raw=dict(_FAST))]),
+            f"{second}-1": (second, [_model("shared")]),
+        },
+        current_plans={f"{first}-1": first, f"{second}-1": second},
+    )
+
+    snapshot = registry.get_snapshot()
+    assert snapshot is not None
+    assert snapshot.model_plans["shared"] == frozenset({"plus", "pro"})
+    assert snapshot.plan_models["plus"] == snapshot.plan_models["pro"] == frozenset({"shared"})
+    assert snapshot.model_accounts["shared"] == frozenset({"plus-1", "pro-1"})
+    assert snapshot.model_service_tier_plans["shared"]["priority"] == frozenset({first})
+    assert snapshot.models["shared"].raw["additional_speed_tiers"] == ["fast"]
+
+
+@pytest.mark.asyncio
+async def test_add_account_catalogs_makes_account_under_previous_plan_unknown() -> None:
+    registry = await _free_registry()
+
+    await registry.add_account_catalogs(
+        {"plus-1": ("plus", [_model("plus-model")])},
+        current_plans={"free-1": "plus", "free-2": "free", "plus-1": "plus"},
+    )
+
+    snapshot = registry.get_snapshot()
+    assert snapshot is not None
+    assert "free-1" not in snapshot.account_plans
+    assert snapshot.model_accounts["free-model"] == frozenset({"free-2"})
+    assert "priority" not in snapshot.model_service_tier_accounts.get("free-model", {})
+    # Plan-level evidence of the old plan stays; only the account becomes unknown.
+    assert snapshot.model_plans["free-model"] == frozenset({"free"})
+    assert snapshot.model_service_tier_plans["free-model"]["priority"] == frozenset({"free"})
+
+
+@pytest.mark.asyncio
+async def test_add_account_catalogs_revives_suppressed_slug_with_fetched_metadata() -> None:
+    registry = await _free_registry()
+    assert registry.is_suppressed_model("gpt-5.4")
+    fetched = replace(_model("gpt-5.4"), display_name="GPT-5.4 live")
+
+    await registry.add_account_catalogs({"plus-1": ("plus", [fetched])}, current_plans={"plus-1": "plus"})
+
+    assert registry.is_suppressed_model("gpt-5.4") is False
+    assert registry.plan_types_for_model("gpt-5.4") == frozenset({"plus"})
+    assert registry.get_models_with_fallback()["gpt-5.4"] == fetched
+    assert registry.get_models_for_metadata()["gpt-5.4"].display_name == "GPT-5.4 live"
+
+
+@pytest.mark.asyncio
+async def test_add_account_catalogs_restarts_the_persisted_age() -> None:
+    registry = await _free_registry()
+    snapshot = registry.get_snapshot()
+    assert snapshot is not None
+    snapshot.fetched_at = time.monotonic() - 1000.0
+
+    await registry.add_account_catalogs({"plus-1": ("plus", [_model("plus-model")])}, current_plans={})
+
+    after = registry.get_snapshot()
+    assert after is not None and time.monotonic() - after.fetched_at < 5.0
+
+
+@pytest.mark.asyncio
+async def test_add_account_catalogs_without_snapshot_is_noop() -> None:
+    registry = ModelRegistry(ttl_seconds=60.0)
+
+    await registry.add_account_catalogs({"plus-1": ("plus", [_model("plus-model")])}, current_plans={"plus-1": "plus"})
+
+    assert registry.get_snapshot() is None
+    assert "plus-model" not in registry.get_models_for_metadata()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remaining_refreshed", [True, False])
+async def test_model_of_a_moved_sole_advertiser_is_withdrawn_after_an_early_publish(remaining_refreshed: bool) -> None:
+    registry = ModelRegistry(ttl_seconds=60.0)
+    private, shared = _model("private-alpha"), _model("pro-model")
+    await registry.update(
+        {"pro": [private, shared]},
+        per_account_results={"moved": ("pro", [private, shared]), "stays": ("pro", [shared])},
+        active_account_plans={"moved": "pro", "stays": "pro"},
+    )
+    plus = {"moved": ("plus", [_model("plus-model")])}
+    await registry.add_account_catalogs(plus, current_plans={"moved": "plus", "stays": "pro"})
+
+    await registry.update(
+        {"plus": [_model("plus-model")], **({"pro": [shared]} if remaining_refreshed else {})},
+        per_account_results={**plus, **({"stays": ("pro", [shared])} if remaining_refreshed else {})},
+        active_account_plans={"moved": "plus", "stays": "pro"},
+    )
+
+    assert registry.is_suppressed_model("private-alpha")
+    assert "private-alpha" not in registry.get_models_with_fallback()
+    assert registry.account_ids_for_model("pro-model") == frozenset({"stays"})
+
+
+@pytest.mark.asyncio
+async def test_update_carries_over_from_the_snapshot_before_the_early_publish() -> None:
+    """An early catalog that its account later withdrew must not change what other plans retain."""
+    registry = ModelRegistry(ttl_seconds=60.0)
+    await registry.update({"pro": [_model("shared")], "free": [_model("free-model")]})
+    before = registry.get_snapshot()
+    fast = replace(_model("shared"), raw=dict(_FAST))
+    await registry.add_account_catalogs({"plus-1": ("plus", [fast])}, current_plans={"plus-1": "plus"})
+
+    await registry.update(
+        {"free": [_model("free-model")], "plus": []},
+        per_account_results={"free-1": ("free", [_model("free-model")]), "plus-1": ("plus", [])},
+        active_account_plans={"free-1": "free", "plus-1": "plus", "pro-1": "pro"},
+        carry_over_from=before,
+    )
+
+    snapshot = registry.get_snapshot()
+    assert snapshot is not None
+    assert registry.plan_types_for_model("shared") == frozenset({"pro"})
+    assert "additional_speed_tiers" not in snapshot.models["shared"].raw
+
+
+@pytest.mark.asyncio
+async def test_model_known_only_from_a_withdrawn_early_publish_is_suppressed() -> None:
+    registry = await _free_registry()
+    before = registry.get_snapshot()
+    await registry.add_account_catalogs({"plus-1": ("plus", [_model("private")])}, current_plans={"plus-1": "plus"})
+
+    await registry.update(
+        {"free": [_model("free-model")], "plus": []},
+        per_account_results={"free-1": ("free", [_model("free-model")])},
+        active_account_plans={"free-1": "free"},
+        carry_over_from=before,
+        early_slugs={"private"},
+    )
+
+    assert registry.is_suppressed_model("private")
+    assert not registry.is_suppressed_model("never-known")
+
+
+@pytest.mark.asyncio
+async def test_withdrawn_model_imported_after_the_carryover_source_is_suppressed() -> None:
+    registry = await _free_registry()
+    before = registry.get_snapshot()
+    other = await _free_registry()
+    await other.add_account_catalogs({"free-3": ("free", [_model("imported")])}, current_plans={"free-3": "free"})
+    await registry.import_state(await other.export_state(), content_hash="other")
+
+    await registry.update(
+        {"free": [_model("free-model")]},
+        per_account_results={"free-1": ("free", [_model("free-model")])},
+        active_account_plans={"free-1": "free"},
+        carry_over_from=before,
+    )
+
+    assert registry.is_suppressed_model("imported")
