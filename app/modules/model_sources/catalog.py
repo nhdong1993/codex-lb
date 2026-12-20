@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 from app.core.openai.model_registry import (
     MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
@@ -12,6 +13,9 @@ from app.core.utils.json_guards import is_json_list, is_json_mapping
 from app.db.models import ModelSource, ModelSourceModel
 
 DEFAULT_SOURCE_CONTEXT_WINDOW = 128_000
+# Codex clients sort the picker by ascending priority; upstream subscription
+# models use small priorities (1..13 observed), so sources start well above.
+SOURCE_MODEL_PRIORITY_BASE = 1000
 
 # ``web_search_preview`` is the legacy alias for ``web_search``; request
 # validation normalizes it, but accept both here so operator opt-in covers
@@ -30,7 +34,9 @@ def source_models_to_upstream_models(sources: list[ModelSource]) -> list[Upstrea
             if not source_model.is_enabled:
                 continue
             models.append(_to_upstream_model(source, source_model))
-    return models
+    # Stable sort: callers keep the first entry per slug, so the first source still wins a duplicate.
+    models.sort(key=lambda model: model.slug.casefold())
+    return [replace(model, priority=SOURCE_MODEL_PRIORITY_BASE + index) for index, model in enumerate(models)]
 
 
 def _to_upstream_model(source: ModelSource, source_model: ModelSourceModel) -> UpstreamModel:

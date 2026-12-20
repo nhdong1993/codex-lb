@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from app.core.openai.model_registry import MODEL_SOURCE_KIND_OPENAI_COMPATIBLE
+from app.core.openai.model_registry import MODEL_SOURCE_KIND_OPENAI_COMPATIBLE, ModelRegistry
 from app.core.types import JsonValue
 from app.db.models import ModelSource, ModelSourceModel
 from app.modules.model_sources.catalog import (
@@ -232,6 +232,49 @@ def test_source_models_to_upstream_models_skips_disabled_sources_and_models() ->
     )
 
     assert source_models_to_upstream_models([disabled_source, enabled_source]) == []
+
+
+def test_source_models_are_sorted_by_slug_with_priorities_after_subscription_models() -> None:
+    first = ModelSource(
+        id="src_first",
+        name="First",
+        kind=MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
+        base_url="http://127.0.0.1:8000/v1",
+        is_enabled=True,
+        models=[
+            ModelSourceModel(model="vip/b", is_enabled=True),
+            ModelSourceModel(model="shared", is_enabled=True),
+            ModelSourceModel(model="Hole/a", is_enabled=True),
+        ],
+    )
+    second = ModelSource(
+        id="src_second",
+        name="Second",
+        kind=MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
+        base_url="http://127.0.0.1:8001/v1",
+        is_enabled=True,
+        models=[
+            ModelSourceModel(model="Zeta/z", is_enabled=True),
+            ModelSourceModel(model="shared", is_enabled=True),
+            ModelSourceModel(model="http/c", is_enabled=True),
+        ],
+    )
+
+    models = source_models_to_upstream_models([first, second])
+
+    assert [(model.slug, model.source_id) for model in models] == [
+        ("Hole/a", "src_first"),
+        ("http/c", "src_second"),
+        ("shared", "src_first"),
+        ("shared", "src_second"),
+        ("vip/b", "src_first"),
+        ("Zeta/z", "src_second"),
+    ]
+    priorities = [model.priority for model in models]
+    assert priorities == sorted(set(priorities))
+    # Upstream priorities observed in production run 1..13.
+    subscription_max = max(13, *(model.priority for model in ModelRegistry().get_models_with_fallback().values()))
+    assert priorities[0] > subscription_max
 
 
 def test_source_models_force_codex_lb_provider_metadata() -> None:

@@ -1375,6 +1375,35 @@ async def test_backend_codex_models_uses_bootstrap_models_when_registry_not_popu
 
 
 @pytest.mark.asyncio
+async def test_source_models_are_listed_after_subscription_models_in_slug_order(async_client):
+    registry = get_model_registry()
+    subscription = replace(_make_upstream_model("gpt-5.3-codex"), priority=9)
+    await registry.update({"plus": [subscription], "pro": [subscription]})
+    for name, model in (("src-vip", "vip/b"), ("src-zeta", "Zeta/z"), ("src-hole", "Hole/a"), ("src-http", "http/c")):
+        await _create_model_source(async_client, name=name, model=model, supports_responses=True)
+    expected_source_order = ["Hole/a", "http/c", "vip/b", "Zeta/z"]
+
+    codex = await async_client.get("/backend-api/codex/models")
+    v1 = await async_client.get("/v1/models")
+    dashboard = await async_client.get("/api/models")
+    assert codex.status_code == 200
+    assert v1.status_code == 200
+    assert dashboard.status_code == 200
+
+    by_priority = sorted(codex.json()["models"], key=lambda item: item["priority"])
+    codex_slugs = [item["slug"] for item in by_priority]
+    assert codex_slugs[-4:] == expected_source_order
+    assert "gpt-5.3-codex" in codex_slugs[:-4]
+    assert by_priority[-4]["priority"] > max(item["priority"] for item in by_priority[:-4])
+    for listed in (
+        [item["id"] for item in v1.json()["data"]],
+        [item["id"] for item in dashboard.json()["models"]],
+    ):
+        assert listed[-4:] == expected_source_order
+        assert "gpt-5.3-codex" in listed[:-4]
+
+
+@pytest.mark.asyncio
 async def test_model_sets_are_consistent_across_api_endpoints(async_client):
     registry = get_model_registry()
     models = [
