@@ -6,7 +6,9 @@ import errno
 import json
 import logging
 import socket
+import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -818,3 +820,762 @@ async def test_refresh_pools_large_strings_across_accounts_and_plans_within_one_
     assert baseline_merges[0][1][0].base_instructions is not baseline_merges[0][0][0].base_instructions
     assert encoded.content_hash == baseline_encoded.content_hash
     assert encoded.payload == baseline_encoded.payload
+
+
+# --- Plans missing from the registry: looks, early publish, final merge ---
+
+
+def _plan_account(account_id: str, plan_type: str, status: AccountStatus = AccountStatus.ACTIVE) -> Account:
+    account = _account(account_id)
+    account.plan_type = plan_type
+    account.status = status
+    return account
+
+
+_Outcome = list[UpstreamModel] | BaseException
+
+
+@dataclass
+class _Cycle:
+    """Fakes around ``_refresh_as_leader``: account rows, upstream catalogs, clock and store."""
+
+    registry: ModelRegistry
+    rows: dict[str, Account] = field(default_factory=dict)
+    listed: list[str] | None = None
+    catalogs: dict[str, list[_Outcome]] = field(default_factory=dict)
+    on_fetch: dict[str, Callable[[], None]] = field(default_factory=dict)
+    advance: dict[str, float] = field(default_factory=dict)
+    adopt_plan: dict[str, str] = field(default_factory=dict)
+    read_error: BaseException | None = None
+    persist_failures: int = 0
+    persist_advance: float = 0.0
+    clock: float = 0.0
+    open_sessions: int = 0
+    events: list[str] = field(default_factory=list)
+    persisted_account_plans: list[dict[str, str]] = field(default_factory=list)
+    update_calls: int = 0
+
+    def add(self, *accounts: Account) -> None:
+        self.rows.update((account.id, account) for account in accounts)
+
+    def fetched(self) -> list[str]:
+        return [event.removeprefix("fetch ") for event in self.events if event.startswith("fetch ")]
+
+    def looks(self) -> list[list[str]]:
+        """Accounts fetched by each look, in order."""
+        looks: list[list[str]] = []
+        current: list[str] | None = None
+        for event in self.events:
+            if event == "look":
+                current = []
+                looks.append(current)
+            elif event.startswith("main "):
+                current = None
+            elif event.startswith("fetch ") and current is not None:
+                current.append(event.removeprefix("fetch "))
+        return looks
+
+
+def _install_cycle(monkeypatch: pytest.MonkeyPatch, cycle: _Cycle) -> scheduler_module.ModelRefreshScheduler:
+    real_monotonic = time.monotonic
+    monkeypatch.setattr(time, "monotonic", lambda: real_monotonic() + cycle.clock)
+
+    @contextlib.asynccontextmanager
+    async def _background_session():
+        cycle.open_sessions += 1
+        try:
+            yield SimpleNamespace(expunge_all=lambda: None)
+        finally:
+            cycle.open_sessions -= 1
+
+    class _AccountsRepo:
+        def __init__(self, _session: object) -> None:
+            pass
+
+        async def list_accounts(self) -> list[Account]:
+            ids = cycle.listed if cycle.listed is not None else list(cycle.rows)
+            return [_copy(cycle.rows[account_id]) for account_id in ids]
+
+        async def list_routable_account_plans(self) -> dict[str, tuple[str, AccountStatus]]:
+            cycle.events.append("look")
+            if cycle.read_error is not None:
+                raise cycle.read_error
+            return {
+                account.id: (account.plan_type, account.status)
+                for account in cycle.rows.values()
+                if account.status not in {AccountStatus.PAUSED, AccountStatus.DEACTIVATED}
+            }
+
+        async def list_accounts_by_ids(self, account_ids: list[str]) -> list[Account]:
+            return [_copy(cycle.rows[account_id]) for account_id in account_ids if account_id in cycle.rows]
+
+    class _AuthManager:
+        def __init__(self, _repo: object) -> None:
+            pass
+
+        async def ensure_fresh(self, account: Account, *, force: bool = False) -> Account:
+            adopted = cycle.adopt_plan.get(account.id)
+            if adopted is None:
+                return account
+            refreshed = _copy(account)
+            refreshed.plan_type = adopted
+            return refreshed
+
+    async def _fetch_models_for_plan(access_token: str, account_id: str | None, **kwargs: Any) -> list[UpstreamModel]:
+        assert cycle.open_sessions == 0, "account read session must be closed before upstream I/O"
+        local_id = _as_str(account_id).removeprefix("chatgpt-")
+        cycle.events.append(f"fetch {local_id}")
+        cycle.clock += cycle.advance.get(local_id, 0.0)
+        hook = cycle.on_fetch.get(local_id)
+        if hook is not None:
+            hook()
+        outcomes = cycle.catalogs[local_id]
+        outcome = outcomes.pop(0) if len(outcomes) > 1 else outcomes[0]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        # As upstream would send it: the cycle re-parses pooled models from ``raw``.
+        return [model_fetcher_module._parse_upstream_model({**model.raw, "slug": model.slug}) for model in outcome]
+
+    async def _persist(session: object, *, encoded: EncodedRegistrySnapshot, leader_id: str | None) -> bool:
+        cycle.clock += cycle.persist_advance
+        if cycle.persist_failures:
+            cycle.persist_failures -= 1
+            cycle.events.append("persist failed")
+            raise RuntimeError("store unavailable")
+        cycle.events.append("persist")
+        cycle.persisted_account_plans.append(json.loads(encoded.payload)["snapshot"]["account_plans"])
+        return True
+
+    original_update = cycle.registry.update
+
+    async def _counting_update(*args: Any, **kwargs: Any) -> None:
+        cycle.update_calls += 1
+        await original_update(*args, **kwargs)
+
+    original_fetch = scheduler_module._fetch_with_failover
+
+    async def _tracing_fetch(candidates: list[Account], *args: Any, **kwargs: Any) -> Any:
+        before_account = kwargs.get("before_account")
+        if before_account is not None:
+
+            async def _traced(account: Account) -> None:
+                await before_account(account)
+                cycle.events.append(f"main {account.id}")
+
+            kwargs["before_account"] = _traced
+        return await original_fetch(candidates, *args, **kwargs)
+
+    monkeypatch.setattr(cycle.registry, "update", _counting_update)
+    monkeypatch.setattr(scheduler_module, "_fetch_with_failover", _tracing_fetch)
+    monkeypatch.setattr(scheduler_module, "get_background_session", _background_session)
+    monkeypatch.setattr(scheduler_module, "AccountsRepository", _AccountsRepo)
+    monkeypatch.setattr(scheduler_module, "AuthManager", _AuthManager)
+    monkeypatch.setattr(scheduler_module, "fetch_models_for_plan", _fetch_models_for_plan)
+    monkeypatch.setattr(scheduler_module, "get_model_registry", lambda: cycle.registry)
+    monkeypatch.setattr(scheduler_module, "persist_registry_snapshot", _persist)
+    monkeypatch.setattr(scheduler_module, "get_cache_invalidation_poller", lambda: None)
+    monkeypatch.setattr(
+        scheduler_module, "get_account_selection_cache", lambda: SimpleNamespace(invalidate=lambda: None)
+    )
+    monkeypatch.setattr(scheduler_module, "TokenEncryptor", lambda: SimpleNamespace(decrypt=lambda _value: "access"))
+    monkeypatch.setattr(scheduler_module, "_resolve_upstream_route_for_account", AsyncMock(return_value=None))
+    return scheduler_module.ModelRefreshScheduler(interval_seconds=60, enabled=True)
+
+
+def _copy(account: Account) -> Account:
+    return _plan_account(account.id, account.plan_type, account.status)
+
+
+async def _free_snapshot(*account_ids: str) -> ModelRegistry:
+    registry = ModelRegistry()
+    models = [_model("free-model")]
+    await registry.update(
+        {"free": models},
+        per_account_results={account_id: ("free", models) for account_id in account_ids},
+        active_account_plans=dict.fromkeys(account_ids, "free"),
+    )
+    return registry
+
+
+async def _free_cycle(*free_ids: str, advance: float = 0.0) -> _Cycle:
+    cycle = _Cycle(registry=await _free_snapshot(*free_ids))
+    for account_id in free_ids:
+        cycle.add(_plan_account(account_id, "free"))
+        cycle.catalogs[account_id] = [[_model("free-model")]]
+        cycle.advance[account_id] = advance
+    cycle.listed = list(free_ids)
+    return cycle
+
+
+def _plus(cycle: _Cycle, account_id: str, *outcomes: _Outcome) -> None:
+    cycle.add(_plan_account(account_id, "plus"))
+    cycle.catalogs[account_id] = list(outcomes)
+
+
+def _fail() -> BaseException:
+    return scheduler_module.ModelFetchError(503, "upstream unavailable")
+
+
+@pytest.mark.asyncio
+async def test_look_publishes_missing_plan_before_the_main_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    cycle = await _free_cycle("f1")
+    _plus(cycle, "p1", [_model("plus-model")])
+    cycle.listed = None
+    seen_during_main: list[str | None] = []
+    cycle.on_fetch["f1"] = lambda: seen_during_main.append(cycle.registry.get_snapshot().account_plans.get("p1"))  # type: ignore[union-attr]
+    scheduler = _install_cycle(monkeypatch, cycle)
+
+    assert await scheduler._refresh_as_leader() is True
+
+    assert cycle.fetched() == ["p1", "f1", "p1"]
+    assert seen_during_main == ["plus"]
+    assert cycle.events[:3] == ["look", "fetch p1", "persist"]
+    assert cycle.registry.account_ids_for_model("plus-model") == frozenset({"p1"})
+
+
+@pytest.mark.asyncio
+async def test_looks_wait_sixty_seconds_and_one_is_forced_before_the_final_publish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cycle = await _free_cycle("f1", "f2", "f3", "f4", advance=30.0)
+    cycle.advance["f4"] = 0.0
+    cycle.on_fetch["f4"] = lambda: _plus(cycle, "p1", [_model("plus-model")])
+    scheduler = _install_cycle(monkeypatch, cycle)
+
+    await scheduler._refresh_as_leader()
+
+    assert [event for event in cycle.events if not event.startswith("persist")] == [
+        "look",
+        "main f1",
+        "fetch f1",
+        "main f2",
+        "fetch f2",
+        "look",
+        "main f3",
+        "fetch f3",
+        "main f4",
+        "fetch f4",
+        "look",
+        "fetch p1",
+    ]
+    snapshot = cycle.registry.get_snapshot()
+    assert snapshot is not None and snapshot.account_plans["p1"] == "plus"
+    assert cycle.persisted_account_plans[-1]["p1"] == "plus"
+    assert cycle.update_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_each_look_tries_three_least_tried_accounts_per_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    cycle = await _free_cycle("f1", "f2", "f3", advance=61.0)
+    for account_id in ("p5", "p4", "p3", "p2", "p1"):
+        _plus(cycle, account_id, _fail())
+    cycle.add(_plan_account("t1", "team"))
+    cycle.catalogs["t1"] = [_fail()]
+    scheduler = _install_cycle(monkeypatch, cycle)
+
+    await scheduler._refresh_as_leader()
+
+    plus_looks = [[account_id for account_id in look if account_id.startswith("p")] for look in cycle.looks()]
+    assert plus_looks == [
+        ["p1", "p2", "p3"],
+        ["p4", "p5", "p1"],
+        ["p2", "p3", "p4"],
+        ["p5", "p1", "p2"],
+    ]
+    assert all(look.count("t1") == 1 for look in cycle.looks())
+    snapshot = cycle.registry.get_snapshot()
+    assert snapshot is not None and "plus" not in snapshot.plan_models
+    assert cycle.update_calls == 1  # the cycle still published the free accounts
+
+
+@pytest.mark.asyncio
+async def test_failed_candidate_is_retried_after_a_sibling_succeeded(monkeypatch: pytest.MonkeyPatch) -> None:
+    cycle = await _free_cycle("f1", advance=61.0)
+    _plus(cycle, "p1", _fail(), [_model("plus-image")])
+    _plus(cycle, "p2", [_model("plus-model")])
+    scheduler = _install_cycle(monkeypatch, cycle)
+
+    await scheduler._refresh_as_leader()
+
+    assert cycle.looks() == [["p1", "p2"], ["p1"]]
+    assert cycle.registry.account_ids_for_model("plus-image") == frozenset({"p1"})
+    assert cycle.registry.account_ids_for_model("plus-model") == frozenset({"p2"})
+
+
+@pytest.mark.asyncio
+async def test_slow_failing_candidates_do_not_retrigger_looks(monkeypatch: pytest.MonkeyPatch) -> None:
+    cycle = await _free_cycle("f1", "f2", "f3", "f4", advance=0.9)
+    _plus(cycle, "p1", _fail())
+    cycle.advance["p1"] = 61.0
+    scheduler = _install_cycle(monkeypatch, cycle)
+
+    await scheduler._refresh_as_leader()
+
+    # Only the first look and the forced one before the final publish.
+    assert cycle.looks() == [["p1"], ["p1"]]
+
+
+@pytest.mark.asyncio
+async def test_slow_failing_writes_do_not_retrigger_looks(monkeypatch: pytest.MonkeyPatch) -> None:
+    cycle = await _free_cycle("f1", "f2", "f3", "f4", advance=0.9)
+    _plus(cycle, "p1", [_model("plus-model")])
+    cycle.persist_failures = 10
+    cycle.persist_advance = 61.0
+    scheduler = _install_cycle(monkeypatch, cycle)
+
+    await scheduler._refresh_as_leader()
+
+    assert cycle.looks() == [["p1"], []]
+
+
+@pytest.mark.asyncio
+async def test_unexpected_error_in_auth_retry_keeps_other_early_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    cycle = await _free_cycle("f1")
+    _plus(cycle, "p1", [_model("plus-model")])
+    _plus(cycle, "p2", scheduler_module.ModelFetchError(401, "expired"), RuntimeError("pool_unavailable"))
+    cycle.add(_plan_account("t1", "team"))
+    cycle.catalogs["t1"] = [[_model("team-model")]]
+    scheduler = _install_cycle(monkeypatch, cycle)
+
+    await scheduler._refresh_as_leader()
+
+    assert cycle.persisted_account_plans[0] == {"f1": "free", "p1": "plus", "t1": "team"}
+    assert cycle.events.index("persist") < cycle.events.index("main f1")  # by the first look already
+
+
+@pytest.mark.asyncio
+async def test_account_with_empty_catalog_is_not_refetched(monkeypatch: pytest.MonkeyPatch) -> None:
+    cycle = await _free_cycle("f1", advance=61.0)
+    _plus(cycle, "p1", [])
+    _plus(cycle, "p2", _fail())
+    scheduler = _install_cycle(monkeypatch, cycle)
+
+    await scheduler._refresh_as_leader()
+
+    assert cycle.looks() == [["p1", "p2"], ["p2"]]
+    snapshot = cycle.registry.get_snapshot()
+    assert snapshot is not None
+    assert snapshot.account_plans["p1"] == "plus"
+    assert "plus" not in snapshot.plan_models
+
+
+@pytest.mark.asyncio
+async def test_failing_look_does_not_stop_the_cycle(monkeypatch: pytest.MonkeyPatch) -> None:
+    cycle = await _free_cycle("f1")
+    cycle.catalogs["f1"] = [[_model("free-model"), _model("free-new")]]
+    cycle.read_error = RuntimeError("database unavailable")
+    scheduler = _install_cycle(monkeypatch, cycle)
+
+    assert await scheduler._refresh_as_leader() is True
+
+    assert cycle.fetched() == ["f1"]
+    assert cycle.registry.account_ids_for_model("free-new") == frozenset({"f1"})
+
+
+@pytest.mark.asyncio
+async def test_cancelled_look_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
+    cycle = await _free_cycle("f1")
+    cycle.read_error = asyncio.CancelledError()
+    scheduler = _install_cycle(monkeypatch, cycle)
+
+    with pytest.raises(asyncio.CancelledError):
+        await scheduler._refresh_as_leader()
+
+    assert cycle.fetched() == []
+
+
+@pytest.mark.asyncio
+async def test_no_look_without_a_registry_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    cycle = _Cycle(registry=ModelRegistry())
+    cycle.add(_plan_account("f1", "free"))
+    cycle.catalogs["f1"] = [[_model("free-model")]]
+    _plus(cycle, "p1", [_model("plus-model")])
+    cycle.listed = ["f1"]
+    scheduler = _install_cycle(monkeypatch, cycle)
+
+    await scheduler._refresh_as_leader()
+
+    assert "look" not in cycle.events
+    assert cycle.fetched() == ["f1"]
+    snapshot = cycle.registry.get_snapshot()
+    assert snapshot is not None and "p1" not in snapshot.account_plans
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_addition", [False, True])
+async def test_failed_early_write_is_retried_on_the_next_look(
+    monkeypatch: pytest.MonkeyPatch, new_addition: bool
+) -> None:
+    cycle = await _free_cycle("f1", "f2", advance=61.0)
+    _plus(cycle, "p1", [_model("plus-model")])
+    cycle.persist_failures = 1
+    if new_addition:
+
+        def _add_pro() -> None:
+            cycle.add(_plan_account("r1", "pro"))
+            cycle.catalogs["r1"] = [[_model("pro-model")]]
+
+        cycle.on_fetch["f1"] = _add_pro
+    scheduler = _install_cycle(monkeypatch, cycle)
+
+    await scheduler._refresh_as_leader()
+
+    looks_and_writes = [event for event in cycle.events if event in {"look", "persist", "persist failed"}]
+    assert looks_and_writes == ["look", "persist failed", "look", "persist", "look", "persist"]
+    assert cycle.fetched().count("p1") == 1
+    assert cycle.persisted_account_plans[0] == {
+        "f1": "free",
+        "f2": "free",
+        "p1": "plus",
+        **({"r1": "pro"} if new_addition else {}),
+    }
+
+
+@pytest.mark.asyncio
+async def test_failed_early_write_survives_a_reconcile_without_refetching(monkeypatch: pytest.MonkeyPatch) -> None:
+    cycle = await _free_cycle("f1", "f2", advance=61.0)
+    _plus(cycle, "p1", [_model("plus-model")])
+    cycle.persist_failures = 1
+    stored = await cycle.registry.export_state()
+
+    def _reconcile_older_row() -> None:
+        cycle.registry._snapshot = stored.snapshot
+        cycle.registry.note_applied_content_hash("older")
+
+    cycle.on_fetch["f1"] = _reconcile_older_row
+    scheduler = _install_cycle(monkeypatch, cycle)
+
+    await scheduler._refresh_as_leader()
+
+    assert cycle.persisted_account_plans[0] == {"f1": "free", "f2": "free", "p1": "plus"}
+    assert cycle.fetched().count("p1") == 1
+
+
+@pytest.mark.asyncio
+async def test_model_withdrawn_after_a_lost_early_publish_is_suppressed(monkeypatch: pytest.MonkeyPatch) -> None:
+    cycle = await _free_cycle("f1")
+    _plus(cycle, "p1", [_model("private")], [])
+    cycle.listed = None
+    cycle.persist_failures = 1
+    stored = await cycle.registry.export_state()
+    cycle.on_fetch["f1"] = lambda: setattr(cycle.registry, "_snapshot", stored.snapshot)
+    scheduler = _install_cycle(monkeypatch, cycle)
+
+    await scheduler._refresh_as_leader()
+
+    assert cycle.registry.is_suppressed_model("private")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retried_by_a_look", [True, False])
+async def test_failed_refresh_retains_the_catalog_a_reconcile_imported(
+    monkeypatch: pytest.MonkeyPatch, retried_by_a_look: bool
+) -> None:
+    cycle = await _free_cycle("f1", "f2", advance=61.0 if retried_by_a_look else 0.0)
+    _plus(cycle, "p1", [_model("plus-model")])
+    cycle.persist_failures = 1
+    cycle.catalogs["f1"] = [_fail()]
+    imported = ModelRegistry()
+    current, free = _model("private-current"), _model("free-model")
+    await imported.update(
+        {"free": [current, free]},
+        per_account_results={"f1": ("free", [current]), "f2": ("free", [free])},
+        active_account_plans={"f1": "free", "f2": "free"},
+    )
+    cycle.on_fetch["f1"] = lambda: setattr(cycle.registry, "_snapshot", imported.get_snapshot())
+    scheduler = _install_cycle(monkeypatch, cycle)
+
+    await scheduler._refresh_as_leader()
+
+    assert cycle.registry.account_ids_for_model("private-current") == frozenset({"f1"})
+    assert cycle.registry.account_ids_for_model("free-model") == frozenset({"f2"})
+    assert cycle.registry.account_ids_for_model("plus-model") == frozenset({"p1"})
+
+
+@pytest.mark.asyncio
+async def test_final_publish_keeps_rate_limited_and_adopted_plans_in_one_swap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cycle = await _free_cycle("f1")
+    _plus(cycle, "p1", [_model("plus-model")])
+
+    def _mid_cycle() -> None:
+        cycle.rows["p1"].status = AccountStatus.RATE_LIMITED
+        cycle.add(_plan_account("a1", "pro"))
+        cycle.catalogs["a1"] = [[_model("team-model")]]
+        cycle.adopt_plan["a1"] = "team"
+
+    cycle.on_fetch["f1"] = _mid_cycle
+    scheduler = _install_cycle(monkeypatch, cycle)
+
+    await scheduler._refresh_as_leader()
+
+    assert cycle.looks() == [["p1"], ["a1"]]
+    assert cycle.update_calls == 1
+    snapshot = cycle.registry.get_snapshot()
+    assert snapshot is not None
+    assert snapshot.account_plans == {"f1": "free", "p1": "plus", "a1": "team"}
+    assert snapshot.plan_models["plus"] == frozenset({"plus-model"})
+    assert snapshot.plan_models["team"] == frozenset({"team-model"})
+    assert snapshot.account_catalogs_authoritative is True
+
+
+# Final reconciliation of the main pass with the early results (pure function).
+
+
+def _r(plan_type: str, *slugs: str) -> tuple[str, list[UpstreamModel]]:
+    return plan_type, [_model(slug) for slug in slugs]
+
+
+def _slugs(results: dict[str, tuple[str, list[UpstreamModel]]]) -> dict[str, tuple[str, list[str]]]:
+    return {account_id: (plan, [model.slug for model in models]) for account_id, (plan, models) in results.items()}
+
+
+@pytest.mark.parametrize(
+    ("case", "cycle_plans", "main", "early", "main_after_early", "observed", "expected_accounts", "expected_plans"),
+    [
+        (
+            "main fetch of the early account failed, a sibling succeeded",
+            {"e": "plus", "s": "plus"},
+            {"s": _r("plus", "a")},
+            {"e": _r("plus", "img")},
+            {"e"},
+            {"e": "plus", "s": "plus"},
+            {"s": ("plus", ["a"]), "e": ("plus", ["img"])},
+            {"plus": ["a", "img"]},
+        ),
+        (
+            "free account became plus mid-cycle",
+            {"a": "free"},
+            {"a": _r("free", "fm")},
+            {"a": _r("plus", "pm")},
+            set(),
+            {"a": "plus"},
+            {"a": ("plus", ["pm"])},
+            {"free": [], "plus": ["pm"]},
+        ),
+        (
+            "main result observed after the early one wins",
+            {"a": "plus"},
+            {"a": _r("plus", "new")},
+            {"a": _r("plus", "old")},
+            {"a"},
+            {"a": "plus"},
+            {"a": ("plus", ["new"])},
+            {"plus": ["new"]},
+        ),
+        (
+            "empty main result observed after the early one wins",
+            {"a": "plus"},
+            {"a": _r("plus")},
+            {"a": _r("plus", "old")},
+            {"a"},
+            {"a": "plus"},
+            {"a": ("plus", [])},
+            {"plus": []},
+        ),
+        (
+            "early result observed after the main one wins",
+            {"a": "plus"},
+            {"a": _r("plus", "old")},
+            {"a": _r("plus", "new")},
+            set(),
+            {"a": "plus"},
+            {"a": ("plus", ["new"])},
+            {"plus": ["new"]},
+        ),
+        (
+            "empty early result observed after the main one wins",
+            {"a": "plus"},
+            {"a": _r("plus", "old")},
+            {"a": _r("plus")},
+            set(),
+            {"a": "plus"},
+            {"a": ("plus", [])},
+            {"plus": []},
+        ),
+        (
+            "account adopted its new plan during the main fetch",
+            {"a": "free", "e": "plus"},
+            {"a": _r("team", "tm")},
+            {"e": _r("plus", "pm")},
+            set(),
+            {"a": "team", "e": "plus"},
+            {"a": ("team", ["tm"]), "e": ("plus", ["pm"])},
+            {"free": [], "team": ["tm"], "plus": ["pm"]},
+        ),
+        (
+            "later main result under the observed plan beats an early one under an older plan",
+            {"a": "plus"},
+            {"a": _r("plus", "pm")},
+            {"a": _r("free", "fm")},
+            set(),
+            {"a": "plus"},
+            {"a": ("plus", ["pm"])},
+            {"plus": ["pm"]},
+        ),
+        (
+            "withdrawn accounts are dropped from every input",
+            {"gone": "free", "f": "free", "late": "plus"},
+            {"gone": _r("free", "a"), "late": _r("plus", "pm")},
+            {"late": _r("plus", "pm"), "paused": _r("pro", "x")},
+            set(),
+            {"f": "free", "late": "plus"},
+            {"late": ("plus", ["pm"])},
+            {"free": [], "plus": ["pm"]},
+        ),
+    ],
+)
+def test_reconcile_cycle_results(
+    case: str,
+    cycle_plans: dict[str, str],
+    main: dict[str, tuple[str, list[UpstreamModel]]],
+    early: dict[str, tuple[str, list[UpstreamModel]]],
+    main_after_early: set[str],
+    observed: dict[str, str],
+    expected_accounts: dict[str, tuple[str, list[str]]],
+    expected_plans: dict[str, list[str]],
+) -> None:
+    del case
+    refreshed_plans = {cycle_plans[account_id] for account_id in main}
+    reconciled = scheduler_module._reconcile_cycle_results(
+        cycle_plans=cycle_plans,
+        main_results=main,
+        refreshed_plans=refreshed_plans,
+        early_results=early,
+        main_after_early=main_after_early,
+        observed_plans=observed,
+    )
+
+    assert _slugs(reconciled.per_account_results) == expected_accounts
+    assert {plan: sorted(model.slug for model in models) for plan, models in reconciled.per_plan_results.items()} == (
+        expected_plans
+    )
+    assert reconciled.active_account_plans == {
+        account_id: plan for account_id, plan in observed.items() if account_id in cycle_plans or account_id in early
+    }
+
+
+def test_reconcile_keeps_fast_tier_contributed_only_by_the_early_account() -> None:
+    fast = replace(_model("shared"), raw={"additional_speed_tiers": ["fast"]})
+    reconciled = scheduler_module._reconcile_cycle_results(
+        cycle_plans={"s": "plus"},
+        main_results={"s": _r("plus", "shared")},
+        refreshed_plans={"plus"},
+        early_results={"e": ("plus", [fast])},
+        main_after_early=set(),
+        observed_plans={"s": "plus", "e": "plus"},
+    )
+
+    (shared,) = reconciled.per_plan_results["plus"]
+    assert shared.raw["additional_speed_tiers"] == ["fast"]
+
+
+async def _publish_after_early(
+    early: dict[str, tuple[str, list[UpstreamModel]]],
+    *,
+    cycle_plans: dict[str, str],
+    main: dict[str, tuple[str, list[UpstreamModel]]],
+    observed: dict[str, str],
+    main_after_early: set[str] | None = None,
+    previous: dict[str, tuple[str, list[UpstreamModel]]] | None = None,
+) -> ModelRegistry:
+    """Seed a registry, publish ``early`` as a look would, then run the final publish."""
+    registry = ModelRegistry()
+    seed = previous or {"f": _r("free", "free-model")}
+    seed_plans: dict[str, list[UpstreamModel]] = {}
+    for plan, models in seed.values():
+        seed_plans[plan] = scheduler_module._merge_same_plan_model_results([seed_plans.get(plan, []), models])
+    await registry.update(
+        seed_plans,
+        per_account_results=seed,
+        active_account_plans={account_id: plan for account_id, (plan, _models) in seed.items()},
+    )
+    await registry.add_account_catalogs(early, current_plans=observed)
+    reconciled = scheduler_module._reconcile_cycle_results(
+        cycle_plans=cycle_plans,
+        main_results=main,
+        refreshed_plans={cycle_plans[account_id] for account_id in main},
+        early_results=early,
+        main_after_early=main_after_early or set(),
+        observed_plans=observed,
+    )
+    await registry.update(
+        reconciled.per_plan_results,
+        per_account_results=reconciled.per_account_results,
+        active_account_plans=reconciled.active_account_plans,
+    )
+    return registry
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer", [_r("plus"), _r("plus", "kept")])
+async def test_newer_reduced_catalog_leaves_no_model_behind(newer: tuple[str, list[UpstreamModel]]) -> None:
+    registry = await _publish_after_early(
+        {"e": _r("plus", "kept", "dropped")},
+        cycle_plans={"f": "free", "e": "plus"},
+        main={"f": _r("free", "free-model"), "e": newer},
+        main_after_early={"e"},
+        observed={"f": "free", "e": "plus"},
+    )
+
+    snapshot = registry.get_snapshot()
+    assert snapshot is not None
+    assert snapshot.plan_models.get("plus", frozenset()) == frozenset(model.slug for model in newer[1])
+    assert "dropped" not in snapshot.models
+    assert registry.plan_types_for_model("dropped") == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_moved_account_without_new_plan_catalog_stays_unknown_and_routable_by_plan() -> None:
+    registry = await _publish_after_early(
+        {"s": _r("plus", "plus-model")},
+        previous={"m": _r("free", "free-model"), "f": _r("free", "free-model")},
+        cycle_plans={"m": "free", "f": "free"},
+        main={"m": _r("free", "free-model"), "f": _r("free", "free-model")},
+        observed={"m": "plus", "f": "free", "s": "plus"},
+    )
+
+    snapshot = registry.get_snapshot()
+    assert snapshot is not None
+    assert snapshot.account_plans == {"f": "free", "s": "plus"}
+    assert snapshot.account_catalogs_authoritative is False
+    assert registry.account_ids_for_model("plus-model") is None
+    assert registry.plan_types_for_model("plus-model") == frozenset({"plus"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_cycle_list", [False, True])
+async def test_withdrawn_early_account_is_gone_with_its_only_models(in_cycle_list: bool) -> None:
+    registry = await _publish_after_early(
+        {"e": _r("plus", "plus-model")},
+        cycle_plans={"f": "free", **({"e": "plus"} if in_cycle_list else {})},
+        main={"f": _r("free", "free-model"), **({"e": _r("plus", "plus-model")} if in_cycle_list else {})},
+        main_after_early={"e"} if in_cycle_list else None,
+        observed={"f": "free"},
+    )
+
+    snapshot = registry.get_snapshot()
+    assert snapshot is not None
+    assert snapshot.account_plans == {"f": "free"}
+    assert "plus-model" not in snapshot.models
+    assert "plus" not in snapshot.plan_models
+    assert registry.plan_types_for_model("plus-model") == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_withdrawn_only_main_success_is_gone_while_retained_catalogs_stay() -> None:
+    registry = await _publish_after_early(
+        {"e": _r("plus", "plus-model")},
+        previous={"f1": _r("free", "a"), "f2": _r("free", "a", "b")},
+        cycle_plans={"f1": "free", "f2": "free"},
+        main={"f1": _r("free", "a", "c")},
+        observed={"f2": "free", "e": "plus"},
+    )
+
+    snapshot = registry.get_snapshot()
+    assert snapshot is not None
+    assert snapshot.account_plans == {"f2": "free", "e": "plus"}
+    assert snapshot.plan_models["free"] == frozenset({"a", "b"})
+    assert registry.account_ids_for_model("b") == frozenset({"f2"})
+    assert "c" not in snapshot.models

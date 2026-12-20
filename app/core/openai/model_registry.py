@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 
@@ -517,6 +517,7 @@ class ModelRegistry:
         self._bootstrap_models: dict[str, UpstreamModel] = {m.slug: m for m in _BOOTSTRAP_STATIC_MODELS}
         self._metadata_models: dict[str, UpstreamModel] | None = None
         self._applied_content_hash: str | None = None
+        self._applied_revision = 0
         self._lock = anyio.Lock()
 
     @property
@@ -524,8 +525,14 @@ class ModelRegistry:
         """Content hash of the persisted snapshot this registry last applied or persisted."""
         return self._applied_content_hash
 
+    @property
+    def applied_revision(self) -> int:
+        """Counts every time the applied hash was set or confirmed, also to the same value."""
+        return self._applied_revision
+
     def note_applied_content_hash(self, content_hash: str | None) -> None:
         self._applied_content_hash = content_hash
+        self._applied_revision += 1
 
     async def export_state(self) -> ModelRegistryExport:
         async with self._lock:
@@ -536,7 +543,7 @@ class ModelRegistry:
         async with self._lock:
             self._snapshot = state.snapshot
             self._metadata_models = state.metadata_models
-            self._applied_content_hash = content_hash
+            self.note_applied_content_hash(content_hash)
 
     def get_snapshot(self) -> ModelRegistrySnapshot | None:
         return self._snapshot
@@ -730,7 +737,7 @@ class ModelRegistry:
         async with self._lock:
             self._snapshot = None
             self._metadata_models = None
-            self._applied_content_hash = None
+            self.note_applied_content_hash(None)
 
     async def update(
         self,
@@ -738,13 +745,23 @@ class ModelRegistry:
         *,
         per_account_results: dict[str, tuple[str, list[UpstreamModel]]] | None = None,
         active_account_plans: dict[str, str] | None = None,
+        carry_over_from: ModelRegistrySnapshot | None = None,
+        early_slugs: Collection[str] = (),
     ) -> None:
+        """Replace the snapshot with a cycle's results plus carryover for what it did not refresh.
+
+        ``carry_over_from`` is the snapshot that preceded this cycle's early
+        publishes; catalogs they merged are already among the results.
+        ``early_slugs`` are the models those publishes served: one that is gone
+        now is suppressed, not a slug the registry never knew.
+        """
         if not per_plan_results:
             logger.warning("Model registry refresh produced no plan results; keeping cached snapshot")
             return
 
         async with self._lock:
-            previous = self._snapshot
+            current = self._snapshot
+            previous = current if carry_over_from is None else carry_over_from
             try:
                 models: dict[str, UpstreamModel] = {}
                 model_plans: dict[str, set[str]] = {}
@@ -829,7 +846,7 @@ class ModelRegistry:
                                 slug
                                 for slug in stale_slugs
                                 # Unknown per-account provenance -> keep (degrade safe).
-                                if not previous.model_accounts.get(slug)
+                                if slug not in previous.model_accounts
                                 # Known provenance -> keep only with an active advertiser.
                                 or slug in supported
                             ]
@@ -935,10 +952,10 @@ class ModelRegistry:
                             if model.slug not in models:
                                 suppressed_model_slugs.add(model.slug)
                 if previous is not None:
-                    for slug, previous_account_ids in previous.model_accounts.items():
-                        if slug in models or not previous_account_ids:
-                            continue
-                        suppressed_model_slugs.add(slug)
+                    suppressed_model_slugs.update(slug for slug in previous.model_accounts if slug not in models)
+                # ``current`` can also hold models a reconcile imported since ``carry_over_from``.
+                known_slugs = {*early_slugs, *(current.model_accounts if current is not None else ())}
+                suppressed_model_slugs.update(slug for slug in known_slugs if slug not in models)
                 for slug in tuple(suppressed_model_slugs):
                     if slug in models:
                         suppressed_model_slugs.discard(slug)
@@ -982,9 +999,101 @@ class ModelRegistry:
                 )
                 self._metadata_models = metadata_models
             except Exception:
-                self._snapshot = previous
+                self._snapshot = current
                 logger.warning("Model registry refresh failed; keeping cached snapshot", exc_info=True)
                 raise
+
+    async def add_account_catalogs(
+        self,
+        catalogs: dict[str, tuple[str, list[UpstreamModel]]],
+        *,
+        current_plans: dict[str, str],
+    ) -> None:
+        """Add fetched account catalogs to the current snapshot without narrowing any route.
+
+        ``update`` rebuilds the snapshot from a whole cycle; this publishes the
+        accounts of plans the snapshot does not know while a cycle still runs.
+        Accounts the snapshot holds under a plan other than ``current_plans``
+        become unknown, so selection routes them by plan.
+        """
+        async with self._lock:
+            snapshot = self._snapshot
+            if snapshot is None:
+                return
+            unknown_accounts = set(catalogs) | {
+                account_id
+                for account_id, plan_type in snapshot.account_plans.items()
+                if account_id in current_plans and current_plans[account_id] != plan_type
+            }
+            account_plans = {
+                account_id: plan_type
+                for account_id, plan_type in snapshot.account_plans.items()
+                if account_id not in unknown_accounts
+            }
+            model_accounts = {slug: set(ids - unknown_accounts) for slug, ids in snapshot.model_accounts.items()}
+            model_service_tier_accounts = {
+                slug: {service_tier: set(ids - unknown_accounts) for service_tier, ids in tier_accounts.items()}
+                for slug, tier_accounts in snapshot.model_service_tier_accounts.items()
+            }
+            model_service_tier_plans = {
+                slug: {service_tier: set(plans) for service_tier, plans in tier_plans.items()}
+                for slug, tier_plans in snapshot.model_service_tier_plans.items()
+            }
+            plan_models = {plan_type: set(slugs) for plan_type, slugs in snapshot.plan_models.items()}
+            models = dict(snapshot.models)
+            added_model_plans: dict[str, set[str]] = {}
+
+            for account_id, (plan_type, account_models) in catalogs.items():
+                account_plans[account_id] = plan_type
+                for model in account_models:
+                    slug = model.slug
+                    if slug not in added_model_plans:
+                        # Includes the bootstrap floor plans, which a partial snapshot serves.
+                        added_model_plans[slug] = set(self.plan_types_for_model(slug) or ())
+                    added_model_plans[slug].add(plan_type)
+                    plan_models.setdefault(plan_type, set()).add(slug)
+                    model_accounts.setdefault(slug, set()).add(account_id)
+                    for service_tier in _model_service_tier_keys(model):
+                        model_service_tier_plans.setdefault(slug, {}).setdefault(service_tier, set()).add(plan_type)
+                        model_service_tier_accounts.setdefault(slug, {}).setdefault(service_tier, set()).add(account_id)
+                    existing = models.get(slug)
+                    if existing is None:
+                        models[slug] = model
+                    elif slug in snapshot.models:
+                        # The live entry stays the base; only its service tiers grow.
+                        models[slug] = _merge_service_tier_metadata(model, existing)
+                    else:
+                        models[slug] = _merge_service_tier_metadata(existing, model)
+
+            metadata_models = dict(
+                self._metadata_models if self._metadata_models is not None else self._bootstrap_models
+            )
+            for slug in added_model_plans:
+                metadata_models[slug] = models[slug]
+            self._snapshot = replace(
+                snapshot,
+                models=models,
+                model_plans={
+                    **snapshot.model_plans,
+                    **{slug: frozenset(plans) for slug, plans in added_model_plans.items()},
+                },
+                plan_models={plan_type: frozenset(slugs) for plan_type, slugs in plan_models.items()},
+                model_service_tier_plans={
+                    slug: {service_tier: frozenset(plans) for service_tier, plans in tier_plans.items()}
+                    for slug, tier_plans in model_service_tier_plans.items()
+                },
+                model_service_tier_accounts={
+                    slug: {service_tier: frozenset(ids) for service_tier, ids in tier_accounts.items() if ids}
+                    for slug, tier_accounts in model_service_tier_accounts.items()
+                    if any(tier_accounts.values())
+                },
+                account_plans=account_plans,
+                # An empty set still proves the model had advertisers, so ``update`` can withdraw it.
+                model_accounts={slug: frozenset(ids) for slug, ids in model_accounts.items()},
+                fetched_at=time.monotonic(),
+                suppressed_model_slugs=snapshot.suppressed_model_slugs - added_model_plans.keys(),
+            )
+            self._metadata_models = metadata_models
 
 
 _model_registry = ModelRegistry()

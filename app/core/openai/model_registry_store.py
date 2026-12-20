@@ -8,6 +8,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+import anyio
 from sqlalchemy import CursorResult, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -35,6 +36,11 @@ logger = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 
 _SNAPSHOT_ROW_ID = 1
+
+# Held from a leader's local snapshot swap until the write is acknowledged, and
+# by reconcile from its staleness check to its import, so a slow read of an older
+# row cannot land between them and leave the newer hash on older content.
+registry_publication_lock = anyio.Lock()
 
 # Field-complete codec contracts: unit tests assert these sets equal the
 # dataclass fields so a new field cannot ship without codec support.
@@ -466,82 +472,96 @@ async def reconcile_model_registry_from_store(*, raise_on_error: bool = False) -
     traffic without changing any peer's state.
     """
     registry = get_model_registry()
+    revision_at_start = registry.applied_revision
+    has_local_state = registry.get_snapshot() is not None or registry.applied_content_hash is not None
+    drop_reason: str | None = None
+    unchanged = False
+    payload: str | None = None
+    state = ModelRegistryExport(snapshot=None, metadata_models=None)
+    content_hash = ""
     try:
         max_age_seconds = get_settings().model_registry_snapshot_max_age_seconds
         async with get_background_session() as session:
             header = await _probe_header(session)
             if header is None:
-                if registry.get_snapshot() is not None or registry.applied_content_hash is not None:
-                    # The store has no snapshot row but this replica still
-                    # carries registry state: either an unpublished leader-local
-                    # refresh whose persist failed before leadership was lost,
-                    # or a previously applied row that was deleted out from
-                    # under us. Other replicas are serving the bootstrap floor,
-                    # so drop the local state to converge with them until a
-                    # leader publishes a snapshot.
-                    await registry.clear()
-                    get_account_selection_cache().invalidate(propagate=False)
-                    logger.warning(
-                        "Dropped local model registry state: no persisted snapshot row exists; "
-                        "reverting to bootstrap floor"
-                    )
-                return False
-            if header.schema_version != SCHEMA_VERSION:
+                if not has_local_state:
+                    return False
+                # The store has no snapshot row but this replica still
+                # carries registry state: either an unpublished leader-local
+                # refresh whose persist failed before leadership was lost,
+                # or a previously applied row that was deleted out from
+                # under us. Other replicas are serving the bootstrap floor,
+                # so drop the local state to converge with them until a
+                # leader publishes a snapshot.
+                drop_reason = "no persisted snapshot row exists"
+            elif header.schema_version != SCHEMA_VERSION:
                 logger.warning(
                     "Ignoring persisted model registry snapshot with schema_version=%d (codec version %d)",
                     header.schema_version,
                     SCHEMA_VERSION,
                 )
                 return False
-            if _snapshot_age_seconds(header) > max_age_seconds:
-                if registry.get_snapshot() is not None or registry.applied_content_hash is not None:
-                    # The only valid published row has aged past the staleness
-                    # cap, so no replica can converge on it. This replica still
-                    # carries registry state: either state imported from (or
-                    # persisted to) the store, or an unpublished leader-local
-                    # refresh whose persist failed before leadership was lost
-                    # (no applied hash). Reconcile runs off the non-leader path
-                    # and, under a prolonged upstream outage, on the leader's
-                    # all-fetch-failed path, so a current or former leader
-                    # holding a stale or unpublished catalog must not keep
-                    # serving it while other replicas drop to the bootstrap
-                    # floor. Drop the local state to converge until a leader
-                    # publishes a fresh snapshot.
-                    await registry.clear()
-                    get_account_selection_cache().invalidate(propagate=False)
+            elif _snapshot_age_seconds(header) > max_age_seconds:
+                if not has_local_state:
                     logger.warning(
-                        "Dropped local model registry snapshot: persisted entry older than %ds "
-                        "(refreshed_at=%s); reverting to bootstrap floor",
+                        "Ignoring persisted model registry snapshot older than %ds (refreshed_at=%s)",
                         max_age_seconds,
                         header.refreshed_at,
                     )
                     return False
-                logger.warning(
-                    "Ignoring persisted model registry snapshot older than %ds (refreshed_at=%s)",
-                    max_age_seconds,
-                    header.refreshed_at,
-                )
+                # The only valid published row has aged past the staleness
+                # cap, so no replica can converge on it. This replica still
+                # carries registry state: either state imported from (or
+                # persisted to) the store, or an unpublished leader-local
+                # refresh whose persist failed before leadership was lost
+                # (no applied hash). Reconcile runs off the non-leader path
+                # and, under a prolonged upstream outage, on the leader's
+                # all-fetch-failed path, so a current or former leader
+                # holding a stale or unpublished catalog must not keep
+                # serving it while other replicas drop to the bootstrap
+                # floor. Drop the local state to converge until a leader
+                # publishes a fresh snapshot.
+                drop_reason = f"persisted entry older than {max_age_seconds}s (refreshed_at={header.refreshed_at})"
+            else:
+                content_hash = header.content_hash
+                unchanged = content_hash == registry.applied_content_hash
+                if not unchanged:
+                    payload = await session.scalar(
+                        select(ModelRegistrySnapshotRecord.payload).where(
+                            ModelRegistrySnapshotRecord.id == _SNAPSHOT_ROW_ID
+                        )
+                    )
+        if drop_reason is None and not unchanged:
+            if header is None or payload is None:
                 return False
-            if header.content_hash == registry.applied_content_hash:
-                return False
-            payload = await session.scalar(
-                select(ModelRegistrySnapshotRecord.payload).where(ModelRegistrySnapshotRecord.id == _SNAPSHOT_ROW_ID)
-            )
-        if payload is None:
-            return False
-        state = decode_registry_payload(payload, refreshed_at=header.refreshed_at)
+            state = decode_registry_payload(payload, refreshed_at=header.refreshed_at)
     except Exception:
         logger.warning("Failed to load persisted model registry snapshot", exc_info=True)
         if raise_on_error:
             raise
         return False
 
-    await registry.import_state(state, content_hash=header.content_hash)
+    async with registry_publication_lock:
+        if unchanged and registry.applied_content_hash == content_hash:
+            # Confirms a same-content revival to a reconcile that still holds the expired row.
+            registry.note_applied_content_hash(content_hash)
+            return False
+        superseded = registry.applied_revision != revision_at_start
+        if not superseded and drop_reason is not None:
+            await registry.clear()
+        elif not superseded:
+            await registry.import_state(state, content_hash=content_hash)
+    if superseded:
+        # A newer local publish or import landed while the stored row was read.
+        return await reconcile_model_registry_from_store(raise_on_error=raise_on_error)
     get_account_selection_cache().invalidate(propagate=False)
+    if drop_reason is not None:
+        logger.warning("Dropped local model registry state: %s; reverting to bootstrap floor", drop_reason)
+        return False
     total_models = len(state.snapshot.models) if state.snapshot is not None else 0
     logger.info(
         "Applied persisted model registry snapshot content_hash=%s total_models=%d cleared=%s",
-        header.content_hash,
+        content_hash,
         total_models,
         state.snapshot is None,
     )
