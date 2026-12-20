@@ -13,8 +13,8 @@ from app.core.utils.json_guards import is_json_list, is_json_mapping
 from app.db.models import ModelSource, ModelSourceModel
 
 DEFAULT_SOURCE_CONTEXT_WINDOW = 128_000
-# Codex clients sort the picker by ascending priority; upstream subscription
-# models use small priorities (1..13 observed), so sources start well above.
+# Codex clients sort the picker by ascending priority; the catalogs number
+# subscription models 1, 2, 3... by slug, so sources start well above.
 SOURCE_MODEL_PRIORITY_BASE = 1000
 
 # ``web_search_preview`` is the legacy alias for ``web_search``; request

@@ -141,7 +141,7 @@ from app.core.openai.images import (
     V1ImagesEditsForm,
     V1ImagesGenerationsRequest,
 )
-from app.core.openai.model_registry import UpstreamModel, get_model_registry, is_public_model
+from app.core.openai.model_registry import UpstreamModel, catalog_ordered_models, get_model_registry, is_public_model
 from app.core.openai.models import (
     CompactResponsePayload,
     CompactResponseResult,
@@ -3834,7 +3834,7 @@ async def _build_codex_models_response_body(
     context_window_overrides = await _effective_context_window_overrides()
 
     registry = get_model_registry()
-    models = registry.get_models_with_fallback()
+    models = catalog_ordered_models(registry.get_models_with_fallback())
     metadata_models = registry.get_models_for_metadata()
     source_models = [
         model
@@ -3984,7 +3984,7 @@ async def _build_models_response_body(
     context_window_overrides = await _effective_context_window_overrides()
 
     registry = get_model_registry()
-    models = registry.get_models_with_fallback()
+    models = catalog_ordered_models(registry.get_models_with_fallback())
     source_models = await _list_enabled_source_catalog_models(api_key)
 
     if not models and not source_models:

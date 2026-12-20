@@ -1000,3 +1000,9 @@ def is_public_model(model: UpstreamModel, allowed_models: set[str] | None) -> bo
     if allowed_models is None:
         return True
     return model.slug in allowed_models
+
+
+def catalog_ordered_models(models: dict[str, UpstreamModel]) -> dict[str, UpstreamModel]:
+    """Order models by slug, ignoring case, with priorities 1, 2, 3... for client catalogs."""
+    ordered = sorted(models.items(), key=lambda item: item[0].casefold())
+    return {slug: replace(model, priority=index) for index, (slug, model) in enumerate(ordered, start=1)}
