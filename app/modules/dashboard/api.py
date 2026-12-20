@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Query
 
 from app.core.auth.dependencies import set_dashboard_error_format, validate_dashboard_session
 from app.core.openai.images import SUPPORTED_IMAGE_MODELS
-from app.core.openai.model_registry import get_model_registry, is_public_model
+from app.core.openai.model_registry import catalog_ordered_models, get_model_registry, is_public_model
 from app.db.session import detach_session_objects, get_background_session
 from app.dependencies import DashboardContext, get_dashboard_context
 from app.modules.dashboard.schemas import (
@@ -51,7 +51,7 @@ async def get_projections(
 @router.get("/models", response_model=DashboardModelsResponse, response_model_exclude_unset=True)
 async def list_models() -> DashboardModelsResponse:
     registry = get_model_registry()
-    models_by_slug = registry.get_models_with_fallback()
+    models_by_slug = catalog_ordered_models(registry.get_models_with_fallback())
     allowed_efforts = {"minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
 
     def _normalize_effort(value: str | None) -> str | None:

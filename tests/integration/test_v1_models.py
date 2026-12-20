@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import pytest
 
+from app.core.openai.images import SUPPORTED_IMAGE_MODELS
 from app.core.openai.model_registry import ModelRegistryExport, ReasoningLevel, UpstreamModel, get_model_registry
 from app.core.types import JsonValue
 from app.modules.proxy import api as proxy_api
@@ -1446,6 +1447,41 @@ async def test_backend_codex_models_uses_bootstrap_models_when_registry_not_popu
     assert data_ids
     assert "gpt-5.5-pro" not in slugs
     assert all(not slug.startswith("gpt-image-") for slug in slugs)
+
+
+@pytest.mark.asyncio
+async def test_source_models_are_listed_after_subscription_models_in_slug_order(async_client):
+    registry = get_model_registry()
+    # Upstream priority order is the reverse of the alphabetical order.
+    subscriptions = [
+        replace(_make_upstream_model("gpt-6.1-sol"), priority=1),
+        replace(_make_upstream_model("gpt-6-astra"), priority=2),
+    ]
+    await registry.update({"plus": subscriptions, "pro": subscriptions})
+    for name, model in (("src-vip", "vip/b"), ("src-zeta", "Zeta/z"), ("src-hole", "Hole/a"), ("src-http", "http/c")):
+        await _create_model_source(async_client, name=name, model=model, supports_responses=True)
+    expected_order = ["gpt-6-astra", "gpt-6.1-sol", "Hole/a", "http/c", "vip/b", "Zeta/z"]
+
+    codex = await async_client.get("/backend-api/codex/models")
+    v1 = await async_client.get("/v1/models")
+    dashboard = await async_client.get("/api/models")
+    assert codex.status_code == 200
+    assert v1.status_code == 200
+    assert dashboard.status_code == 200
+
+    visible = [item for item in codex.json()["models"] if item["visibility"] == "list"]
+    by_priority = sorted(visible, key=lambda item: item["priority"])
+    assert [item["slug"] for item in by_priority] == expected_order
+    assert [item["priority"] for item in by_priority[:2]] == [1, 2]
+    for listed in (
+        [item["slug"] for item in visible],
+        [item["id"] for item in v1.json()["data"]],
+    ):
+        assert listed == expected_order
+    # The dashboard also lists the image adapter models, which belong to the codex-lb group.
+    images = sorted(SUPPORTED_IMAGE_MODELS)
+    assert [item["id"] for item in dashboard.json()["models"]] == expected_order[:2] + images + expected_order[2:]
+    assert registry.get_models_with_fallback()["gpt-6-astra"].priority == 2
 
 
 @pytest.mark.asyncio

@@ -18,6 +18,9 @@ from app.core.utils.json_guards import is_json_list, is_json_mapping
 from app.db.models import ModelSource, ModelSourceModel
 
 DEFAULT_SOURCE_CONTEXT_WINDOW = 128_000
+# Codex clients sort the picker by ascending priority; the catalogs number
+# subscription models 1, 2, 3... by slug, so sources start well above.
+SOURCE_MODEL_PRIORITY_BASE = 1000
 
 # ``web_search_preview`` is the legacy alias for ``web_search``; request
 # validation normalizes it, but accept both here so operator opt-in covers
@@ -184,7 +187,9 @@ def source_models_to_upstream_models(
                 )
                 upstream = replace(upstream, prefer_websockets=pool_prefers_ws)
             models.append(upstream)
-    return models
+    # Stable sort: callers keep the first entry per slug, so the first source still wins a duplicate.
+    models.sort(key=lambda model: model.slug.casefold())
+    return [replace(model, priority=SOURCE_MODEL_PRIORITY_BASE + index) for index, model in enumerate(models)]
 
 
 def _resolve_source_model_reasoning(

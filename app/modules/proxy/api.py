@@ -150,7 +150,7 @@ from app.core.openai.chat_responses import (
 from app.core.openai.exceptions import ClientPayloadError
 from app.core.openai.host_models import resolve_default_host_model
 from app.core.openai.images import V1ImageResponse, V1ImagesEditsForm, V1ImagesGenerationsRequest
-from app.core.openai.model_registry import UpstreamModel, get_model_registry, is_public_model
+from app.core.openai.model_registry import UpstreamModel, catalog_ordered_models, get_model_registry, is_public_model
 from app.core.openai.models import (
     CompactResponsePayload,
     CompactResponseResult,
@@ -4312,7 +4312,7 @@ async def _build_codex_models_response_body(
     visibility_allowed_models = _codex_model_visibility_allowed_models(api_key)
 
     registry = get_model_registry()
-    models = registry.get_models_with_fallback()
+    models = catalog_ordered_models(registry.get_models_with_fallback())
     metadata_models = registry.get_models_for_metadata()
     source_models = [
         model
@@ -4435,7 +4435,7 @@ async def _build_models_response_body(
     created = int(time.time())
 
     registry = get_model_registry()
-    models = registry.get_models_with_fallback()
+    models = catalog_ordered_models(registry.get_models_with_fallback())
     source_models = await _list_enabled_source_catalog_models(api_key)
 
     if not models and not source_models:
