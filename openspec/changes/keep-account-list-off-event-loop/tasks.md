@@ -1,0 +1,2 @@
+- [x] Add a route-level regression test for the worker thread, the missing id filter and hidden accounts.
+- [x] Build the summaries in a worker thread and drop the id filter when the whole pool is listed.
