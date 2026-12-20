@@ -4,8 +4,8 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import AbstractContextManager, AsyncExitStack, nullcontext
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import AbstractContextManager, AsyncExitStack, aclosing, nullcontext
 from dataclasses import dataclass, field
 from json import JSONDecodeError
 from math import isfinite
@@ -24,7 +24,7 @@ from app.core.utils.json_guards import is_json_mapping
 from app.core.utils.shared_future import (
     _await_cleanup_deferring_cancellation as _shared_await_cleanup_deferring_cancellation,
 )
-from app.core.utils.shared_future import _await_task_deferring_cancellation
+from app.core.utils.shared_future import _await_task_deferring_cancellation, wait_on_shared_future
 from app.core.utils.sse import extract_sse_data
 from app.db.models import ModelSource
 from app.modules.model_sources.aliases import restore_model_identity, source_request_payload, source_response_payload
@@ -52,6 +52,12 @@ SOURCE_FIRST_FRAME_DEADLINE_SECONDS = 30.0
 # with ``settings.stream_idle_timeout_seconds`` so a source never inherits the
 # 7200 s subscription idle window.
 SOURCE_STREAM_IDLE_CAP_SECONDS = 300.0
+# A chat source may withhold its response headers until its first token, minutes
+# into a reasoning turn. Past this wait the client gets its own ``200`` and
+# keepalives, well inside the 120 s after which Cloudflare answers 524; up to it
+# a source rejection keeps its HTTP status.
+SOURCE_CHAT_HEADER_GRACE_SECONDS = 30.0
+_OPEN_DISCONNECT_POLL_SECONDS = 0.25
 # Aggregate bytes a stream may withhold while a pre-content hook is armed
 # (``_source_stream_body``): twice the parser's single-frame cap, so one
 # oversized frame always reaches the parser's content classification before
@@ -84,6 +90,10 @@ class ModelSourceForwardingError(Exception):
         self.timeout_phase = timeout_phase
         # Only connection establishment proves the request was not submitted.
         self.connection_failed = connection_failed
+
+
+class SourceOpenClientDisconnected(Exception):
+    """The client left before its chat stream started; the source open was cancelled and released."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,7 +166,9 @@ class _TransportOwnedStream:
     pooled lease and the upstream connection until garbage collection.
     """
 
-    transport: "SourceStreamTransport | None" = field(default=None, kw_only=True, repr=False, compare=False)
+    transport: "SourceStreamTransport | _PendingChatOpen | None" = field(
+        default=None, kw_only=True, repr=False, compare=False
+    )
 
     async def aclose(self) -> None:
         """Release the source connection directly (idempotent), even if ``body`` was never started."""
@@ -346,11 +358,84 @@ async def stream_chat_completion(
     source: ModelSource,
     payload: dict[str, JsonValue],
     *,
+    is_disconnected: Callable[[], Awaitable[bool]] | None = None,
     encryptor: TokenEncryptor | None = None,
     scheduler: Scheduler = REAL_SCHEDULER,
     clock: Clock = REAL_CLOCK,
 ) -> SourceChatStream:
+    """Open a chat stream, waiting at most ``SOURCE_CHAT_HEADER_GRACE_SECONDS`` for the source's headers.
+
+    A slower source keeps opening behind the returned stream: its body waits
+    for the open, and raises the open's error, once iterated.
+    """
     usage_holder = SourceUsageHolder()
+    pending = _PendingChatOpen(
+        scheduler.create_task(
+            _open_chat_completion_stream(
+                source, payload, usage_holder, encryptor=encryptor, scheduler=scheduler, clock=clock
+            )
+        )
+    )
+    try:
+        deadline = clock.monotonic() + SOURCE_CHAT_HEADER_GRACE_SECONDS
+        while True:
+            remaining = max(0.0, deadline - clock.monotonic())
+            done, _ = await scheduler.wait({pending.task}, timeout=min(remaining, _OPEN_DISCONNECT_POLL_SECONDS))
+            # No response is listening for the client's departure yet.
+            if is_disconnected is not None and await is_disconnected():
+                raise SourceOpenClientDisconnected
+            if done or remaining == 0.0:
+                break
+    except BaseException:
+        await _await_cleanup_deferring_cancellation(pending.aclose(), scheduler=scheduler)
+        raise
+    if done:
+        return pending.task.result()
+    return SourceChatStream(
+        body=_pending_chat_body(pending, scheduler=scheduler),
+        usage_holder=usage_holder,
+        upstream_status_code=200,
+        transport=pending,
+    )
+
+
+class _PendingChatOpen:
+    """Owns a chat open that outlived the header grace: closing it cancels the open or closes what it opened."""
+
+    __slots__ = ("task",)
+
+    def __init__(self, task: asyncio.Task[SourceChatStream]) -> None:
+        self.task = task
+
+    async def aclose(self) -> None:
+        self.task.cancel()
+        try:
+            stream, _ = await _await_task_deferring_cancellation(self.task)
+        except (asyncio.CancelledError, Exception):
+            # The open failed or was cancelled; it released its own transport.
+            return
+        await stream.aclose()
+
+
+async def _pending_chat_body(pending: _PendingChatOpen, *, scheduler: Scheduler) -> AsyncIterator[bytes]:
+    try:
+        stream = await wait_on_shared_future(pending.task)
+        async with aclosing(cast(AsyncGenerator[bytes, None], stream.body)) as body:
+            async for chunk in body:
+                yield chunk
+    finally:
+        await _await_cleanup_deferring_cancellation(pending.aclose(), scheduler=scheduler)
+
+
+async def _open_chat_completion_stream(
+    source: ModelSource,
+    payload: dict[str, JsonValue],
+    usage_holder: SourceUsageHolder,
+    *,
+    encryptor: TokenEncryptor | None,
+    scheduler: Scheduler,
+    clock: Clock,
+) -> SourceChatStream:
     usage_parser = SourceStreamUsageParser(usage_holder, response_shape="chat")
     # Chat completions keep the source's own 401/403 envelope (recode is a
     # Responses-dispatch decision) and return at the source's headers exactly
@@ -1091,6 +1176,30 @@ def _redact_source_error_payload(
     return cast(dict[str, JsonValue], redacted) if isinstance(redacted, Mapping) else payload
 
 
+def source_chat_error_event(
+    source: ModelSource, payload: Mapping[str, JsonValue], *, upstream_status_code: int
+) -> ModelSourceForwardingError:
+    """A chat source's in-stream error event as one OpenAI envelope, without the source's credential."""
+    reported = payload.get("error")
+    # Only the envelope's own scalar fields: nothing else a source echoes is relayed.
+    detail = reported if is_json_mapping(reported) else {**payload, "type": None}
+    fields = {
+        key: detail[key] for key in ("message", "type", "code", "param") if isinstance(detail.get(key), str | int)
+    }
+    if isinstance(reported, str):
+        fields["message"] = reported
+    error: dict[str, JsonValue] = {
+        "message": "OpenAI-compatible model source reported an error",
+        "type": "server_error",
+        **fields,
+    }
+    return ModelSourceForwardingError(
+        status_code=502,
+        payload=_redact_source_error_payload({"error": error}, source, encryptor=None),
+        upstream_status_code=upstream_status_code,
+    )
+
+
 def _redact_json_value(value: JsonValue, secret: str) -> JsonValue:
     if isinstance(value, str):
         return value.replace(secret, "[REDACTED]")
@@ -1168,6 +1277,48 @@ def _text_error_message(body: bytes) -> str | None:
     if not text:
         return None
     return text[:1000]
+
+
+_CHAT_GENERATED_FIELDS = (
+    "content",
+    "reasoning_content",
+    "reasoning",
+    "reasoning_details",
+    "refusal",
+    "tool_calls",
+    "function_call",
+)
+_CHAT_GENERATED_NESTED_FIELDS = ("text", "summary", "refusal", "function", "custom", "name", "arguments", "input")
+
+
+def chat_delta_chars(payload: Mapping[str, JsonValue]) -> int:
+    """Characters of text, reasoning, refusal and tool calls in a chat chunk; role and other metadata do not count."""
+
+    def chars(value: JsonValue) -> int:
+        if isinstance(value, str):
+            return len(value)
+        if isinstance(value, list):
+            return sum(chars(item) for item in value)
+        if is_json_mapping(value):
+            return sum(chars(value.get(field)) for field in _CHAT_GENERATED_NESTED_FIELDS)
+        return 0
+
+    return sum(
+        chars(delta.get(field))
+        for choice in _chat_choices(payload)
+        if is_json_mapping(delta := choice.get("delta"))
+        for field in _CHAT_GENERATED_FIELDS
+    )
+
+
+def chat_chunk_finishes(payload: Mapping[str, JsonValue]) -> bool:
+    # Some sources send ``""`` on every chunk before the last.
+    return any(isinstance(reason := choice.get("finish_reason"), str) and reason for choice in _chat_choices(payload))
+
+
+def _chat_choices(payload: Mapping[str, JsonValue]) -> list[Mapping[str, JsonValue]]:
+    choices = payload.get("choices")
+    return [choice for choice in choices if is_json_mapping(choice)] if isinstance(choices, list) else []
 
 
 def _usage_from_chat_payload(payload: Mapping[str, JsonValue]) -> SourceUsage | None:

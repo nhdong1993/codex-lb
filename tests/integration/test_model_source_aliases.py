@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from app.db.models import ApiKeyUsageReservation, RequestLog
 from app.db.session import SessionLocal
+from app.modules.proxy import api as proxy_api
 from tests.integration.model_source_helpers import (
     _AsgiStream,
     _create_model_source,
@@ -463,3 +464,26 @@ async def test_alias_upstream_error_envelope_is_preserved(async_client, source_u
     result = await async_client.post("/v1/responses", json={"model": PUBLIC, "input": "hi", "stream": False})
     assert result.status_code == 404
     assert result.json() == error
+
+
+@pytest.mark.asyncio
+async def test_chat_alias_stream_applies_the_event_limit_to_the_source_event_only(
+    async_client, source_upstream, monkeypatch
+) -> None:
+    """Restoring the public model escapes non-ASCII text, which must not push a valid event over the limit."""
+    content = "é" * 300
+    event = json.dumps(
+        {"model": UPSTREAM, "choices": [{"index": 0, "delta": {"content": content}}]}, ensure_ascii=False
+    )
+
+    async def handler(_request):
+        return web.Response(body=f"data: {event}\n\ndata: [DONE]\n\n".encode(), content_type="text/event-stream")
+
+    await _alias_source(async_client, await source_upstream(handler))
+    monkeypatch.setattr(proxy_api.get_settings(), "max_sse_event_bytes", 1024)
+    result = await async_client.post(
+        "/v1/chat/completions",
+        json={"model": PUBLIC, "messages": [{"role": "user", "content": "hi"}], "stream": True},
+    )
+    payload = json.loads(result.text.split("\n\n")[0].removeprefix("data: "))
+    assert (payload["model"], payload["choices"][0]["delta"]["content"]) == (PUBLIC, content)

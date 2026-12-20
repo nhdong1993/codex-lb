@@ -264,6 +264,23 @@ def extract_sse_data(event_block: str) -> str | None:
     return data
 
 
+def is_sse_done(event_block: str) -> bool:
+    """Whether the event's data is the ``[DONE]`` sentinel, however the block is framed."""
+    return "\n".join(_extract_sse_data_lines(event_block) or []).strip() == "[DONE]"
+
+
+def sse_event_name(event_block: str) -> str | None:
+    """The event type a client dispatches the block with: its last ``event:`` field, if it has data at all."""
+    if _extract_sse_data_lines(event_block) is None:
+        return None
+    name = ""
+    for line in _SSE_LINE_BOUNDARY.split(event_block):
+        field, value = _parse_sse_field(line)
+        if field == "event":
+            name = value
+    return name or None
+
+
 def _extract_sse_data_lines(event_block: str) -> list[str] | None:
     data_lines: list[str] = []
     for raw_line in _SSE_LINE_BOUNDARY.split(event_block):

@@ -684,9 +684,9 @@ async def test_chat_stream_empty_2xx_source_ends_the_started_body_cleanly_and_re
 
 
 @pytest.mark.asyncio
-async def test_chat_stream_empty_2xx_source_answers_502_to_a_limited_key_before_any_byte(async_client, source_upstream):
-    """The limited-key chat stream is buffered, so nothing reached the client yet: the empty-stream verdict is the
-    open's own ``502 invalid_upstream_response`` and the reservation is released."""
+async def test_chat_stream_empty_2xx_source_sends_a_limited_key_an_error_frame(async_client, source_upstream):
+    """The ``200`` is already sent, so the empty-stream verdict reaches the client as an error frame and the
+    reservation is released."""
 
     await _enable_api_key_auth(async_client)
     base_url = await source_upstream(_empty_2xx_chat_stream)
@@ -712,8 +712,12 @@ async def test_chat_stream_empty_2xx_source_answers_502_to_a_limited_key_before_
         json={"model": model, "messages": [{"role": "user", "content": "hi"}], "stream": True},
     )
 
-    assert response.status_code == 502
-    assert response.json()["error"]["code"] == "invalid_upstream_response"
+    assert response.status_code == 200
+    assert (
+        json.loads(response.text.split("\n\n")[0].removeprefix("data: "))["error"]["code"]
+        == "invalid_upstream_response"
+    )
+    assert response.text.endswith("data: [DONE]\n\n")
     async with SessionLocal() as session:
         reservation = (
             await session.execute(select(ApiKeyUsageReservation).where(ApiKeyUsageReservation.api_key_id == key_id))
@@ -1485,80 +1489,11 @@ async def test_source_invalid_json_2xx_maps_to_error_response(async_client, sour
 
 
 @pytest.mark.asyncio
-async def test_cancelled_buffered_stream_releases_reservation(async_client, monkeypatch):
-    import asyncio
-
+async def test_cancelled_chat_stream_releases_reservation_when_close_fails(async_client, monkeypatch):
     from starlette.requests import Request
 
     import app.modules.proxy.api as proxy_api
     from app.db.models import ModelSource
-    from app.modules.model_sources.forwarding import SourceUsageHolder
-
-    released: list[object] = []
-    stream_closed = False
-
-    async def record_release(reservation: object) -> None:
-        released.append(reservation)
-
-    monkeypatch.setattr(proxy_api, "_release_reservation", record_release)
-
-    async def cancelled_stream() -> AsyncIterator[bytes]:
-        nonlocal stream_closed
-        try:
-            yield b"data: partial\n\n"
-            raise asyncio.CancelledError()
-        finally:
-            stream_closed = True
-
-    request = Request(
-        {
-            "type": "http",
-            "method": "POST",
-            "path": "/v1/chat/completions",
-            "headers": [],
-            "client": ("127.0.0.1", 1234),
-            "query_string": b"",
-        }
-    )
-    source = ModelSource(
-        id="src_cancelled",
-        name="cancelled",
-        kind="openai_compatible",
-        base_url="http://127.0.0.1:9/v1",
-        is_enabled=True,
-        supports_chat_completions=True,
-        supports_responses=False,
-    )
-    reservation = ApiKeyUsageReservationData(
-        reservation_id="resv_cancelled",
-        key_id="key_cancelled",
-        model="cancelled-model",
-    )
-
-    with pytest.raises(asyncio.CancelledError):
-        await proxy_api._buffered_limited_source_chat_stream_response(
-            request,
-            source=source,
-            api_key=None,
-            model="cancelled-model",
-            reservation=reservation,
-            stream=cancelled_stream(),
-            usage_holder=SourceUsageHolder(),
-            upstream_status_code=200,
-            rate_limit_headers={},
-        )
-
-    assert released == [reservation]
-    assert stream_closed is True
-
-
-@pytest.mark.asyncio
-async def test_cancelled_buffered_stream_releases_reservation_when_close_fails(async_client, monkeypatch):
-    from starlette.requests import Request
-
-    import app.modules.proxy.api as proxy_api
-    from app.db.models import ModelSource
-    from app.modules.model_sources.forwarding import SourceUsageHolder
 
     released: list[object] = []
 
@@ -1571,8 +1506,8 @@ async def test_cancelled_buffered_stream_releases_reservation_when_close_fails(a
     monkeypatch.setattr(proxy_api, "_release_reservation", record_release)
     monkeypatch.setattr(proxy_api, "_aclose_stream", fail_close)
 
-    async def cancelled_stream() -> AsyncIterator[bytes]:
-        yield b"data: partial\n\n"
+    async def cancelled_stream() -> AsyncIterator[str]:
+        yield "data: partial\n\n"
         raise asyncio.CancelledError()
 
     request = Request(
@@ -1600,168 +1535,19 @@ async def test_cancelled_buffered_stream_releases_reservation_when_close_fails(a
         model="cancelled-model",
     )
 
-    with pytest.raises(RuntimeError, match="close failed"):
-        await proxy_api._buffered_limited_source_chat_stream_response(
-            request,
+    with pytest.raises(asyncio.CancelledError):
+        async for _chunk in proxy_api._source_chat_stream_with_settlement(
+            cancelled_stream(),
+            request=request,
             source=source,
             api_key=None,
             model="cancelled-model",
             reservation=reservation,
-            stream=cancelled_stream(),
-            usage_holder=SourceUsageHolder(),
             upstream_status_code=200,
-            rate_limit_headers={},
-        )
+        ):
+            pass
 
     assert released == [reservation]
-
-
-@pytest.mark.asyncio
-async def test_cancelled_buffered_stream_finishes_usage_settlement(async_client, monkeypatch):
-    from starlette.requests import Request
-
-    import app.modules.proxy.api as proxy_api
-    from app.db.models import ModelSource
-    from app.modules.model_sources.forwarding import SourceUsage, SourceUsageHolder
-
-    settlement_started = asyncio.Event()
-    settlement_can_finish = asyncio.Event()
-    settled: list[object] = []
-    logs: list[dict[str, object]] = []
-
-    async def settle(reservation: object, **_kwargs: object) -> bool:
-        settlement_started.set()
-        await settlement_can_finish.wait()
-        settled.append(reservation)
-        return True
-
-    async def record_log(*_args: object, **kwargs: object) -> None:
-        logs.append(kwargs)
-
-    monkeypatch.setattr(proxy_api, "_settle_source_reservation", settle)
-    monkeypatch.setattr(proxy_api, "_log_source_chat_completion", record_log)
-
-    async def complete_stream() -> AsyncIterator[bytes]:
-        yield b"data: done\n\n"
-
-    request = Request(
-        {
-            "type": "http",
-            "method": "POST",
-            "path": "/v1/chat/completions",
-            "headers": [],
-            "client": ("127.0.0.1", 1234),
-            "query_string": b"",
-        }
-    )
-    source = ModelSource(
-        id="src_settlement_cancelled",
-        name="settlement-cancelled",
-        kind="openai_compatible",
-        base_url="http://127.0.0.1:9/v1",
-        is_enabled=True,
-        supports_chat_completions=True,
-        supports_responses=False,
-    )
-    reservation = ApiKeyUsageReservationData(
-        reservation_id="resv_settlement_cancelled",
-        key_id="key_settlement_cancelled",
-        model="cancelled-model",
-    )
-    usage_holder = SourceUsageHolder(usage=SourceUsage(input_tokens=3, output_tokens=5))
-
-    task = asyncio.create_task(
-        proxy_api._buffered_limited_source_chat_stream_response(
-            request,
-            source=source,
-            api_key=None,
-            model="cancelled-model",
-            reservation=reservation,
-            stream=complete_stream(),
-            usage_holder=usage_holder,
-            upstream_status_code=200,
-            rate_limit_headers={},
-        )
-    )
-    await asyncio.wait_for(settlement_started.wait(), timeout=1)
-    task.cancel()
-    settlement_can_finish.set()
-
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
-    assert settled == [reservation]
-    assert logs[-1]["status"] == "cancelled"
-    assert logs[-1]["error_code"] == "client_disconnected"
-    assert logs[-1]["usage"] == usage_holder.usage
-
-
-@pytest.mark.asyncio
-async def test_cancelled_buffered_stream_logs_disconnect(async_client, monkeypatch):
-    from starlette.requests import Request
-
-    import app.modules.proxy.api as proxy_api
-    from app.db.models import ModelSource
-    from app.modules.model_sources.forwarding import SourceUsageHolder
-
-    released: list[object] = []
-    logs: list[dict[str, object]] = []
-
-    async def record_release(reservation: object) -> None:
-        released.append(reservation)
-
-    async def record_log(*_args: object, **kwargs: object) -> None:
-        logs.append(kwargs)
-
-    monkeypatch.setattr(proxy_api, "_release_reservation", record_release)
-    monkeypatch.setattr(proxy_api, "_log_source_chat_completion", record_log)
-
-    async def cancelled_stream() -> AsyncIterator[bytes]:
-        yield b"data: partial\n\n"
-        raise asyncio.CancelledError()
-
-    request = Request(
-        {
-            "type": "http",
-            "method": "POST",
-            "path": "/v1/chat/completions",
-            "headers": [],
-            "client": ("127.0.0.1", 1234),
-            "query_string": b"",
-        }
-    )
-    source = ModelSource(
-        id="src_buffered_cancelled_log",
-        name="buffered-cancelled-log",
-        kind="openai_compatible",
-        base_url="http://127.0.0.1:9/v1",
-        is_enabled=True,
-        supports_chat_completions=True,
-        supports_responses=False,
-    )
-    reservation = ApiKeyUsageReservationData(
-        reservation_id="resv_buffered_cancelled_log",
-        key_id="key_buffered_cancelled_log",
-        model="cancelled-model",
-    )
-
-    with pytest.raises(asyncio.CancelledError):
-        await proxy_api._buffered_limited_source_chat_stream_response(
-            request,
-            source=source,
-            api_key=None,
-            model="cancelled-model",
-            reservation=reservation,
-            stream=cancelled_stream(),
-            usage_holder=SourceUsageHolder(),
-            upstream_status_code=200,
-            rate_limit_headers={},
-        )
-
-    assert released == [reservation]
-    assert logs[-1]["status"] == "cancelled"
-    assert logs[-1]["error_code"] == "client_disconnected"
-    assert logs[-1]["error_message"] == "client disconnected during source stream buffering"
 
 
 @pytest.mark.asyncio
@@ -2090,14 +1876,13 @@ async def test_source_request_setup_cancellation_logs_disconnect_even_if_release
 
 
 @pytest.mark.asyncio
-async def test_buffered_stream_cancellation_logs_disconnect_even_if_release_fails(
+async def test_chat_stream_cancellation_logs_disconnect_even_if_release_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from starlette.requests import Request
 
     import app.modules.proxy.api as proxy_api
     from app.db.models import ModelSource
-    from app.modules.model_sources.forwarding import SourceUsageHolder
 
     logs: list[dict[str, object]] = []
     release_attempts: list[object] = []
@@ -2112,8 +1897,8 @@ async def test_buffered_stream_cancellation_logs_disconnect_even_if_release_fail
     monkeypatch.setattr(proxy_api, "_release_reservation_deferring_cancellation", fail_release)
     monkeypatch.setattr(proxy_api, "_log_source_chat_completion", record_log)
 
-    async def cancelled_stream() -> AsyncIterator[bytes]:
-        yield b"data: partial\n\n"
+    async def cancelled_stream() -> AsyncIterator[str]:
+        yield "data: partial\n\n"
         raise asyncio.CancelledError()
 
     request = Request(
@@ -2142,22 +1927,21 @@ async def test_buffered_stream_cancellation_logs_disconnect_even_if_release_fail
     )
 
     with pytest.raises(asyncio.CancelledError):
-        await proxy_api._buffered_limited_source_chat_stream_response(
-            request,
+        async for _chunk in proxy_api._source_chat_stream_with_settlement(
+            cancelled_stream(),
+            request=request,
             source=source,
             api_key=None,
             model="buffered-cancel-release-fail",
             reservation=reservation,
-            stream=cancelled_stream(),
-            usage_holder=SourceUsageHolder(),
             upstream_status_code=200,
-            rate_limit_headers={},
-        )
+        ):
+            pass
 
     assert release_attempts == [reservation]
     assert logs[-1]["status"] == "cancelled"
     assert logs[-1]["error_code"] == "client_disconnected"
-    assert logs[-1]["error_message"] == "client disconnected during source stream buffering"
+    assert logs[-1]["error_message"] == "client disconnected before stream completed"
 
 
 @pytest.mark.asyncio
@@ -2376,7 +2160,6 @@ async def test_downstream_disconnect_closes_source_stream(async_client, monkeypa
 
     import app.modules.proxy.api as proxy_api
     from app.db.models import ModelSource
-    from app.modules.model_sources.forwarding import SourceUsageHolder
 
     released: list[object] = []
     stream_closed = False
@@ -2390,10 +2173,10 @@ async def test_downstream_disconnect_closes_source_stream(async_client, monkeypa
     monkeypatch.setattr(proxy_api, "_release_reservation", record_release)
     monkeypatch.setattr(proxy_api, "_log_source_chat_completion", skip_log)
 
-    async def source_stream() -> AsyncIterator[bytes]:
+    async def source_stream() -> AsyncIterator[str]:
         nonlocal stream_closed
         try:
-            yield b"data: partial\n\n"
+            yield "data: partial\n\n"
             await asyncio.sleep(60)
         finally:
             stream_closed = True
@@ -2423,10 +2206,9 @@ async def test_downstream_disconnect_closes_source_stream(async_client, monkeypa
         model="disconnect-model",
     )
     response_stream = cast(
-        AsyncGenerator[bytes, None],
+        AsyncGenerator[str, None],
         proxy_api._source_chat_stream_with_settlement(
             source_stream(),
-            usage_holder=SourceUsageHolder(),
             upstream_status_code=200,
             request=request,
             source=source,
@@ -2436,7 +2218,7 @@ async def test_downstream_disconnect_closes_source_stream(async_client, monkeypa
         ),
     )
 
-    assert await anext(response_stream) == b"data: partial\n\n"
+    assert await anext(response_stream) == "data: partial\n\n"
     await response_stream.aclose()
 
     assert released == [reservation]
@@ -2455,7 +2237,6 @@ async def test_source_stream_disconnect_logs_cancelled_not_error(async_client, d
 
     import app.modules.proxy.api as proxy_api
     from app.db.models import ModelSource
-    from app.modules.model_sources.forwarding import SourceUsageHolder
     from app.modules.request_logs.repository import RequestLogsRepository
 
     async def record_release(reservation: object) -> None:
@@ -2463,8 +2244,8 @@ async def test_source_stream_disconnect_logs_cancelled_not_error(async_client, d
 
     monkeypatch.setattr(proxy_api, "_release_reservation", record_release)
 
-    async def source_stream() -> AsyncIterator[bytes]:
-        yield b"data: partial\n\n"
+    async def source_stream() -> AsyncIterator[str]:
+        yield "data: partial\n\n"
         await asyncio.sleep(60)
 
     request = Request(
@@ -2487,10 +2268,9 @@ async def test_source_stream_disconnect_logs_cancelled_not_error(async_client, d
         supports_responses=False,
     )
     response_stream = cast(
-        AsyncGenerator[bytes, None],
+        AsyncGenerator[str, None],
         proxy_api._source_chat_stream_with_settlement(
             source_stream(),
-            usage_holder=SourceUsageHolder(),
             upstream_status_code=200,
             request=request,
             source=source,
@@ -2500,7 +2280,7 @@ async def test_source_stream_disconnect_logs_cancelled_not_error(async_client, d
         ),
     )
 
-    assert await anext(response_stream) == b"data: partial\n\n"
+    assert await anext(response_stream) == "data: partial\n\n"
     await response_stream.aclose()
 
     async with SessionLocal() as session:
@@ -2523,7 +2303,7 @@ async def test_source_stream_settlement_cancellation_logs_cancelled_not_success(
 
     import app.modules.proxy.api as proxy_api
     from app.db.models import ModelSource
-    from app.modules.model_sources.forwarding import SourceUsage, SourceUsageHolder
+    from app.modules.model_sources.forwarding import SourceUsage
 
     settle_started = asyncio.Event()
     allow_settle_finish = asyncio.Event()
@@ -2545,8 +2325,8 @@ async def test_source_stream_settlement_cancellation_logs_cancelled_not_success(
     monkeypatch.setattr(proxy_api, "_release_reservation", record_release)
     monkeypatch.setattr(proxy_api, "_log_source_chat_completion", record_log)
 
-    async def source_stream() -> AsyncIterator[bytes]:
-        yield b"data: partial\n\n"
+    async def source_stream() -> AsyncIterator[str]:
+        yield 'data: {"usage":{"prompt_tokens":3,"completion_tokens":5}}\n\n'
 
     request = Request(
         {
@@ -2576,12 +2356,10 @@ async def test_source_stream_settlement_cancellation_logs_cancelled_not_success(
         key_id="key_stream_settlement_cancel",
         model="stream-settlement-cancel",
     )
-    usage_holder = SourceUsageHolder(usage=SourceUsage(input_tokens=3, output_tokens=5))
 
     async def consume_stream() -> None:
         async for _chunk in proxy_api._source_chat_stream_with_settlement(
             source_stream(),
-            usage_holder=usage_holder,
             upstream_status_code=200,
             request=request,
             source=source,
@@ -2603,7 +2381,7 @@ async def test_source_stream_settlement_cancellation_logs_cancelled_not_success(
     assert logs[-1]["status"] == "cancelled"
     assert logs[-1]["error_code"] == "client_disconnected"
     assert logs[-1]["error_message"] == "client disconnected during source usage settlement"
-    assert logs[-1]["usage"] == usage_holder.usage
+    assert logs[-1]["usage"] == SourceUsage(input_tokens=3, output_tokens=5)
 
 
 @pytest.mark.asyncio
@@ -3722,61 +3500,6 @@ async def test_scoped_key_does_not_route_to_unassigned_source(async_client, sour
 
 
 @pytest.mark.asyncio
-async def test_buffer_limit_closes_abandoned_upstream_stream(async_client, monkeypatch):
-    from starlette.requests import Request
-
-    import app.modules.proxy.api as proxy_api
-    from app.db.models import ModelSource
-    from app.modules.model_sources.forwarding import SourceUsageHolder
-
-    closed = False
-
-    async def big_stream() -> AsyncIterator[bytes]:
-        nonlocal closed
-        try:
-            while True:
-                yield b"x" * 1024
-        finally:
-            closed = True
-
-    monkeypatch.setattr(proxy_api, "_SOURCE_LIMITED_STREAM_BUFFER_BYTES", 4096)
-    request = Request(
-        {
-            "type": "http",
-            "method": "POST",
-            "path": "/v1/chat/completions",
-            "headers": [],
-            "client": ("127.0.0.1", 1234),
-            "query_string": b"",
-        }
-    )
-    source = ModelSource(
-        id="src_buffer_limit",
-        name="buffer-limit",
-        kind="openai_compatible",
-        base_url="http://127.0.0.1:9/v1",
-        is_enabled=True,
-        supports_chat_completions=True,
-        supports_responses=False,
-    )
-
-    response = await proxy_api._buffered_limited_source_chat_stream_response(
-        request,
-        source=source,
-        api_key=None,
-        model="buffer-limit-model",
-        reservation=None,
-        stream=big_stream(),
-        usage_holder=SourceUsageHolder(),
-        upstream_status_code=200,
-        rate_limit_headers={},
-    )
-
-    assert response.status_code == 502
-    assert closed is True
-
-
-@pytest.mark.asyncio
 async def test_source_stream_success_passes_through_sse(async_client, source_upstream):
     frames = (
         b'data: {"id":"chatcmpl_1","object":"chat.completion.chunk","choices":'
@@ -4466,8 +4189,8 @@ async def test_chat_settlement_failure_keeps_reasoning_effort_without_changing_b
         headers=headers,
         json={"model": model, "messages": messages, "reasoning_effort": "medium", "stream": True},
     )
-    assert buf_resp.status_code == 502
-    assert buf_resp.json()["error"]["code"] == "usage_settlement_failed"
+    # The answer was already streamed; only the request log can carry the failure.
+    assert buf_resp.status_code == 200
     assert [body["reasoning_effort"] for body in seen_bodies] == ["high", "medium"]
 
     async with SessionLocal() as session:
@@ -4491,7 +4214,7 @@ async def test_chat_settlement_failure_keeps_reasoning_effort_without_changing_b
         for row in logs
     ] == [
         ("error", "usage_settlement_failed", "high", None, None, 0.0),
-        ("error", "usage_settlement_failed", "medium", None, None, 0.0),
+        ("error", "usage_settlement_failed", "medium", 14, 12, 0.0),
     ]
     logs_resp = await async_client.get("/api/request-logs", params={"limit": 10})
     assert logs_resp.status_code == 200

@@ -1,0 +1,2 @@
+- [x] Relay source chat streams live with keepalives, start the client stream when the source withholds its headers, report late failures in-band, and settle limited keys from usage or at the estimate.
+- [x] Cover live delivery, keepalives, withheld headers, late rejection, mid-stream failure, cancellation and settlement at the chat completions route.
