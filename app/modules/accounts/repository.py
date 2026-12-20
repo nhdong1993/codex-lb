@@ -228,11 +228,15 @@ class AccountsRepository:
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
 
-    async def list_account_ids(self, *, excluded_statuses: Collection[AccountStatus] = ()) -> list[str]:
+    async def list_account_ids(
+        self, *, excluded_statuses: Collection[AccountStatus] = (), excluded_plan_types: Collection[str] = ()
+    ) -> list[str]:
         """IDs of listed accounts (not marked for deletion), without loading rows."""
         stmt = select(Account.id).where(Account.delete_requested_at.is_(None))
         if excluded_statuses:
             stmt = stmt.where(Account.status.not_in(excluded_statuses))
+        if excluded_plan_types:
+            stmt = stmt.where(func.lower(Account.plan_type).not_in(excluded_plan_types))
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
 
