@@ -364,3 +364,25 @@ async def test_list_limit_warmup_stagger_account_ids_checks_selected_snapshot(
     peers = {"acc_active", "acc_free"} - {selected_id}
     expected = peers | ({selected_id} if selected_included else set())
     assert set(ids) == expected
+
+
+@pytest.mark.asyncio
+async def test_list_routable_account_plans_reads_id_plan_and_status_of_routable_accounts(db_setup):
+    del db_setup
+    await _seed_id_query_accounts()
+    async with SessionLocal() as session:
+        no_plan = _account("acc_no_plan", chatgpt_account_id="chatgpt_acc_no_plan")
+        no_plan.plan_type = ""
+        await AccountsRepository(session).upsert(no_plan)
+
+    async with SessionLocal() as session:
+        plans = await AccountsRepository(session).list_routable_account_plans()
+
+    assert plans == {
+        "acc_active": ("plus", AccountStatus.ACTIVE),
+        "acc_rate_limited": ("plus", AccountStatus.RATE_LIMITED),
+        "acc_quota": ("plus", AccountStatus.QUOTA_EXCEEDED),
+        "acc_reauth": ("plus", AccountStatus.REAUTH_REQUIRED),
+        "acc_opt_out": ("plus", AccountStatus.ACTIVE),
+        "acc_free": ("free", AccountStatus.ACTIVE),
+    }
