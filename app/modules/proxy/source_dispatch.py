@@ -301,6 +301,31 @@ def estimate_settlement_usage(*, admission_budget: ApiKeyRequestUsageBudget | No
     return SourceUsage(input_tokens=input_tokens, output_tokens=output_tokens, cached_input_tokens=0)
 
 
+def record_estimated_settlement(
+    *,
+    cause: EstimateCause,
+    request_id: str | None,
+    source: ModelSource,
+    api_key: ApiKeyData | None,
+    model: str,
+    usage: SourceUsage,
+    delta_chars: int,
+) -> None:
+    logger.warning(
+        "source_usage_missing_settled_at_estimate cause=%s request_id=%s source_id=%s key_id=%s model=%s "
+        "input_tokens=%d output_tokens=%d delta_chars=%d",
+        cause,
+        request_id,
+        source.id,
+        api_key.id if api_key is not None else None,
+        model,
+        usage.input_tokens,
+        usage.output_tokens,
+        delta_chars,
+    )
+    _inc(model_source_usage_estimated_total, source_id=source.id, cause=cause)
+
+
 def _inc(counter: Any, **labels: str) -> None:
     if counter is None:
         return
@@ -453,19 +478,15 @@ class SourceDispatch:
             await self._release_reservation_step(reservation)
             return
         if cause is not None:
-            logger.warning(
-                "source_usage_missing_settled_at_estimate cause=%s request_id=%s source_id=%s key_id=%s model=%s "
-                "input_tokens=%d output_tokens=%d delta_chars=%d",
-                cause,
-                self.request_id,
-                self.source.id,
-                self.api_key.id if self.api_key is not None else None,
-                self.model,
-                usage.input_tokens,
-                usage.output_tokens,
-                self.delta_chars,
+            record_estimated_settlement(
+                cause=cause,
+                request_id=self.request_id,
+                source=self.source,
+                api_key=self.api_key,
+                model=self.model,
+                usage=usage,
+                delta_chars=self.delta_chars,
             )
-            _inc(model_source_usage_estimated_total, source_id=self.source.id, cause=cause)
         settled = False
         try:
             settled, _cancellation = await _await_result_deferring_cancellation(

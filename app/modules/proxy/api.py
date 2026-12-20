@@ -188,9 +188,13 @@ from app.core.utils.shared_future import wait_on_shared_future
 from app.core.utils.sse import (
     CODEX_KEEPALIVE_FRAME,
     SSE_KEEPALIVE_FRAME,
+    extract_sse_data,
+    format_sse_data,
     format_sse_event,
     inject_sse_keepalives,
+    is_sse_done,
     parse_sse_data_json,
+    sse_event_name,
 )
 from app.db.models import Account, AccountStatus, ModelSource
 from app.db.session import detach_session_objects, get_background_session
@@ -221,11 +225,16 @@ from app.modules.model_sources.catalog import (
 )
 from app.modules.model_sources.forwarding import (
     ModelSourceForwardingError,
+    SourceOpenClientDisconnected,
     SourceResponsesCompletion,
     SourceTimings,
     SourceUsage,
-    SourceUsageHolder,
+    _timings_from_payload,
+    _usage_from_chat_payload,
+    chat_chunk_finishes,
+    chat_delta_chars,
     forward_chat_completion,
+    source_chat_error_event,
 )
 from app.modules.model_sources.forwarding import (
     empty_stream_error as source_empty_stream_error,
@@ -342,11 +351,14 @@ from app.modules.proxy.source_dispatch import (
     ABANDON_DISPATCH_INTERRUPTED,
     ABANDON_SOURCE_STALL,
     CANCELLED_CLIENT_DISCONNECTED,
+    ERROR_MODEL_SOURCE_STREAM_TRUNCATED,
     ClientDisconnectedDuringOpen,
     SourceChatStreamOwner,
     SourceDispatch,
     SourceStreamingResponse,
+    estimate_settlement_usage,
     open_with_disconnect_watch,
+    record_estimated_settlement,
     settlement_stream,
 )
 from app.modules.proxy.types import (
@@ -365,7 +377,6 @@ from app.modules.usage.updater import UsageUpdater
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
-_SourceStreamChunkT = TypeVar("_SourceStreamChunkT", bytes, str)
 
 _REASONING_SUMMARY_DELTA_TYPES = frozenset({"response.reasoning_summary_text.delta"})
 _REASONING_SUMMARY_DONE_TYPES = frozenset(
@@ -397,7 +408,6 @@ _PUBLIC_RESPONSE_STREAM_TERMINAL_TYPES = frozenset(
     {"response.completed", "response.incomplete", "response.failed", "error"}
 )
 _PUBLIC_RESPONSES_PRE_CREATED_BUFFER_LIMIT = 64
-_SOURCE_LIMITED_STREAM_BUFFER_BYTES = 16 * 1024 * 1024
 _PROMPT_CACHE_MODE_HEADER = "X-Codex-LB-Prompt-Cache-Mode"
 _SUBSCRIPTION_IMPLICIT_PROMPT_CACHE_MODE = "subscription-implicit"
 
@@ -4463,11 +4473,12 @@ async def v1_chat_completions(
         if source is None
         else False
     )
+    admission_budget = estimate_api_key_request_usage(responses_payload)
     reservation = await _enforce_request_limits(
         api_key,
         request_model=request_model,
         request_service_tier=responses_payload.service_tier,
-        request_usage_budget=estimate_api_key_request_usage(responses_payload),
+        request_usage_budget=admission_budget,
     )
     if source is not None:
         return await _source_chat_completion_response(
@@ -4482,6 +4493,7 @@ async def v1_chat_completions(
                 else None
             ),
             reservation=reservation,
+            admission_budget=admission_budget,
             rate_limit_headers=rate_limit_headers,
             prohibit_fast_mode=prohibit_fast_mode,
         )
@@ -5494,6 +5506,7 @@ async def _source_chat_completion_response(
     allowed_reasoning_effort: str | None = None,
     reservation: ApiKeyUsageReservationData | None,
     rate_limit_headers: Mapping[str, str],
+    admission_budget: ApiKeyRequestUsageBudget | None = None,
     prohibit_fast_mode: bool = False,
 ) -> Response:
     source_payload = payload.model_dump(mode="json", exclude_none=True)
@@ -5519,7 +5532,9 @@ async def _source_chat_completion_response(
         else:
             source_payload["stream_options"] = {"include_usage": True}
         try:
-            stream = await stream_source_chat_completion(source, source_payload)
+            stream = await stream_source_chat_completion(
+                source, source_payload, is_disconnected=request.is_disconnected
+            )
         except ModelSourceForwardingError as exc:
             await _release_reservation(reservation)
             await _log_source_chat_completion(
@@ -5536,7 +5551,7 @@ async def _source_chat_completion_response(
             return _logged_error_json_response(
                 request, exc.status_code, exc.payload, headers=_source_error_response_headers(rate_limit_headers, exc)
             )
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, SourceOpenClientDisconnected) as left:
             release_exc: BaseException | None = None
             if reservation is not None:
                 try:
@@ -5562,24 +5577,20 @@ async def _source_chat_completion_response(
                     model,
                     exc_info=release_exc,
                 )
+            if isinstance(left, SourceOpenClientDisconnected):
+                return Response()
             raise
         except BaseException:
             if reservation is not None:
                 await _release_reservation_deferring_cancellation(reservation)
             raise
-        if _reservation_requires_usage(reservation):
-            return await _buffered_limited_source_chat_stream_response(
-                request,
-                source=source,
-                api_key=api_key,
-                model=model,
-                reasoning_effort=reasoning_effort,
-                reservation=reservation,
-                stream=stream.body,
-                usage_holder=stream.usage_holder,
-                upstream_status_code=stream.upstream_status_code,
-                rate_limit_headers=rate_limit_headers,
-            )
+        # Settlement stays outside the keepalive injector, which reads ahead: only
+        # events it hands on were delivered.
+        events = inject_sse_keepalives(
+            _source_chat_events(stream.body),
+            with_dashboard_overrides(get_settings()).sse_keepalive_interval_seconds,
+            on_keepalive=lambda: _record_stream_keepalive("chat_completions_source"),
+        )
         # The settlement generator owns the outcome once Starlette iterates the
         # body; the transport owner covers the one await before that (the
         # response start), where a departing client would otherwise leave the
@@ -5598,8 +5609,7 @@ async def _source_chat_completion_response(
             ),
         )
         body = _source_chat_stream_with_settlement(
-            stream.body,
-            usage_holder=stream.usage_holder,
+            events,
             upstream_status_code=stream.upstream_status_code,
             request=request,
             source=source,
@@ -5607,10 +5617,11 @@ async def _source_chat_completion_response(
             model=model,
             reasoning_effort=reasoning_effort,
             reservation=reservation,
+            admission_budget=admission_budget,
             owner=owner,
         )
         return SourceStreamingResponse(
-            body,
+            _source_chat_errors_in_band(body),
             owner=owner,
             headers={"Cache-Control": "no-cache", **rate_limit_headers},
         )
@@ -5744,221 +5755,6 @@ async def _source_chat_completion_response(
     if log_deferred_cancellation:
         raise asyncio.CancelledError
     return JSONResponse(content=result.payload, status_code=200, headers=rate_limit_headers)
-
-
-async def _buffered_limited_source_chat_stream_response(
-    request: Request,
-    *,
-    source: ModelSource,
-    api_key: ApiKeyData | None,
-    model: str,
-    reasoning_effort: str | None = None,
-    reservation: ApiKeyUsageReservationData | None,
-    stream: AsyncIterator[bytes],
-    usage_holder: SourceUsageHolder,
-    upstream_status_code: int,
-    rate_limit_headers: Mapping[str, str],
-) -> Response:
-    chunks: list[bytes] = []
-    total_bytes = 0
-    buffer_limit_exceeded = False
-    try:
-        async for chunk in stream:
-            total_bytes += len(chunk)
-            if total_bytes > _SOURCE_LIMITED_STREAM_BUFFER_BYTES:
-                buffer_limit_exceeded = True
-                break
-            chunks.append(chunk)
-        if not chunks and not buffer_limit_exceeded:
-            # The source closed before its first chunk and nothing reached
-            # the client: the open's own verdict, before any byte (decision 50).
-            raise source_empty_stream_error(upstream_status_code)
-        if buffer_limit_exceeded:
-            # Returning while the generator is suspended at a yield would keep
-            # the leased upstream session/response open until GC finalizes the
-            # abandoned generator; close it deterministically.
-            await _aclose_stream(stream)
-            await _release_reservation(reservation)
-            error = openai_error(
-                "source_stream_buffer_limit_exceeded",
-                "OpenAI-compatible model source stream exceeded the limited-key accounting buffer",
-                error_type="server_error",
-            )
-            await _log_source_chat_completion(
-                request,
-                source=source,
-                api_key=api_key,
-                model=model,
-                status="error",
-                reasoning_effort=reasoning_effort,
-                reasoning_tokens=usage_holder.usage.reasoning_tokens if usage_holder.usage is not None else None,
-                error_code="source_stream_buffer_limit_exceeded",
-                error_message="source stream buffer limit exceeded",
-            )
-            return _logged_error_json_response(request, 502, error, headers=rate_limit_headers)
-    except asyncio.CancelledError as cancel_exc:
-        # Starlette cancels this task when the downstream client disconnects;
-        # CancelledError is a BaseException, so without this branch the
-        # reservation would stay charged until stale-reservation cleanup.
-        close_exc: BaseException | None = None
-        release_exc: BaseException | None = None
-        try:
-            await _await_cleanup_deferring_cancellation(_aclose_stream(stream))
-        except BaseException as exc:
-            close_exc = exc
-        if reservation is not None:
-            try:
-                await _release_reservation_deferring_cancellation(reservation)
-            except BaseException as exc:
-                release_exc = exc
-        await _await_cleanup_deferring_cancellation(
-            _log_source_chat_completion(
-                request,
-                source=source,
-                api_key=api_key,
-                model=model,
-                status="cancelled",
-                usage=usage_holder.usage,
-                timings=usage_holder.timings,
-                reasoning_effort=reasoning_effort,
-                error_code="client_disconnected",
-                error_message="client disconnected during source stream buffering",
-            )
-        )
-        if release_exc is not None:
-            logger.warning(
-                "Failed to release buffered source stream reservation after client disconnect source_id=%s model=%s",
-                source.id,
-                model,
-                exc_info=release_exc,
-            )
-        if close_exc is not None:
-            raise close_exc
-        raise cancel_exc
-    except ModelSourceForwardingError as exc:
-        # Post-open failures only (idle timeout, transport loss, the
-        # empty-stream verdict above): a source ``Retry-After`` rides a
-        # pre-open 4xx/5xx, which the open site answers before this handler
-        # exists, so these errors never carry one and there is nothing to
-        # merge into the headers here (``test_body_phase_errors_carry_no_retry_after``).
-        await _release_reservation(reservation)
-        await _log_source_chat_completion(
-            request,
-            source=source,
-            api_key=api_key,
-            model=model,
-            status="error",
-            reasoning_effort=reasoning_effort,
-            reasoning_tokens=usage_holder.usage.reasoning_tokens if usage_holder.usage is not None else None,
-            error_code=_source_error_code(exc.payload),
-            error_message=_source_error_message(exc.payload),
-            upstream_status_code=exc.upstream_status_code,
-        )
-        return _logged_error_json_response(request, exc.status_code, exc.payload, headers=rate_limit_headers)
-    except Exception as exc:
-        await _release_reservation(reservation)
-        error = openai_error(
-            "model_source_stream_error",
-            "OpenAI-compatible model source stream failed",
-            error_type="server_error",
-        )
-        await _log_source_chat_completion(
-            request,
-            source=source,
-            api_key=api_key,
-            model=model,
-            status="error",
-            reasoning_effort=reasoning_effort,
-            reasoning_tokens=usage_holder.usage.reasoning_tokens if usage_holder.usage is not None else None,
-            error_code="model_source_stream_error",
-            error_message=exc.__class__.__name__,
-        )
-        return _logged_error_json_response(request, 502, error, headers=rate_limit_headers)
-
-    if usage_holder.usage is None:
-        await _release_reservation(reservation)
-        error = openai_error(
-            "usage_unavailable",
-            "OpenAI-compatible model source stream did not include usage for a limited API key",
-            error_type="server_error",
-        )
-        await _log_source_chat_completion(
-            request,
-            source=source,
-            api_key=api_key,
-            model=model,
-            status="error",
-            reasoning_effort=reasoning_effort,
-            error_code="usage_unavailable",
-            error_message="source stream missing usage",
-        )
-        return _logged_error_json_response(request, 502, error, headers=rate_limit_headers)
-
-    settled, settlement_deferred_cancellation = await _await_result_deferring_cancellation(
-        _settle_source_reservation(reservation, source=source, model=model, usage=usage_holder.usage)
-    )
-    if settlement_deferred_cancellation:
-        await _await_cleanup_deferring_cancellation(
-            _log_source_chat_completion(
-                request,
-                source=source,
-                api_key=api_key,
-                model=model,
-                status="cancelled",
-                usage=usage_holder.usage,
-                timings=usage_holder.timings,
-                reasoning_effort=reasoning_effort,
-                error_code="client_disconnected",
-                error_message="client disconnected during source stream usage settlement",
-            )
-        )
-        raise asyncio.CancelledError
-    if not settled:
-        _, log_deferred_cancellation = await _await_result_deferring_cancellation(
-            _log_source_chat_completion(
-                request,
-                source=source,
-                api_key=api_key,
-                model=model,
-                status="error",
-                reasoning_effort=reasoning_effort,
-                reasoning_tokens=usage_holder.usage.reasoning_tokens,
-                error_code="usage_settlement_failed",
-                error_message="source usage settlement failed",
-            )
-        )
-        if log_deferred_cancellation:
-            raise asyncio.CancelledError
-        return _logged_error_json_response(
-            request,
-            502,
-            _source_usage_settlement_failed_error(),
-            headers=rate_limit_headers,
-        )
-    _, log_deferred_cancellation = await _await_result_deferring_cancellation(
-        _log_source_chat_completion(
-            request,
-            source=source,
-            api_key=api_key,
-            model=model,
-            status="success",
-            usage=usage_holder.usage,
-            timings=usage_holder.timings,
-            reasoning_effort=reasoning_effort,
-        )
-    )
-    if log_deferred_cancellation:
-        raise asyncio.CancelledError
-
-    async def body() -> AsyncIterator[bytes]:
-        for chunk in chunks:
-            yield chunk
-
-    return StreamingResponse(
-        body(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", **rate_limit_headers},
-    )
 
 
 async def _iter_source_sse_event_blocks(
@@ -6122,10 +5918,39 @@ async def _wrap_source_responses_public_stream(
                         await _aclose_stream(stream)
 
 
+def _source_chat_truncated_error() -> ModelSourceForwardingError:
+    return ModelSourceForwardingError(
+        status_code=502,
+        payload=cast(
+            dict[str, JsonValue],
+            openai_error(
+                ERROR_MODEL_SOURCE_STREAM_TRUNCATED,
+                "OpenAI-compatible model source ended the stream before finishing the answer",
+                error_type="server_error",
+            ),
+        ),
+    )
+
+
+async def _source_chat_events(stream: AsyncIterator[bytes]) -> AsyncIterator[str]:
+    """Complete chat events; a source that stops inside its last one must not corrupt what follows it."""
+    events = _iter_source_sse_event_blocks(stream)
+    try:
+        async for event in events:
+            if _find_sse_separator(bytearray(event.encode()), 0) is None:
+                if not is_sse_done(event) and parse_sse_data_json(event) is None:
+                    if extract_sse_data(event) is None:
+                        return
+                    raise _source_chat_truncated_error()
+                event += "\n\n"
+            yield event
+    finally:
+        await _aclose_stream(events)
+
+
 async def _source_chat_stream_with_settlement(
-    stream: AsyncIterator[_SourceStreamChunkT],
+    stream: AsyncIterator[str],
     *,
-    usage_holder: SourceUsageHolder,
     upstream_status_code: int,
     request: Request,
     source: ModelSource,
@@ -6133,8 +5958,9 @@ async def _source_chat_stream_with_settlement(
     model: str,
     reasoning_effort: str | None = None,
     reservation: ApiKeyUsageReservationData | None,
+    admission_budget: ApiKeyRequestUsageBudget | None = None,
     owner: SourceChatStreamOwner | None = None,
-) -> AsyncIterator[_SourceStreamChunkT]:
+) -> AsyncIterator[str]:
     if owner is not None:
         # From here on this generator owns the outcome (reservation and row)
         # through its own except/finally paths; the owner's transport finalizer
@@ -6145,53 +5971,123 @@ async def _source_chat_stream_with_settlement(
     error_message: str | None = None
     row_upstream_status_code: int | None = None
     chunk_relayed = False
-    try:
-        async for chunk in stream:
-            chunk_relayed = True
-            yield chunk
-    except (asyncio.CancelledError, GeneratorExit):
-        # Client disconnect surfaces as CancelledError (task cancellation) or
-        # GeneratorExit (generator aclose); both bypass ``except Exception``
-        # and would leave the reservation charged until stale cleanup.
-        # Recorded as a cancelled terminal — the same normal client-side
-        # disconnect classification the main proxy streaming path writes —
-        # so it stays out of every error-rate numerator and top_error
-        # (#1552).
-        status = "cancelled"
-        error_code = "client_disconnected"
-        error_message = "client disconnected before stream completed"
-        try:
-            await _await_cleanup_deferring_cancellation(_aclose_stream(stream))
-        finally:
-            if reservation is not None:
-                await _release_reservation_deferring_cancellation(reservation)
-        raise
-    except ModelSourceForwardingError as exc:
-        status = "error"
-        error_code = _source_error_code(exc.payload)
-        error_message = _source_error_message(exc.payload)
-        await _release_reservation(reservation)
-        raise
-    except Exception as exc:
-        status = "error"
-        error_code = "model_source_stream_error"
-        error_message = exc.__class__.__name__
-        await _release_reservation(reservation)
-        raise
-    else:
-        settled, settlement_deferred_cancellation = await _await_result_deferring_cancellation(
-            _settle_source_reservation(reservation, source=source, model=model, usage=usage_holder.usage)
+    content_relayed = False
+    delta_chars = 0
+    finished = False
+    done = False
+    usage: SourceUsage | None = None
+    timings: SourceTimings | None = None
+    departure: BaseException | None = None
+    limited = _reservation_requires_usage(reservation)
+
+    def settlement_usage(cause: Literal["missing_usage", "client_cancel"]) -> SourceUsage | None:
+        """The source's usage; without it a limited key that received content is charged an estimate."""
+        if usage is not None or not limited or not content_relayed:
+            return usage
+        estimate = estimate_settlement_usage(admission_budget=admission_budget, delta_chars=delta_chars)
+        record_estimated_settlement(
+            cause=cause,
+            request_id=ensure_request_id(),
+            source=source,
+            api_key=api_key,
+            model=model,
+            usage=estimate,
+            delta_chars=delta_chars,
         )
-        if settlement_deferred_cancellation:
-            status = "cancelled"
-            error_code = "client_disconnected"
-            error_message = "client disconnected during source usage settlement"
-            raise asyncio.CancelledError
+        return estimate
+
+    async def release() -> None:
+        """Release without replacing the outcome that led here."""
+        if reservation is None:
+            return
+        try:
+            await _release_reservation_deferring_cancellation(reservation)
+        except Exception:
+            logger.warning(
+                "Failed to release source chat stream reservation source_id=%s model=%s",
+                source.id,
+                model,
+                exc_info=True,
+            )
+
+    try:
+        try:
+            async for event in stream:
+                # Everything is latched before the yield: a client that leaves
+                # during it has been handed the event.
+                if event != SSE_KEEPALIVE_FRAME:
+                    chunk_relayed = True
+                    done = is_sse_done(event)
+                    chunk = parse_sse_data_json(event) or {}
+                    if (
+                        chunk.get("error") is not None
+                        or chunk.get("type") == "error"
+                        or sse_event_name(event) == "error"
+                    ):
+                        raise source_chat_error_event(source, chunk, upstream_status_code=upstream_status_code)
+                    usage = _usage_from_chat_payload(chunk) or usage
+                    timings = _timings_from_payload(chunk) or timings
+                    delta_chars += chat_delta_chars(chunk)
+                    content_relayed = delta_chars > 0
+                    finished = finished or done or chat_chunk_finishes(chunk)
+                yield event
+                if done:
+                    # Some sources keep the body open after their terminal.
+                    break
+            if limited and content_relayed and not finished and usage is None:
+                raise _source_chat_truncated_error()
+        except (asyncio.CancelledError, GeneratorExit) as exc:
+            # Client disconnect surfaces as CancelledError (task cancellation) or
+            # GeneratorExit (generator aclose); both bypass ``except Exception``
+            # and would leave the reservation charged until stale cleanup.
+            # Recorded as a cancelled terminal — the same normal client-side
+            # disconnect classification the main proxy streaming path writes —
+            # so it stays out of every error-rate numerator and top_error
+            # (#1552).
+            departure = exc
+            if not done:
+                status = "cancelled"
+                error_code = "client_disconnected"
+                error_message = "client disconnected before stream completed"
+                if limited and content_relayed:
+                    settled, _ = await _await_result_deferring_cancellation(
+                        _settle_source_reservation(
+                            reservation, source=source, model=model, usage=settlement_usage("client_cancel")
+                        )
+                    )
+                    if not settled:
+                        status = "error"
+                        error_code = "usage_settlement_failed"
+                        error_message = "source usage settlement failed"
+                else:
+                    await release()
+                raise
+        except ModelSourceForwardingError as exc:
+            status = "error"
+            row_upstream_status_code = exc.upstream_status_code
+            error_code = _source_error_code(exc.payload)
+            error_message = _source_error_message(exc.payload)
+            await release()
+            raise
+        except Exception as exc:
+            status = "error"
+            error_code = "model_source_stream_error"
+            error_message = exc.__class__.__name__
+            await release()
+            raise
+        # The stream ended, or its terminal reached a client that then left.
+        settled, settlement_deferred_cancellation = await _await_result_deferring_cancellation(
+            _settle_source_reservation(reservation, source=source, model=model, usage=settlement_usage("missing_usage"))
+        )
         if not settled:
             status = "error"
             error_code = "usage_settlement_failed"
             error_message = "source usage settlement failed"
-        if usage_holder.usage is None and _reservation_requires_usage(reservation):
+        elif settlement_deferred_cancellation and not done:
+            status = "cancelled"
+            error_code = "client_disconnected"
+            error_message = "client disconnected during source usage settlement"
+        if settled and usage is None and limited and not content_relayed:
             status = "error"
             error_code = "usage_unavailable"
             error_message = "source stream missing usage"
@@ -6211,22 +6107,57 @@ async def _source_chat_stream_with_settlement(
             error_code = _source_error_code(verdict.payload)
             error_message = _source_error_message(verdict.payload)
             row_upstream_status_code = verdict.upstream_status_code
+            if limited and departure is None and not settlement_deferred_cancellation:
+                raise verdict
+        if departure is not None:
+            raise departure
+        if settlement_deferred_cancellation:
+            raise asyncio.CancelledError
     finally:
-        await _await_cleanup_deferring_cancellation(
-            _log_source_chat_completion(
-                request,
-                source=source,
-                api_key=api_key,
-                model=model,
-                status=status,
-                usage=usage_holder.usage,
-                timings=usage_holder.timings,
-                reasoning_effort=reasoning_effort,
-                error_code=error_code,
-                error_message=error_message,
-                upstream_status_code=row_upstream_status_code,
+        try:
+            await _await_cleanup_deferring_cancellation(_aclose_stream(stream))
+        except Exception:
+            logger.warning("Failed to close source chat stream source_id=%s model=%s", source.id, model, exc_info=True)
+        finally:
+            await _await_cleanup_deferring_cancellation(
+                _log_source_chat_completion(
+                    request,
+                    source=source,
+                    api_key=api_key,
+                    model=model,
+                    status=status,
+                    usage=usage,
+                    timings=timings,
+                    reasoning_effort=reasoning_effort,
+                    error_code=error_code,
+                    error_message=error_message,
+                    upstream_status_code=row_upstream_status_code,
+                )
             )
+
+
+async def _source_chat_errors_in_band(events: AsyncIterator[str]) -> AsyncIterator[str]:
+    """Report a source failure as an error chunk: the ``200`` is sent, so an exception could only abort the stream."""
+    try:
+        async for event in events:
+            yield event
+        return
+    except ModelSourceForwardingError as exc:
+        error = exc.payload
+    except Exception:
+        logger.warning("source chat stream failed request_id=%s", get_request_id(), exc_info=True)
+        error = cast(
+            dict[str, JsonValue],
+            openai_error(
+                "model_source_stream_error",
+                "OpenAI-compatible model source stream failed",
+                error_type="server_error",
+            ),
         )
+    finally:
+        await _aclose_stream(events)
+    yield format_sse_data(error)
+    yield "data: [DONE]\n\n"
 
 
 async def _abandon_source_chat_stream_before_body(
