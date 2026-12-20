@@ -308,6 +308,7 @@ async def test_list_account_ids_selects_only_ids_and_applies_rotation_filters(db
                 excluded_statuses=(AccountStatus.PAUSED, AccountStatus.REAUTH_REQUIRED, AccountStatus.DEACTIVATED)
             )
         all_ids = await repo.list_account_ids()
+        paid_ids = await repo.list_account_ids(excluded_plan_types=("free",))
 
     _assert_id_only_select(statements)
     assert sorted(ids) == [
@@ -318,6 +319,7 @@ async def test_list_account_ids_selects_only_ids_and_applies_rotation_filters(db
         "acc_rate_limited",
     ]
     assert "acc_deleted" not in all_ids
+    assert set(all_ids) - set(paid_ids) == {"acc_free"}
     assert {"acc_paused", "acc_reauth", "acc_deactivated"} <= set(all_ids)
 
 

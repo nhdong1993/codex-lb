@@ -18,7 +18,7 @@ from typing import Any, cast
 
 import pytest
 from httpx import ASGITransport, AsyncByteStream, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from starlette.datastructures import UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -29,7 +29,8 @@ from app.core.config.settings import Settings
 from app.core.errors import OpenAIErrorEnvelope
 from app.core.exceptions import ProxyModelNotAllowed, ProxyRateLimitError
 from app.core.multipart import MultipartPolicy
-from app.db.models import ApiKeyUsageReservation, DashboardSettings, RequestLog
+from app.core.openai.model_registry import get_model_registry
+from app.db.models import Account, AccountStatus, ApiKeyUsageReservation, DashboardSettings, RequestLog
 from app.db.session import SessionLocal
 from app.modules.api_keys.repository import ApiKeysRepository
 
@@ -54,11 +55,11 @@ def _encode_jwt(payload: dict) -> str:
     return f"header.{body}.sig"
 
 
-def _make_auth_json(account_id: str, email: str) -> dict:
+def _make_auth_json(account_id: str, email: str, plan: str = "plus") -> dict:
     payload = {
         "email": email,
         "chatgpt_account_id": account_id,
-        "https://api.openai.com/auth": {"chatgpt_plan_type": "plus"},
+        "https://api.openai.com/auth": {"chatgpt_plan_type": plan},
     }
     return {
         "tokens": {
@@ -70,8 +71,8 @@ def _make_auth_json(account_id: str, email: str) -> dict:
     }
 
 
-async def _import_account(async_client, account_id: str, email: str) -> None:
-    auth_json = _make_auth_json(account_id, email)
+async def _import_account(async_client, account_id: str, email: str, plan: str = "plus") -> None:
+    auth_json = _make_auth_json(account_id, email, plan)
     files = {"auth_json": ("auth.json", json.dumps(auth_json), "application/json")}
     response = await async_client.post("/api/accounts/import", files=files)
     assert response.status_code == 200
@@ -471,6 +472,123 @@ async def _post_image_request(async_client, route: str, *, stream: bool = False,
         data={**fields, "stream": str(stream).lower()},
         files={"image": ("source.png", b"png-bytes", "image/png")},
     )
+
+
+def _capture_image_accounts(monkeypatch) -> list[str]:
+    used: list[str] = []
+
+    async def fake_stream(payload, headers, access_token, account_id, base_url=None, raise_for_status=False, **kwargs):
+        del payload, headers, access_token, base_url, raise_for_status, kwargs
+        used.append(account_id)
+        yield _image_done_event()
+        yield _image_completed_event("resp_images_plan")
+
+    async def skip_log_rewrite(self, *args, **kwargs):
+        # A request rejected before upstream has no log row, and the rewrite polls 30 s for one at teardown.
+        del self, args, kwargs
+
+    monkeypatch.setattr(proxy_module, "core_stream_responses", fake_stream)
+    monkeypatch.setattr(proxy_module.ProxyService, "_ensure_fresh_with_budget", _fake_ensure_fresh)
+    monkeypatch.setattr(proxy_module.ProxyService, "rewrite_request_log_model", skip_log_rewrite)
+    return used
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["generations", "edits"])
+async def test_images_skip_free_accounts(async_client, monkeypatch, route):
+    for index in range(5):
+        await _import_account(async_client, f"acc_img_free_{index}", f"a-free-{index}@example.com", "free")
+    await _import_account(async_client, "acc_img_paid", "z-paid@example.com")
+    used = _capture_image_accounts(monkeypatch)
+
+    response = await _post_image_request(async_client, route)
+
+    assert response.status_code == 200, response.text
+    assert used == ["acc_img_paid"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("paid_status", [None, AccountStatus.PAUSED, AccountStatus.REAUTH_REQUIRED])
+async def test_images_without_usable_paid_account_fail_before_upstream(async_client, monkeypatch, paid_status, stream):
+    await _import_account(async_client, "acc_img_free", "only-free@example.com", "free")
+    if paid_status is not None:
+        await _import_account(async_client, "acc_img_paid", "paid@example.com")
+        async with SessionLocal() as session:
+            await session.execute(update(Account).where(Account.email == "paid@example.com").values(status=paid_status))
+            await session.commit()
+    used = _capture_image_accounts(monkeypatch)
+
+    response = await _post_image_request(async_client, "generations", stream=stream)
+
+    assert used == []
+    if stream:
+        assert response.status_code == 200, response.text
+        error = json.loads(response.text.split("data: ", 1)[1].split("\n", 1)[0])["error"]
+    else:
+        assert response.status_code == 503, response.text
+        error = response.json()["error"]
+    assert error["code"] == "no_plan_support_for_model"
+    assert "paid ChatGPT account" in error["message"]
+
+
+@pytest.mark.asyncio
+async def test_images_paid_restriction_stays_inside_api_key_account_scope(async_client, monkeypatch):
+    await _import_account(async_client, "acc_img_free", "scoped-free@example.com", "free")
+    await _import_account(async_client, "acc_img_paid", "outside-paid@example.com")
+    accounts = (await async_client.get("/api/accounts")).json()["accounts"]
+    free_id = next(account["accountId"] for account in accounts if account["email"] == "scoped-free@example.com")
+    created = await async_client.post("/api/api-keys/", json={"name": "img-scope", "assignedAccountIds": [free_id]})
+    assert created.status_code == 200, created.text
+    await _enable_api_key_auth(async_client)
+    used = _capture_image_accounts(monkeypatch)
+
+    response = await _post_image_request(
+        async_client, "generations", headers={"Authorization": f"Bearer {created.json()['key']}"}
+    )
+
+    assert used == []
+    assert response.status_code == 503, response.text
+
+
+@pytest.mark.asyncio
+async def test_images_single_account_pinned_to_free_reports_paid_requirement(async_client, monkeypatch):
+    await _import_account(async_client, "acc_img_free", "pinned-free@example.com", "free")
+    await _import_account(async_client, "acc_img_paid", "unpinned-paid@example.com")
+    async with SessionLocal() as session:
+        free_id = (await session.execute(select(Account.id).where(Account.plan_type == "free"))).scalar_one()
+    settings = await proxy_module.get_settings_cache().get()
+    settings.routing_strategy, settings.single_account_id = "single_account", free_id
+    used = _capture_image_accounts(monkeypatch)
+
+    response = await _post_image_request(async_client, "generations")
+
+    assert used == []
+    assert response.status_code == 503, response.text
+    assert response.json()["error"]["code"] == "no_plan_support_for_model"
+
+
+@pytest.mark.asyncio
+async def test_responses_turn_offering_image_tool_still_uses_free_account(async_client, monkeypatch):
+    await _import_account(async_client, "acc_img_free", "chat-free@example.com", "free")
+    luna = get_model_registry().get_models_with_fallback()["gpt-5.6-luna"]
+    await get_model_registry().update({"free": [luna]})
+    used = _capture_image_accounts(monkeypatch)
+
+    response = await async_client.post(
+        "/backend-api/codex/responses",
+        json={
+            "model": "gpt-5.6-luna",
+            "instructions": "",
+            "input": [{"role": "user", "content": "hi"}],
+            "tools": [{"type": "image_generation"}],
+            "tool_choice": "auto",
+            "stream": True,
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert used == ["acc_img_free"]
 
 
 @pytest.mark.asyncio

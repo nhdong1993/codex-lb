@@ -3883,6 +3883,7 @@ async def _proxy_images_generation_request(
         api_key=api_key,
         api_key_reservation=None,
         client_ip=resolve_request_client_host(request),
+        require_paid_plan=True,
     )
 
     # ``images_service`` populates ``response_id`` once the upstream stream
@@ -4158,6 +4159,7 @@ async def _proxy_images_edit_request(
         api_key=api_key,
         api_key_reservation=None,
         client_ip=resolve_request_client_host(request),
+        require_paid_plan=True,
     )
 
     captured: dict[str, object] = {}
