@@ -6,6 +6,7 @@ Parse upstream payload -> write to DB -> read from dashboard API.
 from __future__ import annotations
 
 import json
+import threading
 from datetime import timedelta
 from pathlib import Path
 
@@ -15,9 +16,11 @@ from app.core.crypto import TokenEncryptor
 from app.core.usage.models import UsagePayload
 from app.core.utils.time import utcnow
 from app.db.models import Account, AccountStatus
-from app.db.session import SessionLocal
+from app.db.session import SessionLocal, engine
+from app.modules.accounts import service as accounts_service_module
 from app.modules.accounts.repository import AccountsRepository
 from app.modules.usage.repository import AdditionalUsageRepository, UsageRepository
+from tests.integration.statement_capture import capture_task_statements
 
 pytestmark = pytest.mark.integration
 
@@ -165,6 +168,59 @@ async def test_accounts_list_returns_additional_quotas(async_client, db_setup):
     updated_quota = updated_account["additionalQuotas"][0]
     assert updated_quota["quotaKey"] == "codex_spark"
     assert updated_quota["routingPolicy"] == "preserve"
+
+
+@pytest.mark.asyncio
+async def test_accounts_list_stays_off_the_event_loop_and_skips_the_id_filter(async_client, db_setup, monkeypatch):
+    async with SessionLocal() as session:
+        accounts_repo = AccountsRepository(session)
+        additional_repo = AdditionalUsageRepository(session)
+        for account_id in ("acc_listed", "acc_deleting"):
+            await accounts_repo.upsert(_make_account(account_id, f"{account_id}@example.com"))
+        for account_id, limit_name, metered_feature in (
+            ("acc_listed", "GPT-5.3-Codex-Spark", "codex_bengalfox"),
+            ("acc_deleting", "GPT-5.3-Codex-Spark", "codex_bengalfox"),
+            ("acc_deleting", "only-on-deleting", "only_on_deleting"),
+        ):
+            await additional_repo.add_entry(
+                account_id=account_id,
+                limit_name=limit_name,
+                metered_feature=metered_feature,
+                window="primary",
+                used_percent=55.0,
+                reset_at=1741500000,
+                window_minutes=300,
+            )
+        deleting = await session.get_one(Account, "acc_deleting")
+        deleting.delete_requested_at = utcnow()
+        await session.commit()
+
+    build_threads: list[int] = []
+    build_account_summaries = accounts_service_module.build_account_summaries
+
+    def recording_build(**kwargs):
+        build_threads.append(threading.get_ident())
+        return build_account_summaries(**kwargs)
+
+    monkeypatch.setattr(accounts_service_module, "build_account_summaries", recording_build)
+
+    async with capture_task_statements(engine) as statements:
+        response = await async_client.get("/api/accounts")
+
+    assert response.status_code == 200
+    assert {
+        account["accountId"]: [quota["quotaKey"] for quota in account["additionalQuotas"]]
+        for account in response.json()["accounts"]
+    } == {"acc_listed": ["codex_spark"]}
+
+    # The whole pool is listed, so thousands of ids must not be bound into every quota query.
+    quota_statements = [statement for statement in statements if "additional_usage_history" in statement]
+    assert quota_statements
+    assert not [statement for statement in quota_statements if "account_id in (" in statement]
+
+    # Decrypting every account's tokens takes over a second on a large pool.
+    assert len(build_threads) == 1
+    assert build_threads[0] != threading.get_ident()
 
 
 @pytest.mark.asyncio

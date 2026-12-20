@@ -177,17 +177,17 @@ class AccountsService:
         additional_usage_repo = cast(AdditionalUsageRepository | None, self._additional_usage_repo)
         if additional_usage_repo:
             additional_quota_routing_overrides = await self._repo.additional_quota_routing_policy_overrides()
-            quota_keys = await additional_usage_repo.list_quota_keys(account_ids=visible_account_ids)
+            quota_keys = await additional_usage_repo.list_quota_keys(account_ids=usage_account_ids)
             for quota_key in quota_keys:
                 primary_entries = await additional_usage_repo.latest_by_account(
                     quota_key,
                     "primary",
-                    account_ids=visible_account_ids,
+                    account_ids=usage_account_ids,
                 )
                 secondary_entries = await additional_usage_repo.latest_by_account(
                     quota_key,
                     "secondary",
-                    account_ids=visible_account_ids,
+                    account_ids=usage_account_ids,
                 )
                 for account_id in (set(primary_entries) | set(secondary_entries)) & account_id_set:
                     primary_entry = primary_entries.get(account_id)
@@ -225,7 +225,9 @@ class AccountsService:
         for account_quota_list in additional_quotas_by_account.values():
             account_quota_list.sort(key=lambda quota: quota.display_label or quota.quota_key or quota.limit_name)
 
-        return build_account_summaries(
+        # Decrypts every account's tokens: over a second of CPU on a pool of thousands.
+        return await asyncio.to_thread(
+            build_account_summaries,
             accounts=accounts,
             primary_usage=primary_usage,
             secondary_usage=secondary_usage,
