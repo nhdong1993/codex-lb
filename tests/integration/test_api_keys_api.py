@@ -588,6 +588,79 @@ async def test_api_key_list_includes_pooled_credit_fields_for_selectable_assigne
 
 
 @pytest.mark.asyncio
+async def test_api_key_list_computes_pooled_credits_once_per_account_scope(async_client, monkeypatch):
+    """One computation per key blocked the event loop for seconds with many keys and accounts."""
+    acc_a = await _import_account(async_client, "acc-scope-a", "scope-a@example.com")
+    acc_b = await _import_account(async_client, "acc-scope-b", "scope-b@example.com")
+    acc_c = await _import_account(async_client, "acc-scope-c", "scope-c@example.com")
+    acc_gone = await _import_account(async_client, "acc-scope-gone", "scope-gone@example.com")
+
+    async def record_usage(account_id: str, primary: float, secondary: float) -> None:
+        async with SessionLocal() as session:
+            for window, used, minutes in (("primary", primary, 300), ("secondary", secondary, 10080)):
+                session.add(
+                    UsageHistory(account_id=account_id, window=window, used_percent=used, window_minutes=minutes)
+                )
+            await session.commit()
+
+    await record_usage(acc_a, 20.0, 10.0)
+    await record_usage(acc_b, 60.0, 30.0)
+    await record_usage(acc_c, 10.0, 50.0)
+
+    assignments = {
+        "all-1": [],
+        "all-2": [],
+        "all-3": [],
+        "ab": [acc_a, acc_b],
+        "ba": [acc_b, acc_a],
+        "c": [acc_c],
+        "gone": [acc_gone],
+    }
+    for name, account_ids in assignments.items():
+        created = await async_client.post("/api/api-keys/", json={"name": name, "assignedAccountIds": account_ids})
+        assert created.status_code == 200
+    assert (await async_client.delete(f"/api/accounts/{acc_gone}")).status_code == 200
+
+    calls: list[frozenset[str]] = []
+    compute = api_keys_service_module._compute_pooled_credits
+
+    def counting_compute(**kwargs):
+        calls.append(frozenset(kwargs["assigned_account_ids"]))
+        return compute(**kwargs)
+
+    monkeypatch.setattr(api_keys_service_module, "_compute_pooled_credits", counting_compute)
+
+    async def pooled_by_name() -> dict[str, tuple[float, float | None, float | None]]:
+        listed = await async_client.get("/api/api-keys/")
+        assert listed.status_code == 200
+        return {
+            row["name"]: (
+                row["pooledCapacityCreditsPrimary"],
+                row["pooledRemainingPercentPrimary"],
+                row["pooledRemainingPercentSecondary"],
+            )
+            for row in listed.json()
+        }
+
+    everyone, pair, single, empty = (675.0, 70.0, 70.0), (450.0, 60.0, 80.0), (225.0, 90.0, 50.0), (0.0, None, None)
+    assert await pooled_by_name() == {
+        "all-1": everyone,
+        "all-2": everyone,
+        "all-3": everyone,
+        "ab": pair,
+        "ba": pair,
+        "c": single,
+        "gone": empty,
+    }
+    assert len(calls) == 4
+
+    await record_usage(acc_c, 70.0, 50.0)
+    refreshed = await pooled_by_name()
+    assert refreshed["c"] == (225.0, 30.0, 50.0)
+    assert refreshed["all-1"] == refreshed["all-3"] == (675.0, 50.0, 70.0)
+
+
+@pytest.mark.asyncio
 async def test_deleted_assigned_accounts_do_not_fall_back_to_other_accounts(async_client, monkeypatch):
     await _populate_test_registry()
     monkeypatch.setattr(

@@ -595,14 +595,20 @@ class ApiKeysService:
                     all_accounts = []
                     primary_usage = {}
                     secondary_usage = {}
+            # Walking every account per key blocks the event loop for seconds on a
+            # large pool, and most keys share one scope.
+            pooled_by_scope: dict[tuple[frozenset[str], bool], PooledCreditData] = {}
             for row in rows:
-                pooled_by_key[row.id] = _compute_pooled_credits(
-                    assigned_account_ids=assigned_ids_by_key[row.id],
-                    all_accounts=all_accounts,
-                    primary_usage=primary_usage,
-                    secondary_usage=secondary_usage,
-                    account_assignment_scope_enabled=row.account_assignment_scope_enabled,
-                )
+                scope = (frozenset(assigned_ids_by_key[row.id]), row.account_assignment_scope_enabled)
+                if scope not in pooled_by_scope:
+                    pooled_by_scope[scope] = _compute_pooled_credits(
+                        assigned_account_ids=assigned_ids_by_key[row.id],
+                        all_accounts=all_accounts,
+                        primary_usage=primary_usage,
+                        secondary_usage=secondary_usage,
+                        account_assignment_scope_enabled=row.account_assignment_scope_enabled,
+                    )
+                pooled_by_key[row.id] = pooled_by_scope[scope]
 
         return [
             _to_api_key_data(

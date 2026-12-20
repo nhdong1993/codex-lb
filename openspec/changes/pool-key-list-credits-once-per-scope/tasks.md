@@ -1,0 +1,2 @@
+- [x] Add a route-level regression test that counts pooled credit computations per distinct scope.
+- [x] Compute pooled credits once per distinct scope in `ApiKeysService.list_keys`.
