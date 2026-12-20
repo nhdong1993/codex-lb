@@ -23,6 +23,7 @@ from app.core.clients.http import HttpClient
 from app.db.models import ModelSource
 from app.modules.model_sources import forwarding as forwarding_module
 from app.modules.model_sources.forwarding import (
+    SOURCE_CHAT_HEADER_GRACE_SECONDS,
     SOURCE_FIRST_FRAME_DEADLINE_SECONDS,
     SOURCE_HEADER_DEADLINE_SECONDS,
     ModelSourceForwardingError,
@@ -221,8 +222,9 @@ async def test_first_frame_deadline_fires_at_thirty_virtual_seconds_and_closes_t
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("past_grace", [False, True])
 async def test_chat_stream_slow_prompt_processing_outlives_the_responses_deadlines(
-    http_client: HttpClient, source_upstream
+    http_client: HttpClient, source_upstream, past_grace
 ) -> None:
     """A chat-completions source that sends its headers and first token only after prompt processing is not cut
     at the Responses header / first-frame deadlines (design v3 §2: chat completions are out of the hardening): the
@@ -259,6 +261,10 @@ async def test_chat_stream_slow_prompt_processing_outlives_the_responses_deadlin
         await asyncio.sleep(0.01)
     await scheduler.advance(SOURCE_HEADER_DEADLINE_SECONDS + 5)
     assert not task.done()
+    if past_grace:
+        # The stream is handed out before the source's headers; it must observe the same usage.
+        await scheduler.advance(SOURCE_CHAT_HEADER_GRACE_SECONDS)
+        await asyncio.wait_for(asyncio.wait({task}), timeout=5)
 
     release_headers.set()
     await asyncio.wait_for(prepared.wait(), timeout=5)
