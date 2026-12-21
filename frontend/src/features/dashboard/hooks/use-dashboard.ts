@@ -475,10 +475,14 @@ export function useDashboard(
   const accessScopeKey = useAuthStore(dashboardAccessFingerprint);
   const denialState = useOverviewDenialState(queryClient, accessScopeKey);
   const modeKey = weeklyPace ? "with-weekly-pace" : "without-weekly-pace";
+  // Today depends on the viewer's zone, so the zone joins its key; the server derives the date on every fetch.
+  const timezone = apiKeyWindow === "today" ? Intl.DateTimeFormat().resolvedOptions().timeZone : undefined;
   const queryKey: QueryKey =
     apiKeyWindow === DEFAULT_API_KEY_USAGE_WINDOW
       ? ["dashboard", "overview", timeframe, modeKey, accessScopeKey]
-      : ["dashboard", "overview", timeframe, modeKey, accessScopeKey, apiKeyWindow];
+      : timezone
+        ? ["dashboard", "overview", timeframe, modeKey, accessScopeKey, apiKeyWindow, timezone]
+        : ["dashboard", "overview", timeframe, modeKey, accessScopeKey, apiKeyWindow];
   const queryHash = hashKey(queryKey);
   const defaultRetry = queryClient.getDefaultOptions().queries?.retry;
   const query = useQuery<GenerationTagged<DashboardOverview> | DashboardOverview, Error>({
@@ -486,7 +490,7 @@ export function useDashboard(
     queryFn: async ({ signal }) => {
       const startDenialGen = getScopeDenialGeneration(queryClient, accessScopeKey);
       try {
-        const data = await getDashboardOverview({ timeframe, weeklyPace, apiKeyWindow }, { signal });
+        const data = await getDashboardOverview({ timeframe, weeklyPace, apiKeyWindow, timezone }, { signal });
         const currentDenialGen = getScopeDenialGeneration(queryClient, accessScopeKey);
         if (currentDenialGen !== startDenialGen) {
           // Response reflects pre-denial authorization; never accept or populate cache with it.

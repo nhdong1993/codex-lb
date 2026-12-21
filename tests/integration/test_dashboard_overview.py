@@ -1625,6 +1625,64 @@ async def test_dashboard_overview_exposes_zero_previous_window_totals_when_full_
 
 
 @pytest.mark.asyncio
+async def test_dashboard_overview_api_key_usage_today_window_uses_viewer_local_midnight(
+    async_client,
+    db_setup,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # 23:59:59Z on 2026-06-01 is already 2026-06-02 06:59:59 in Asia/Ho_Chi_Minh (UTC+7).
+    fixed_now = datetime(2026, 6, 1, 23, 59, 59)
+    monkeypatch.setattr("app.modules.dashboard.service.utcnow", lambda: fixed_now)
+
+    async with SessionLocal() as session:
+        await AccountsRepository(session).upsert(_make_account("acc_today", "today@example.com"))
+        keys = {
+            "key_before": datetime(2026, 6, 1, 16, 59, 59),
+            "key_midnight": datetime(2026, 6, 1, 17, 0, 0),
+            "key_at_now": fixed_now,
+            "key_utc_day": datetime(2026, 6, 1, 0, 0, 0),
+        }
+        for key_id, requested_at in keys.items():
+            session.add(ApiKey(id=key_id, name=key_id, key_hash=f"hash_{key_id}", key_prefix=key_id[:9]))
+            await session.flush()
+            session.add(
+                RequestLog(
+                    account_id="acc_today",
+                    api_key_id=key_id,
+                    request_id=f"req_{key_id}",
+                    model="gpt-5.1",
+                    input_tokens=10,
+                    output_tokens=5,
+                    status="success",
+                    requested_at=requested_at,
+                )
+            )
+        await session.commit()
+
+    local = await async_client.get(
+        "/api/dashboard/overview",
+        params={"timeframe": "7d", "weeklyPace": "false", "apiKeyWindow": "today", "timezone": "Asia/Ho_Chi_Minh"},
+    )
+    assert local.status_code == 200, local.text
+    usage = local.json()["apiKeyUsage"]
+    assert usage["window"] == "today"
+    assert usage["usedKeyCount"] == 1
+    assert [row["apiKeyId"] for row in usage["rows"]] == ["key_midnight"]
+
+    # Unresolvable timezone falls back to UTC midnight: everything from 00:00Z except the request at `now`.
+    fallback = await async_client.get(
+        "/api/dashboard/overview",
+        params={"timeframe": "7d", "weeklyPace": "false", "apiKeyWindow": "today", "timezone": "Not/AZone"},
+    )
+    assert fallback.status_code == 200, fallback.text
+    assert {row["apiKeyId"] for row in fallback.json()["apiKeyUsage"]["rows"]} == {
+        "key_before",
+        "key_midnight",
+        "key_utc_day",
+    }
+
+
+@pytest.mark.asyncio
 async def test_dashboard_overview_api_key_usage_top_25_ordering_filters_and_timeframes(
     async_client,
     db_setup,

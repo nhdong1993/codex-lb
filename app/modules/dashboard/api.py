@@ -36,6 +36,7 @@ async def get_overview(
     timeframe: DashboardOverviewTimeframeKey = Query("7d"),
     weekly_pace: bool = Query(True, alias="weeklyPace"),
     api_key_window: DashboardApiKeyUsageWindowKey = Query("1h", alias="apiKeyWindow"),
+    api_key_timezone: str | None = Query(None, alias="timezone"),
     principal: DashboardPrincipal = Depends(validate_dashboard_session),
     context: DashboardContext = Depends(get_dashboard_context),
 ) -> DashboardOverviewResponse:
@@ -45,6 +46,7 @@ async def get_overview(
         include_weekly_pace=weekly_pace,
         include_api_key_usage=principal.has(Permission.API_KEYS_READ),
         api_key_window=api_key_window,
+        api_key_timezone=api_key_timezone,
     )
 
 

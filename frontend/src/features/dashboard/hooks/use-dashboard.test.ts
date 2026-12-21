@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { createElement, useLayoutEffect, type PropsWithChildren } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { installAccessCacheEviction } from "@/features/auth/access-cache-eviction";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
@@ -250,6 +250,60 @@ describe("useDashboard", () => {
     rerender({ tf: "30d", win: "4h" });
     expect(result.current.isPlaceholderData).toBe(false);
     deferred.release4h?.();
+  });
+
+  it("sends the browser timezone only for Today and keys the Today cache entry by timezone", async () => {
+    const requests: Array<{ win: string | null; tz: string | null }> = [];
+    server.use(
+      http.get("/api/dashboard/overview", ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        requests.push({ win: params.get("apiKeyWindow"), tz: params.get("timezone") });
+        return undefined;
+      }),
+    );
+    const realResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
+    let zone = "America/Los_Angeles";
+    const spy = vi
+      .spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions")
+      .mockImplementation(function (this: Intl.DateTimeFormat) {
+        return { ...realResolvedOptions.call(this), timeZone: zone };
+      });
+    const prodClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000, gcTime: 300_000 } },
+    });
+    try {
+      const { result, rerender } = renderHook(
+        ({ win }: { win: "1h" | "8h" | "today" }) => useDashboard("7d", { weeklyPace: false, apiKeyWindow: win }),
+        { initialProps: { win: "1h" as "1h" | "8h" | "today" }, wrapper: createWrapper(prodClient) },
+      );
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      rerender({ win: "8h" });
+      await waitFor(() => expect(requests).toHaveLength(2));
+      rerender({ win: "today" });
+      await waitFor(() => expect(requests).toHaveLength(3));
+      zone = "America/New_York";
+      rerender({ win: "today" });
+      await waitFor(() => expect(requests).toHaveLength(4));
+
+      expect(requests).toEqual([
+        { win: null, tz: null },
+        { win: "8h", tz: null },
+        { win: "today", tz: "America/Los_Angeles" },
+        { win: "today", tz: "America/New_York" },
+      ]);
+      const overviewKeys = prodClient
+        .getQueryCache()
+        .getAll()
+        .map((query) => query.queryKey)
+        .filter((key) => key[1] === "overview");
+      expect(overviewKeys.map((key) => key.slice(5))).toEqual(
+        expect.arrayContaining([[], ["8h"], ["today", "America/Los_Angeles"], ["today", "America/New_York"]]),
+      );
+      expect(overviewKeys).toHaveLength(4);
+    } finally {
+      spy.mockRestore();
+      prodClient.clear();
+    }
   });
 
   it("never carries placeholderData across authorization fingerprint changes", async () => {
