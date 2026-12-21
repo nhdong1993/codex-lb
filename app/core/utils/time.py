@@ -20,7 +20,8 @@ def resolve_timezone(timezone_name: str | None) -> ZoneInfo | timezone:
         return timezone.utc
     try:
         return ZoneInfo(timezone_name)
-    except (ValueError, ZoneInfoNotFoundError):
+    # A deeply segmented name ("a/a/.../a") overflows the importlib lookup with RecursionError.
+    except (ValueError, ZoneInfoNotFoundError, RecursionError):
         return timezone.utc
 
 

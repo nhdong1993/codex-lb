@@ -24,7 +24,8 @@ def test_today_starts_at_local_midnight(now: datetime, tz: str, expected: dateti
     assert api_key_usage_since("today", now, tz) == expected
 
 
-@pytest.mark.parametrize("tz", [None, "", "Not/AZone", "../etc/passwd", "garbage value"])
+# A deeply segmented name makes ZoneInfo raise RecursionError rather than ValueError.
+@pytest.mark.parametrize("tz", [None, "", "Not/AZone", "../etc/passwd", "garbage value", "/".join(["a"] * 351)])
 def test_today_falls_back_to_utc_midnight(tz: str | None) -> None:
     assert api_key_usage_since("today", datetime(2026, 6, 1, 23, 59, 59), tz) == datetime(2026, 6, 1)
 
