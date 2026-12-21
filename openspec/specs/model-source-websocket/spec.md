@@ -106,13 +106,17 @@ A source session SHALL support JSON text `response.create`, normal response even
 
 Queued work MUST hold no inference admission/reservation, MUST include queue time in its request deadline and MUST revalidate policy and identity at dequeue. Errors for rejected input MUST NOT reference or finalize an unrelated active generation. A successful no-generation warmup forwarded to a native source session MUST settle reported usage when present, or an input estimate with zero estimated output when absent; its reservation MUST use that no-output budget. A bridged warmup MUST instead follow the local-warmup requirement: no reservation, settlement, provider request or request-log row. Estimated usage MUST NOT be recorded as observed upstream usage. Warmup classification MUST use the final effective payload, and unexpected generated output from a native source MUST be withheld and treated as an invalid upstream response.
 
-Every source-bound client message MUST use the same maximum of 16 MiB measured from its original UTF-8 JSON text, including the first create. Oversized creates MUST be rejected with `invalid_request_error` before inference admission, quota reservation or provider dispatch. A rejected initial create MUST leave the socket available for corrected input. Subscription-bound messages MUST retain their existing ingress limits.
+Every source-bound client message MUST use the same maximum of 128 MiB, the default websocket ingress budget, measured from its original UTF-8 JSON text, including the first create. Each rejection the application receives MUST be logged with the message size. A message larger than the server's websocket ingress budget (128 MiB by default) MAY instead be closed by the transport with `1009 message too big` before the application sees it. Messages received from the provider MUST keep their 16 MiB limit. Oversized creates MUST be rejected with `invalid_request_error` before inference admission, quota reservation or provider dispatch. A rejected initial create MUST leave the socket available for corrected input. Subscription-bound messages MUST retain their existing ingress limits.
 
 #### Scenario: The first source create exceeds the native message limit
-- **WHEN** a client submits a source create whose original JSON text exceeds 16 MiB on either route or trailing-slash equivalent
+- **WHEN** a client submits a source create whose original JSON text exceeds 128 MiB on either route or trailing-slash equivalent
 - **THEN** it receives `invalid_request_error` without a reservation or upstream call
 - **AND** an identical create on an established source socket MUST be rejected by the same limit
 - **AND** a subsequent bounded valid create MUST remain usable
+
+#### Scenario: A long conversation outgrows 16 MiB
+- **WHEN** a client submits a source create whose original JSON text is larger than 16 MiB but not larger than 128 MiB
+- **THEN** the create is dispatched to the source instead of being rejected as oversized
 
 #### Scenario: A new turn arrives immediately after completion
 - **WHEN** the preceding terminal event has been sent but its settlement is pending

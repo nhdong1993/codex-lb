@@ -31,7 +31,7 @@ Codex auto-compaction over WebSocket is a `response.create` whose input ends wit
 
 ## Limits, installers and rollout
 
-Each source message, including the first create, is limited to 16 MiB of UTF-8 JSON text. Whitespace and JSON escapes count toward this limit. An oversized create returns `invalid_request_error`; a smaller corrected request can use the same socket.
+Each source message, including the first create, is limited to 128 MiB of UTF-8 JSON text. Whitespace and JSON escapes count toward this limit. An oversized create returns `invalid_request_error`; a smaller corrected request can use the same socket. With the default `--ws-max-size` of 128 MiB, a message past that size is closed by the server with `1009 message too big` instead, and the client must reconnect.
 
 Reconnect after changing model, source or credentials. A reconnect preserves which source owns previous responses but cannot restore state held only by the old socket. When that state is unavailable, start a new request with full context. After a model moves to another source, the first full-context create on the new connection continues on the new source, without the old source's encrypted reasoning and item IDs.
 

@@ -42,7 +42,12 @@ from app.modules.model_sources.forwarding import (
     SourceUsageHolder,
     classify_responses_frame,
 )
-from app.modules.model_sources.websocket import open_source_websocket, parse_source_event, source_ws_error
+from app.modules.model_sources.websocket import (
+    MAX_CLIENT_MESSAGE_BYTES,
+    open_source_websocket,
+    parse_source_event,
+    source_ws_error,
+)
 from app.modules.proxy._service.api_key_usage import _api_key_reservation_heartbeat_seconds
 from app.modules.proxy._service.websocket.helpers import (
     _parse_websocket_payload,
@@ -532,12 +537,20 @@ class SourceWebSocketSession:
                 return
             self.last_activity = self.input_buffer.received_at
             value = message.get("text")
-            payload = parse_source_event(value) if isinstance(value, str) else None
-            if payload is not None and isinstance(value, str):
-                # Preserve duplicate capability carriers for the same strict
-                # security intent parser used by subscription sessions.
-                payload = _parse_websocket_payload(value)
+            payload = None
+            if isinstance(value, str) and self.input_buffer.received_size <= MAX_CLIENT_MESSAGE_BYTES:
+                # Parse once with the strict parser so duplicate capability
+                # carriers reach the same security intent check as subscriptions.
+                try:
+                    payload = _parse_websocket_payload(value)
+                except (ValueError, RecursionError):
+                    payload = None
             if payload is None:
+                logger.warning(
+                    "source_ws_client_message_rejected text=%s bytes=%d",
+                    isinstance(value, str),
+                    self.input_buffer.received_size,
+                )
                 await self.send_error(source_ws_error("invalid_request_error", "Expected a bounded JSON text object"))
                 continue
             event_type = payload.get("type")

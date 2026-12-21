@@ -13,7 +13,6 @@ from app.core.clients.proxy import ProxyResponseError
 from app.core.errors import openai_error
 from app.db.models import ApiKeyUsageReservation
 from app.db.session import SessionLocal
-from app.modules.model_sources.websocket import MAX_MESSAGE_BYTES
 from app.modules.proxy.service import ProxyService
 from app.modules.proxy.source_admission import get_source_bulkhead
 from tests.integration.model_source_helpers import _create_model_source, stub_source_upstreams
@@ -21,7 +20,13 @@ from tests.integration.test_model_source_websocket import complete, create_key, 
 from tests.integration.test_source_http_only_handshake import handshake
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+# Pinned on purpose: Codex resends whole conversations, and 16 MiB broke long sessions.
+CLIENT_LIMIT = 128 * 1024 * 1024
 ROUTES = ["/v1/responses", "/v1/responses/", "/backend-api/codex/responses", "/backend-api/codex/responses/"]
+
+
+def _rejection_logs(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("source_ws_client_message_rejected")]
 
 
 async def _reservations():
@@ -31,7 +36,9 @@ async def _reservations():
 
 @pytest.mark.parametrize("path", ROUTES)
 @pytest.mark.parametrize("encoding", ["whitespace", "utf8", "escaped"])
-async def test_native_first_and_reused_creates_share_wire_byte_limit(async_client, app_instance, path, encoding):
+async def test_native_first_and_reused_creates_share_wire_byte_limit(
+    async_client, app_instance, caplog, path, encoding
+):
     calls = []
 
     async def provider(request):
@@ -45,16 +52,16 @@ async def test_native_first_and_reused_creates_share_wire_byte_limit(async_clien
 
     payload = {"type": "response.create", "model": "source-ws-model", "input": "hi"}
     text = json.dumps(payload)
-    boundary = text + " " * (MAX_MESSAGE_BYTES - len(text.encode()))
+    boundary = text + " " * (CLIENT_LIMIT - len(text.encode()))
     if encoding == "whitespace":
         oversized = boundary + " "
     elif encoding == "utf8":
-        oversized = json.dumps({**payload, "extra_padding": "é" * (MAX_MESSAGE_BYTES // 2)}, ensure_ascii=False)
-        assert len(oversized) < MAX_MESSAGE_BYTES
+        oversized = json.dumps({**payload, "extra_padding": "é" * (CLIENT_LIMIT // 2)}, ensure_ascii=False)
+        assert len(oversized) < CLIENT_LIMIT
     else:
-        oversized = text[:-1] + ',"extra_padding":"' + "\\u0061" * (MAX_MESSAGE_BYTES // 6 + 1) + '"}'
-        assert len(json.loads(oversized)["extra_padding"]) < MAX_MESSAGE_BYTES
-    assert len(oversized.encode()) > MAX_MESSAGE_BYTES
+        oversized = text[:-1] + ',"extra_padding":"' + "\\u0061" * (CLIENT_LIMIT // 6 + 1) + '"}'
+        assert len(json.loads(oversized)["extra_padding"]) < CLIENT_LIMIT
+    assert len(oversized.encode()) > CLIENT_LIMIT
 
     async with stub_source_upstreams() as start:
         sid = await create_source(async_client, await start(provider, shutdown_timeout=1))
@@ -63,19 +70,23 @@ async def test_native_first_and_reused_creates_share_wire_byte_limit(async_clien
             await ws.send_text(oversized)
             error = await ws.receive()
             assert error["type"] == "error" and error["error"]["code"] == "invalid_request_error"
+            rejected = f"source_ws_client_message_rejected text=True bytes={len(oversized.encode())}"
+            assert _rejection_logs(caplog) == [rejected]
             assert not calls and not await _reservations()
             assert get_source_bulkhead().in_flight(sid) == 0
             # The exact byte boundary is accepted after rejection and on reuse.
             for _ in range(2):
                 await ws.send_text(boundary)
-                assert [(await ws.receive())["type"] for _ in range(3)] == [
-                    "response.created",
+                assert (await ws.receive())["type"] == "response.created"
+                assert [(await ws.receive())["type"] for _ in range(2)] == [
                     "response.output_text.delta",
                     "response.completed",
                 ]
+                logged = len(_rejection_logs(caplog))
                 await ws.send_text(oversized)
                 error = await ws.receive()
                 assert error["type"] == "error" and error["error"]["code"] == "invalid_request_error"
+                assert _rejection_logs(caplog)[logged:] == [rejected]
         assert len(calls) == 2
         assert [reservation.status for reservation in await _reservations()] == ["finalized", "finalized"]
         assert get_source_bulkhead().in_flight(sid) == 0
@@ -94,7 +105,7 @@ async def test_source_input_limit_preserves_subscription_ingress(async_client, a
     key = await create_key(async_client, sid)
     async with websocket_client(app_instance, path, key["key"]) as ws:
         text = json.dumps({"type": "response.create", "model": "gpt-5.4", "input": "subscription"})
-        await ws.send_text(text + " " * MAX_MESSAGE_BYTES)
+        await ws.send_text(text + " " * CLIENT_LIMIT)
         assert (await ws.receive())["error"]["code"] == "subscription_probe"
     assert subscription_inputs == ["subscription"]
     assert not await _reservations()
@@ -142,7 +153,7 @@ async def test_oversized_first_create_preserves_buffered_correction_size(async_c
         payload = {"type": "response.create", "model": "source-ws-model", "input": "hi"}
         try:
             async with websocket_client(transport, path, key["key"]) as ws:
-                await ws.send_text(json.dumps(payload) + " " * MAX_MESSAGE_BYTES)
+                await ws.send_text(json.dumps(payload) + " " * CLIENT_LIMIT)
                 await asyncio.wait_for(entered.wait(), 5)
                 await ws.send(payload)
                 await asyncio.wait_for(buffered.wait(), 5)
@@ -409,3 +420,34 @@ async def test_installer_handles_empty_and_enforced_responses_eligibility(async_
         assert script.status_code == 200
         assert ("supports_websockets = true" in script.text) is (enforced == "source-ws-model")
     assert not await _reservations()
+
+
+async def test_reused_create_with_overlong_integer_is_rejected_and_socket_recovers(async_client, app_instance, caplog):
+    calls = []
+
+    async def provider(request):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        async for message in ws:
+            if message.type == WSMsgType.TEXT:
+                calls.append(json.loads(message.data))
+                await complete(ws, response_id=f"resp_int_{len(calls)}")
+        return ws
+
+    valid = json.dumps({"type": "response.create", "model": "source-ws-model", "input": "hi"})
+    # Python refuses to convert integers past 4300 digits with ValueError, not JSONDecodeError.
+    overlong = valid[:-1] + ', "n": ' + "9" * 4301 + "}"
+    events = ["response.created", "response.output_text.delta", "response.completed"]
+    async with stub_source_upstreams() as start:
+        sid = await create_source(async_client, await start(provider, shutdown_timeout=1))
+        key = await create_key(async_client, sid)
+        async with websocket_client(app_instance, "/v1/responses", key["key"]) as ws:
+            await ws.send_text(valid)
+            assert [(await ws.receive())["type"] for _ in range(3)] == events
+            await ws.send_text(overlong)
+            error = await ws.receive()
+            assert error["type"] == "error" and error["error"]["code"] == "invalid_request_error"
+            assert _rejection_logs(caplog) == [f"source_ws_client_message_rejected text=True bytes={len(overlong)}"]
+            await ws.send_text(valid)
+            assert [(await ws.receive())["type"] for _ in range(3)] == events
+    assert len(calls) == 2

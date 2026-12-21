@@ -16,6 +16,8 @@ from app.db.models import ModelSource
 from app.modules.model_sources.forwarding import ModelSourceForwardingError, _source_api_key_secret
 
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+# Client creates carry the whole conversation; match the 128 MiB websocket ingress budget.
+MAX_CLIENT_MESSAGE_BYTES = 128 * 1024 * 1024
 
 
 def source_websocket_url(source: ModelSource) -> str:

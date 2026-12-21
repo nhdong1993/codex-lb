@@ -281,7 +281,7 @@ from app.modules.model_sources.selection import (
     responses_model_is_source_only,
     select_responses_model_source,
 )
-from app.modules.model_sources.websocket import MAX_MESSAGE_BYTES, source_ws_error
+from app.modules.model_sources.websocket import MAX_CLIENT_MESSAGE_BYTES, MAX_MESSAGE_BYTES, source_ws_error
 from app.modules.model_sources.websocket_capability import (
     source_only_key_handshake_allows_websockets,
     source_only_key_supports_websockets,
@@ -1545,7 +1545,8 @@ async def _try_source_responses_websocket(
                 if disabled is not None:
                     raise source_ws_error("model_source_disabled", "The requested model source is disabled", status=503)
                 return None
-            if bound is None and first_message_size > MAX_MESSAGE_BYTES:
+            if bound is None and first_message_size > MAX_CLIENT_MESSAGE_BYTES:
+                logger.warning("source_ws_client_message_rejected text=True bytes=%d", first_message_size)
                 raise source_ws_error("invalid_request_error", "Expected a bounded JSON text object")
             payload.model = selection[1]
             if original_model and original_model != payload.model:
