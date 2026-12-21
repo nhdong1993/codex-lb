@@ -404,6 +404,56 @@ async def test_responses_prohibits_enforced_fast_model_alias_priority_tier(
 
 
 @pytest.mark.asyncio
+async def test_backend_codex_responses_forwards_persistent_mode_request_unchanged(async_client, monkeypatch):
+    # Codex keeps "persistent" client-side and sends "disabled" with its
+    # persistent-mode developer instructions (codex-rs reasoning_effort.rs).
+    auth_json = _make_auth_json("acc_persistent_mode", "persistent-mode@example.com")
+    files = {"auth_json": ("auth.json", json.dumps(auth_json), "application/json")}
+    response = await async_client.post("/api/accounts/import", files=files)
+    assert response.status_code == 200
+
+    seen_payload: dict[str, object] = {}
+
+    async def fake_stream(payload, headers, access_token, account_id, base_url=None, raise_for_status=False, **kwargs):
+        del headers, access_token, account_id, base_url, raise_for_status, kwargs
+        seen_payload.update(payload.to_payload())
+        yield (
+            'data: {"type":"response.completed","response":{"id":"resp_persistent_mode",'
+            '"object":"response","status":"completed","output":[]}}\n\n'
+        )
+
+    monkeypatch.setattr(proxy_module, "core_stream_responses", fake_stream)
+
+    # gpt-6.3-astra is a Responses Lite model, so Codex sends its tool bundle
+    # and developer messages in the input prefix.
+    additional_tools = {"type": "additional_tools", "role": "developer", "tools": [{"type": "custom", "name": "shell"}]}
+    persistent_message = {
+        "type": "message",
+        "role": "developer",
+        "content": [{"type": "input_text", "text": "<persistent_mode>Keep working.</persistent_mode>"}],
+    }
+    user_message = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "go"}]}
+    request_input = [additional_tools, persistent_message, user_message]
+    async with async_client.stream(
+        "POST",
+        "/backend-api/codex/responses",
+        json={
+            "model": "gpt-6.3-astra",
+            "instructions": "",
+            "input": request_input,
+            "reasoning": {"effort": "disabled"},
+            "stream": True,
+        },
+        headers={"x-openai-internal-codex-responses-lite": "untrusted"},
+    ) as response:
+        assert response.status_code == 200
+        _ = [line async for line in response.aiter_lines() if line]
+
+    assert seen_payload["reasoning"] == {"effort": "disabled"}
+    assert seen_payload["input"] == request_input
+
+
+@pytest.mark.asyncio
 async def test_backend_responses_preserves_responses_lite_tools_and_outputs(async_client, monkeypatch):
     raw_account_id = "acc_responses_lite_tools"
     auth_json = _make_auth_json(raw_account_id, "responses-lite-tools@example.com")
