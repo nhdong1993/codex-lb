@@ -2110,6 +2110,8 @@
   "dashboard.overview.apiKeys.title": "API keys in use",
   "dashboard.overview.apiKeys.window": "API keys activity window",
   "dashboard.overview.apiKeys.emptyWindow": "No API keys used in the last {{window}}",
+  "dashboard.overview.apiKeys.windowToday": "Today",
+  "dashboard.overview.apiKeys.emptyToday": "No API keys used today",
   "dashboard.overview.apiKeys.emptyPreviousWindow": "No API keys used in the previous window",
   "dashboard.overview.apiKeys.showingTop": "Showing top {{shown}} of {{total}} keys",
   "dashboard.overview.apiKeys.keyCount": "{{count}} keys",

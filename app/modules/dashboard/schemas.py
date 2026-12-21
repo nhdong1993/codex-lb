@@ -11,7 +11,7 @@ from app.modules.shared.schemas import DashboardModel
 from app.modules.usage.schemas import MetricsTrends, UsageWindow, UsageWindowResponse
 
 DashboardOverviewTimeframeKey = Literal["1d", "7d", "30d"]
-DashboardApiKeyUsageWindowKey = Literal["30m", "1h", "4h", "8h"]
+DashboardApiKeyUsageWindowKey = Literal["30m", "1h", "4h", "8h", "today"]
 
 
 class DashboardOverviewTimeframe(DashboardModel):

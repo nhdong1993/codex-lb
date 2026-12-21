@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 def utcnow() -> datetime:
@@ -11,6 +12,20 @@ def to_utc_naive(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value
     return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def resolve_timezone(timezone_name: str | None) -> ZoneInfo | timezone:
+    """The named zone when the tz database resolves it, else UTC."""
+    if not timezone_name:
+        return timezone.utc
+    try:
+        return ZoneInfo(timezone_name)
+    except (ValueError, ZoneInfoNotFoundError):
+        return timezone.utc
+
+
+def local_midnight_to_utc_naive(value: date, timezone_info: ZoneInfo | timezone) -> datetime:
+    return to_utc_naive(datetime.combine(value, datetime.min.time(), tzinfo=timezone_info))
 
 
 def naive_utc_to_epoch(dt: datetime) -> int:

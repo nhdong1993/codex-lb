@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftRight, KeyRound, RefreshCw, Users } from "lucide-react";
 import { lazy, Suspense, useId, useState } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
@@ -37,6 +38,7 @@ import {
   type RequestStatusFilter,
 } from "@/features/dashboard/overview";
 import {
+  ApiKeyUsageWindowSchema,
   DEFAULT_API_KEY_USAGE_WINDOW,
   DEFAULT_OVERVIEW_TIMEFRAME,
   parseApiKeyUsageWindow,
@@ -74,12 +76,7 @@ const TIMEFRAMES: { value: OverviewTimeframe; label: string }[] = [
   { value: "7d", label: "7d" },
   { value: "30d", label: "30d" },
 ];
-const API_KEY_WINDOWS: { value: ApiKeyUsageWindow; label: string }[] = [
-  { value: "30m", label: "30m" },
-  { value: "1h", label: "1h" },
-  { value: "4h", label: "4h" },
-  { value: "8h", label: "8h" },
-];
+const API_KEY_WINDOWS = ApiKeyUsageWindowSchema.options;
 // Same first page as the Dashboard request log.
 const REQUEST_PAGE_SIZE = 25;
 const API_KEYS_COLLAPSED_LIMIT = 12;
@@ -719,6 +716,7 @@ function ApiKeysUsageSection({
 }) {
   const { t } = useTranslation();
   const rows = summary.rows;
+  const windowOptions = API_KEY_WINDOWS.map((value) => ({ value, label: apiKeyWindowLabel(t, value) }));
   // Never infer a missing summary.window from the newly selected apiKeyWindow during pending/stale transitions.
   const knownDisplayedWindow = summary.window ?? null;
   const isTransitionOrStale =
@@ -743,7 +741,7 @@ function ApiKeysUsageSection({
         <Segmented
           label={t("dashboard.overview.apiKeys.window")}
           value={apiKeyWindow}
-          options={API_KEY_WINDOWS}
+          options={windowOptions}
           onChange={onWindowChange}
         />
       </div>
@@ -901,6 +899,16 @@ function ApiKeyUsageRowItem({ row, showSlots }: { row: DashboardApiKeyUsageRow; 
   );
 }
 
+function apiKeyWindowLabel(t: TFunction, window: ApiKeyUsageWindow): string {
+  return window === "today" ? t("dashboard.overview.apiKeys.windowToday") : window;
+}
+
+function apiKeyEmptyText(t: TFunction, window: ApiKeyUsageWindow): string {
+  return window === "today"
+    ? t("dashboard.overview.apiKeys.emptyToday")
+    : t("dashboard.overview.apiKeys.emptyWindow", { window });
+}
+
 function ApiKeysChipCard({
   summary,
   apiKeyWindow,
@@ -927,29 +935,22 @@ function ApiKeysChipCard({
   const visibleRows = canExpand && !expanded ? rows.slice(0, API_KEYS_COLLAPSED_LIMIT) : rows;
   const hiddenCount = rows.length - visibleRows.length;
 
+  // Same label on both sides (Today in another timezone) reads as previous data, not "Today data · loading Today".
+  const shownWindow = knownDisplayedWindow !== apiKeyWindow ? knownDisplayedWindow : null;
+  const requested = apiKeyWindowLabel(t, apiKeyWindow);
   const transitionStatusText = isStaleError
-    ? knownDisplayedWindow
-      ? t("dashboard.overview.apiKeys.staleWindowError", {
-          shown: knownDisplayedWindow,
-          requested: apiKeyWindow,
-        })
-      : t("dashboard.overview.apiKeys.stalePreviousWindowError", {
-          requested: apiKeyWindow,
-        })
-    : knownDisplayedWindow
-      ? t("dashboard.overview.apiKeys.loadingWindow", {
-          shown: knownDisplayedWindow,
-          requested: apiKeyWindow,
-        })
-      : t("dashboard.overview.apiKeys.loadingPreviousWindow", {
-          requested: apiKeyWindow,
-        });
+    ? shownWindow
+      ? t("dashboard.overview.apiKeys.staleWindowError", { shown: apiKeyWindowLabel(t, shownWindow), requested })
+      : t("dashboard.overview.apiKeys.stalePreviousWindowError", { requested })
+    : shownWindow
+      ? t("dashboard.overview.apiKeys.loadingWindow", { shown: apiKeyWindowLabel(t, shownWindow), requested })
+      : t("dashboard.overview.apiKeys.loadingPreviousWindow", { requested });
 
   const emptyText = knownDisplayedWindow
-    ? t("dashboard.overview.apiKeys.emptyWindow", { window: knownDisplayedWindow })
+    ? apiKeyEmptyText(t, knownDisplayedWindow)
     : isTransitionOrStale
       ? t("dashboard.overview.apiKeys.emptyPreviousWindow")
-      : t("dashboard.overview.apiKeys.emptyWindow", { window: apiKeyWindow });
+      : apiKeyEmptyText(t, apiKeyWindow);
 
   return (
     <div

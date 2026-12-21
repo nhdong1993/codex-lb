@@ -604,6 +604,14 @@ async def test_dashboard_overview_and_projections_gate_api_key_usage_on_api_keys
         lite = await async_client.get("/api/dashboard/overview", params={"timeframe": "7d", "weeklyPace": "false"})
         assert lite.status_code == 200, lite.text
         assert lite.json()["apiKeyUsage"] is None
+
+        today = await async_client.get(
+            "/api/dashboard/overview",
+            params={"timeframe": "7d", "weeklyPace": "false", "apiKeyWindow": "today", "timezone": "Asia/Ho_Chi_Minh"},
+        )
+        assert today.status_code == 200, today.text
+        assert today.json()["apiKeyUsage"] is None
+        assert secret_key_id not in today.text
         assert lite.json()["weeklyCreditPace"] is None
         assert secret_key_id not in lite.text
         assert secret_key_name not in lite.text
