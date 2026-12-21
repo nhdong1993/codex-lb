@@ -899,6 +899,41 @@ async def test_backend_codex_models_filters_unknown_reasoning_efforts(async_clie
 
 
 @pytest.mark.asyncio
+async def test_backend_codex_models_advertises_upstream_persistent_effort(async_client):
+    # Upstream (2026-12) advertises Persistent for gpt-6.3-astra only; Codex
+    # selects it client-side and sends ``reasoning.effort: "disabled"``.
+    efforts = ("low", "medium", "high", "xhigh", "max", "ultra", "persistent")
+    model_messages: dict[str, JsonValue] = {
+        "persistent_instructions": "You are now in persistent mode.",
+        "persistent_turn_budget": {"budget_seconds": 86400, "instructions": "Be extremely persistent."},
+    }
+    astra = replace(
+        _make_upstream_model(
+            "gpt-6.3-astra",
+            raw={"shell_type": "shell_command", "visibility": "list", "model_messages": model_messages},
+        ),
+        supported_reasoning_levels=tuple(
+            ReasoningLevel(effort=effort, description=f"{effort} desc") for effort in efforts
+        ),
+        default_reasoning_level="low",
+    )
+    other = _make_upstream_model("gpt-5.5")
+    await get_model_registry().update({"plus": [astra, other], "pro": [astra, other]})
+
+    for path in ("/backend-api/codex/models", "/v1/models?client_version=0.179.0"):
+        resp = await async_client.get(path)
+        assert resp.status_code == 200
+        entries = {m["slug"]: m for m in resp.json()["models"]}
+        entry = entries["gpt-6.3-astra"]
+        assert entry["supported_reasoning_levels"] == [
+            {"effort": effort, "description": f"{effort} desc"} for effort in efforts
+        ]
+        assert entry["default_reasoning_level"] == "low"
+        assert entry["model_messages"] == model_messages
+        assert [level["effort"] for level in entries["gpt-5.5"]["supported_reasoning_levels"]] == ["medium"]
+
+
+@pytest.mark.asyncio
 async def test_backend_codex_models_does_not_reunion_stale_global_service_tiers(async_client):
     registry = get_model_registry()
     fast = _make_upstream_model(
