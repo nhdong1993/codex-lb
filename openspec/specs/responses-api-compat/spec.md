@@ -3,7 +3,9 @@
 ## Purpose
 
 Define Responses API compatibility contracts so Codex, OpenCode, and OpenAI-style clients preserve expected behavior.
+
 ## Requirements
+
 ### Requirement: Use prompt_cache_key as OpenAI cache affinity
 For OpenAI-style `/v1/responses`, `/v1/responses/compact`, and chat-completions requests mapped onto Responses, the service MUST treat a non-empty `prompt_cache_key` as the bounded upstream account affinity key for prompt-cache correctness even when a `session_id` header is present. OpenAI-style route wiring MUST NOT upgrade those requests to durable `CODEX_SESSION` affinity by default. This affinity MUST apply even when dashboard `sticky_threads_enabled` is disabled, the service MUST continue forwarding the same `prompt_cache_key` upstream unchanged, and the stored affinity MUST expire after the configured freshness window so older keys can rebalance. The freshness window MUST come from dashboard settings so operators can adjust it without restart.
 
@@ -10896,3 +10898,19 @@ SDK parser failure.
 - **WHEN** the bridge settles the turn
 - **THEN** it emits one terminal `response.failed` event
 - **AND** that terminal event includes a stable `response.id`
+
+### Requirement: SSE keepalives are emitted only for idle upstream gaps
+
+The proxy MUST emit a generated SSE keepalive only when the configured keepalive interval elapses without a result from the stream source. A timeout raised by the source itself, including expiry of a model source's total budget, MUST end the stream through the normal source-error path and MUST NOT be treated as an idle gap.
+
+#### Scenario: Source total budget expires mid-stream
+
+- **GIVEN** a source-routed streaming Responses request that has already delivered an event
+- **WHEN** the source raises a timeout because its total budget expired
+- **THEN** the stream ends with that error
+- **AND** no keepalive frame is emitted for it
+
+#### Scenario: Idle gap still receives keepalives
+
+- **WHEN** the source produces nothing for longer than the keepalive interval and has not failed
+- **THEN** the client receives a keepalive frame and the stream continues
