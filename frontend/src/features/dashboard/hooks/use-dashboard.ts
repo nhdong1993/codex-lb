@@ -24,14 +24,21 @@ export function useDashboard(
   const refreshSeconds = useDashboardPreferencesStore((state) => state.refreshSeconds);
   // The default window keeps the existing keys, so other readers of the overview share this cache entry.
   const baseKey = weeklyPace ? ["dashboard", "overview", timeframe] : ["dashboard", "overview", timeframe, "without-weekly-pace"];
-  const queryKey = apiKeyWindow === DEFAULT_API_KEY_USAGE_WINDOW ? baseKey : [...baseKey, "api-key-window", apiKeyWindow];
+  // Today depends on the viewer's zone, so the zone joins its key; the server derives the date on every fetch.
+  const timezone = apiKeyWindow === "today" ? Intl.DateTimeFormat().resolvedOptions().timeZone : undefined;
+  const queryKey =
+    apiKeyWindow === DEFAULT_API_KEY_USAGE_WINDOW
+      ? baseKey
+      : timezone
+        ? [...baseKey, "api-key-window", apiKeyWindow, timezone]
+        : [...baseKey, "api-key-window", apiKeyWindow];
   return useQuery({
     queryKey,
     queryFn: async ({ signal }) => {
       const generation = resetReconciliationGeneration(queryClient);
       return reconcileDashboardQuery(
         queryClient,
-        await getDashboardOverview({ timeframe, weeklyPace, apiKeyWindow }, { signal }),
+        await getDashboardOverview({ timeframe, weeklyPace, apiKeyWindow, timezone }, { signal }),
         generation,
       );
     },
@@ -41,7 +48,9 @@ export function useDashboard(
       if (!previousKey) {
         return undefined;
       }
-      const previousBase = previousKey.at(-2) === "api-key-window" ? previousKey.slice(0, -2) : previousKey;
+      // Today keys carry a timezone after the window, so cut at the marker rather than a fixed length.
+      const windowAt = previousKey.indexOf("api-key-window");
+      const previousBase = windowAt >= 0 ? previousKey.slice(0, windowAt) : previousKey;
       return previousBase.length === baseKey.length && baseKey.every((part, index) => previousBase[index] === part)
         ? previousData
         : undefined;

@@ -1912,6 +1912,8 @@
   "dashboard.overview.apiKeys.title": "사용 중인 API 키",
   "dashboard.overview.apiKeys.window": "API 키 활동 기간",
   "dashboard.overview.apiKeys.emptyWindow": "최근 {{window}} 동안 사용된 API 키가 없습니다",
+  "dashboard.overview.apiKeys.windowToday": "오늘",
+  "dashboard.overview.apiKeys.emptyToday": "오늘 사용된 API 키가 없습니다",
   "dashboard.overview.apiKeys.emptyPreviousWindow": "이전 기간에 사용된 API 키가 없습니다",
   "dashboard.overview.apiKeys.showingTop": "전체 {{total}}개 중 상위 {{shown}}개 표시",
   "dashboard.overview.apiKeys.keyCount": "{{count}}개 키",

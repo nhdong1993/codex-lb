@@ -1912,6 +1912,8 @@
   "dashboard.overview.apiKeys.title": "使用中的 API 密钥",
   "dashboard.overview.apiKeys.window": "API 密钥活跃窗口",
   "dashboard.overview.apiKeys.emptyWindow": "最近 {{window}} 内没有使用中的 API 密钥",
+  "dashboard.overview.apiKeys.windowToday": "今天",
+  "dashboard.overview.apiKeys.emptyToday": "今天没有使用中的 API 密钥",
   "dashboard.overview.apiKeys.emptyPreviousWindow": "上一个时间段内没有使用中的 API 密钥",
   "dashboard.overview.apiKeys.showingTop": "显示前 {{shown}} / 共 {{total}} 个密钥",
   "dashboard.overview.apiKeys.keyCount": "{{count}} 个密钥",

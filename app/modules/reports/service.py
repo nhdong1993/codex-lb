@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from datetime import date, timedelta, timezone
+from zoneinfo import ZoneInfo
 
-from app.core.utils.time import to_utc_naive, utcnow
+from app.core.utils.time import local_midnight_to_utc_naive as _local_midnight_to_utc_naive
+from app.core.utils.time import resolve_timezone as _resolve_timezone
+from app.core.utils.time import utcnow
 from app.modules.reports.repository import (
     MAX_DAILY_REPORT_DAYS,
     MAX_SPEED_REPORT_DAYS,
@@ -199,16 +201,3 @@ def resolve_report_range(
     if (end_date - start_date).days + 1 > MAX_DAILY_REPORT_DAYS:
         raise DailyReportRangeTooLargeError(f"report date range must be {MAX_DAILY_REPORT_DAYS} days or less")
     return start_date, end_date, timezone_info
-
-
-def _resolve_timezone(timezone_name: str | None) -> ZoneInfo | timezone:
-    if not timezone_name:
-        return timezone.utc
-    try:
-        return ZoneInfo(timezone_name)
-    except (ValueError, ZoneInfoNotFoundError):
-        return timezone.utc
-
-
-def _local_midnight_to_utc_naive(value: date, timezone_info: ZoneInfo | timezone) -> datetime:
-    return to_utc_naive(datetime.combine(value, datetime.min.time(), tzinfo=timezone_info))

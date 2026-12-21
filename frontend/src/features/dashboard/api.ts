@@ -46,6 +46,8 @@ export type DashboardOverviewParams = {
   timeframe?: OverviewTimeframe;
   weeklyPace?: boolean;
   apiKeyWindow?: ApiKeyUsageWindow;
+  /** IANA zone whose midnight starts the `today` window; ignored by the server for rolling windows. */
+  timezone?: string;
 };
 
 function appendMany(params: URLSearchParams, key: string, values?: string[]): void {
@@ -67,6 +69,9 @@ export function getDashboardOverview(params: DashboardOverviewParams = {}, optio
   }
   if (params.apiKeyWindow && params.apiKeyWindow !== DEFAULT_API_KEY_USAGE_WINDOW) {
     query.set("apiKeyWindow", params.apiKeyWindow);
+  }
+  if (params.apiKeyWindow === "today" && params.timezone) {
+    query.set("timezone", params.timezone);
   }
   return get(`${DASHBOARD_PATH}/overview?${query.toString()}`, DashboardOverviewSchema, { signal: options?.signal });
 }

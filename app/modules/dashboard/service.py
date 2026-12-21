@@ -6,7 +6,7 @@ from app.core import usage as usage_core
 from app.core.config.settings import get_settings
 from app.core.crypto import TokenEncryptor
 from app.core.usage.types import UsageWindowRow
-from app.core.utils.time import utcnow
+from app.core.utils.time import local_midnight_to_utc_naive, resolve_timezone, utcnow
 from app.db.models import ApiKeyLimit, LimitWindow, UsageHistory
 from app.modules.accounts.mappers import build_account_summaries
 from app.modules.api_keys.schemas import LimitRuleResponse
@@ -99,6 +99,15 @@ API_KEY_USAGE_WINDOW_MINUTES: dict[DashboardApiKeyUsageWindowKey, int] = {
 }
 
 
+def api_key_usage_since(window: DashboardApiKeyUsageWindowKey, now: datetime, timezone_name: str | None) -> datetime:
+    """Start of the key-usage window; ``today`` is the viewer's local midnight (UTC when unresolvable)."""
+    if window != "today":
+        return now - timedelta(minutes=API_KEY_USAGE_WINDOW_MINUTES[window])
+    tz = resolve_timezone(timezone_name)
+    # A calendar day is 23-25 hours across DST, so derive the local date instead of subtracting 24h.
+    return local_midnight_to_utc_naive(now.replace(tzinfo=timezone.utc).astimezone(tz).date(), tz)
+
+
 class DashboardService:
     def __init__(self, repo: DashboardRepository) -> None:
         self._repo = repo
@@ -111,6 +120,7 @@ class DashboardService:
         include_weekly_pace: bool = True,
         include_api_key_usage: bool = False,
         api_key_window: DashboardApiKeyUsageWindowKey = DEFAULT_API_KEY_USAGE_WINDOW,
+        api_key_timezone: str | None = None,
     ) -> DashboardOverviewResponse:
         now = utcnow()
         overview_timeframe = resolve_overview_timeframe(timeframe_key)
@@ -240,7 +250,7 @@ class DashboardService:
 
         api_key_usage: DashboardApiKeyUsageSummary | None = None
         if include_api_key_usage:
-            api_key_since = now - timedelta(minutes=API_KEY_USAGE_WINDOW_MINUTES[api_key_window])
+            api_key_since = api_key_usage_since(api_key_window, now, api_key_timezone)
             used_key_count, key_usage_rows = await self._repo.aggregate_api_key_usage_between(api_key_since, now)
             limits_by_key: dict[str, list[LimitRuleResponse]] = {}
             if key_usage_rows:

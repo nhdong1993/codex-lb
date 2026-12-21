@@ -179,6 +179,80 @@ describe("DashboardOverviewPage", () => {
     expect(screen.queryByRole("button", { name: /Show \+/ })).not.toBeInTheDocument();
   });
 
+  it("offers a translated Today window that sends the browser timezone and labels pending, failed and empty states", async () => {
+    const user = userEvent.setup({ delay: null });
+    const realResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
+    let zone = "Asia/Ho_Chi_Minh";
+    const tzSpy = vi
+      .spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions")
+      .mockImplementation(function (this: Intl.DateTimeFormat) {
+        return { ...realResolvedOptions.call(this), timeZone: zone };
+      });
+    const todayTimezones: Array<string | null> = [];
+    const gate: { release: (() => void) | null } = { release: null };
+    let failToday = false;
+    server.use(
+      http.get("/api/dashboard/overview", async ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        if (params.get("apiKeyWindow") === "today") {
+          todayTimezones.push(params.get("timezone"));
+          await new Promise<void>((resolve) => {
+            gate.release = resolve;
+          });
+          if (failToday) {
+            return HttpResponse.json({ error: { code: "boom", message: "boom" } }, { status: 500 });
+          }
+          return HttpResponse.json(
+            createDashboardOverview({ apiKeyUsage: { window: "today", usedKeyCount: 0, rows: [] } }),
+          );
+        }
+        return HttpResponse.json(
+          createDashboardOverview({
+            apiKeyUsage: {
+              window: "1h",
+              usedKeyCount: 1,
+              rows: [
+                { apiKeyId: "k_1h", name: "one-hour-key", requestCount: 1, errorCount: 0, totalTokens: 10, cachedInputTokens: 0 },
+              ],
+            },
+          }),
+        );
+      }),
+    );
+
+    try {
+      window.history.pushState({}, "", "/dashboard/overview");
+      renderWithProviders(<App />);
+      const section = await screen.findByRole("region", { name: "API keys in use" });
+      const group = within(section).getByRole("group", { name: "API keys activity window" });
+
+      await user.click(within(group).getByRole("button", { name: "Today" }));
+      expect(new URLSearchParams(window.location.search).get("apiKeyWindow")).toBe("today");
+      expect(await within(section).findByText("Showing 1h data · loading Today…")).toBeInTheDocument();
+      await waitFor(() => expect(gate.release).not.toBeNull());
+      act(() => gate.release?.());
+      expect(await within(section).findByText("No API keys used today")).toBeInTheDocument();
+      expect(todayTimezones).toEqual(["Asia/Ho_Chi_Minh"]);
+
+      // A timezone change re-keys Today; the retained Today data is called previous data, never "Today data".
+      zone = "America/New_York";
+      failToday = true;
+      gate.release = null;
+      await user.click(within(group).getByRole("button", { name: "Today" }));
+      expect(await within(section).findByText("Showing previous data · loading Today…")).toBeInTheDocument();
+      await waitFor(() => expect(gate.release).not.toBeNull());
+      act(() => gate.release?.());
+      expect(await within(section).findByText("Showing previous data · Today failed")).toBeInTheDocument();
+      expect(todayTimezones).toEqual(["Asia/Ho_Chi_Minh", "America/New_York"]);
+      expect(section).not.toHaveTextContent(/(Showing|loading) today/);
+
+      await user.click(within(group).getByRole("button", { name: "1h" }));
+      expect(new URLSearchParams(window.location.search).get("apiKeyWindow")).toBeNull();
+    } finally {
+      tzSpy.mockRestore();
+    }
+  });
+
   it("retains same-session overview and keeps the window selector usable when switching to a failing apiKeyWindow", async () => {
     const user = userEvent.setup();
     let fail8h = true;

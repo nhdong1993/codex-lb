@@ -164,7 +164,7 @@ const WeeklyCreditPaceSchema = z.object({
   confidence: z.enum(["high", "medium", "low"]),
 });
 
-export const ApiKeyUsageWindowSchema = z.enum(["30m", "1h", "4h", "8h"]);
+export const ApiKeyUsageWindowSchema = z.enum(["30m", "1h", "4h", "8h", "today"]);
 export type ApiKeyUsageWindow = z.infer<typeof ApiKeyUsageWindowSchema>;
 export const DEFAULT_API_KEY_USAGE_WINDOW: ApiKeyUsageWindow = "1h";
 
