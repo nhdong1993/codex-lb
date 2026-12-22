@@ -1749,11 +1749,15 @@ async def v1_usage(
     api_key: ApiKeyData = Security(validate_usage_api_key),
 ) -> V1UsageResponse | JSONResponse:
     usage_sections = _parse_usage_sections(api_key.usage_sections)
+    hide_upstream_limits = await _hide_upstream_quota_for_api_key_clients(api_key)
     async with get_background_session() as session:
         service = ApiKeysService(ApiKeysRepository(session), usage_repository=UsageRepository(session))
         usage = await service.get_key_usage_summary_for_self(api_key.id)
-        aggregate_limits = await _build_aggregate_credit_limits(session) if "upstream_limits" in usage_sections else {}
-        hide_upstream_limits = await _hide_upstream_quota_for_api_key_clients(api_key)
+        aggregate_limits = (
+            await _build_aggregate_credit_limits(session)
+            if "upstream_limits" in usage_sections and not hide_upstream_limits
+            else {}
+        )
         account_pool_usage = (
             await _build_account_pool_usage(
                 session,
@@ -1768,7 +1772,7 @@ async def v1_usage(
         raise ProxyAuthError("Invalid API key")
 
     own_limits = [_to_v1_usage_limit_response(limit) for limit in usage.limits]
-    upstream_limits = [] if hide_upstream_limits else _ordered_aggregate_limits(aggregate_limits)
+    upstream_limits = _ordered_aggregate_limits(aggregate_limits)
 
     return V1UsageResponse(
         request_count=usage.request_count,
