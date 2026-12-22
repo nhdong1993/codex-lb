@@ -74,6 +74,17 @@ keeps `requires_openai_auth = true` does not activate the actor-authorized path.
 
 ## Failure modes and operations
 
+- Cloudflare closes a proxied request whose origin stays silent for about two
+  minutes, so a slow image used to be generated and charged but never
+  delivered. After 90 seconds a non-streaming request therefore answers HTTP
+  200 and sends spaces until the JSON is ready; JSON parsers skip them. Example:
+  a 140-second image arrives as a few spaces followed by
+  `{"created": ..., "data": [...]}`.
+- A failure after those 90 seconds arrives as HTTP 200 with an `{"error": ...}`
+  body. Clients must check for `error`; the `images_route_complete` log keeps
+  the real status. Failures before that keep their own status code.
+- A client that disconnects during the wait is still charged, because the image
+  is finished upstream.
 - A `requires_openai_auth = false` provider without the marker does not satisfy
   the actor-authorized eligibility path.
 - Provider capability state is initialized for a thread. Start a new Codex
