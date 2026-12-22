@@ -2,6 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
+  LEGACY_REQUEST_LOG_TABLE_PREFERENCES_STORAGE_KEY,
   REQUEST_LOG_TABLE_PREFERENCES_STORAGE_KEY,
   useRequestLogTablePreferences,
 } from "@/features/dashboard/hooks/use-request-log-table-preferences";
@@ -14,6 +15,7 @@ import {
 describe("useRequestLogTablePreferences", () => {
   beforeEach(() => {
     window.localStorage.removeItem(REQUEST_LOG_TABLE_PREFERENCES_STORAGE_KEY);
+    window.localStorage.removeItem(LEGACY_REQUEST_LOG_TABLE_PREFERENCES_STORAGE_KEY);
   });
 
   it("shows every request-log column by default", () => {
@@ -101,6 +103,31 @@ describe("useRequestLogTablePreferences", () => {
 
     expect(result.current.visibleColumns).toEqual(ALL_REQUEST_LOG_COLUMNS);
     expect(result.current.columnWidths).toEqual({});
+  });
+
+  it("upgrades a layout saved before the App and Effort columns without touching it", () => {
+    const legacy = JSON.stringify({ visibleColumns: ["time", "model"], columnWidths: { model: 240 } });
+    window.localStorage.setItem(LEGACY_REQUEST_LOG_TABLE_PREFERENCES_STORAGE_KEY, legacy);
+
+    const { result, unmount } = renderHook(() => useRequestLogTablePreferences());
+    expect(result.current.visibleColumns).toEqual(["time", "app", "model", "effort"]);
+    expect(result.current.columnWidths).toEqual({ model: 240 });
+
+    act(() => {
+      result.current.toggleColumn("effort");
+    });
+    unmount();
+    const reloaded = renderHook(() => useRequestLogTablePreferences());
+    expect(reloaded.result.current.visibleColumns).toEqual(["time", "app", "model"]);
+    // An older build after a rollback still finds the layout it can read.
+    expect(window.localStorage.getItem(LEGACY_REQUEST_LOG_TABLE_PREFERENCES_STORAGE_KEY)).toBe(legacy);
+
+    act(() => {
+      reloaded.result.current.restoreDefaultLayout();
+    });
+    reloaded.unmount();
+    const restored = renderHook(() => useRequestLogTablePreferences());
+    expect(restored.result.current.visibleColumns).toEqual(ALL_REQUEST_LOG_COLUMNS);
   });
 
   it("restores all columns, clears widths, and removes stored customization", () => {

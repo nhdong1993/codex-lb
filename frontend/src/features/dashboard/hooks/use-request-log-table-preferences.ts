@@ -9,6 +9,9 @@ import {
 } from "@/features/dashboard/request-log-columns";
 
 export const REQUEST_LOG_TABLE_PREFERENCES_STORAGE_KEY =
+  "codex-lb-dashboard-request-log-columns:v2";
+/** Layouts saved before the App and Effort columns; read until a new layout is saved, never written. */
+export const LEGACY_REQUEST_LOG_TABLE_PREFERENCES_STORAGE_KEY =
   "codex-lb-dashboard-request-log-columns:v1";
 
 type RequestLogTablePreferences = {
@@ -64,7 +67,9 @@ function loadPreferences(): RequestLogTablePreferences {
   }
 
   try {
-    const stored = window.localStorage.getItem(REQUEST_LOG_TABLE_PREFERENCES_STORAGE_KEY);
+    const current = window.localStorage.getItem(REQUEST_LOG_TABLE_PREFERENCES_STORAGE_KEY);
+    const stored =
+      current ?? window.localStorage.getItem(LEGACY_REQUEST_LOG_TABLE_PREFERENCES_STORAGE_KEY);
     if (!stored) {
       return defaultPreferences();
     }
@@ -80,7 +85,12 @@ function loadPreferences(): RequestLogTablePreferences {
       return defaultPreferences();
     }
     return {
-      visibleColumns,
+      visibleColumns:
+        current === null
+          ? ALL_REQUEST_LOG_COLUMNS.filter(
+              (column) => column === "app" || column === "effort" || visibleColumns.includes(column),
+            )
+          : visibleColumns,
       columnWidths: normalizeColumnWidths(parsed.columnWidths),
     };
   } catch {
@@ -147,6 +157,7 @@ export function useRequestLogTablePreferences() {
     if (typeof window !== "undefined") {
       try {
         window.localStorage.removeItem(REQUEST_LOG_TABLE_PREFERENCES_STORAGE_KEY);
+        window.localStorage.removeItem(LEGACY_REQUEST_LOG_TABLE_PREFERENCES_STORAGE_KEY);
       } catch {
         // Browser storage may be unavailable in private or locked-down sessions.
       }

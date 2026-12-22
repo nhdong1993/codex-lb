@@ -31,6 +31,7 @@ class RequestLogEntry(DashboardModel):
     model_source_kind: str | None = None
     useragent: str | None = None
     useragent_group: str | None = None
+    client_app: str | None = None
     client_ip: str | None = None
     transport: str | None = None
     upstream_transport: str | None = None

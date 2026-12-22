@@ -11,6 +11,7 @@ from app.core.usage.logs import (
     total_tokens_from_log,
 )
 from app.db.models import RequestLog
+from app.modules.request_logs.client_app import classify_client_app
 from app.modules.request_logs.schemas import RequestLogCostBreakdown, RequestLogEntry
 
 RATE_LIMIT_CODES = {"rate_limit_exceeded", "usage_limit_reached"}
@@ -58,6 +59,7 @@ def to_request_log_entry(
         model_source_kind=log.model_source_kind,
         useragent=log.useragent if include_sensitive_metadata else None,
         useragent_group=log.useragent_group,
+        client_app=classify_client_app(log.useragent),
         client_ip=log.client_ip if include_sensitive_metadata else None,
         transport=log.transport,
         upstream_transport=log.upstream_transport,

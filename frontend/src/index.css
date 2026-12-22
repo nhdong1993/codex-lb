@@ -194,6 +194,23 @@
 .animate-delay-225 { animation-delay: 225ms; }
 .animate-delay-300 { animation-delay: 300ms; }
 
+/* Persistent effort: a moving gradient whose every stop keeps white text above 4.5:1. */
+@keyframes effort-persistent {
+  to { background-position: 200% 0; }
+}
+
+.effort-persistent {
+  color: #fff;
+  background: linear-gradient(90deg, #6d28d9, #be185d, #b45309, #be185d, #6d28d9) 0 0 / 200% 100%;
+  box-shadow: 0 0 8px rgb(190 24 93 / 0.45);
+  animation: effort-persistent 4s linear infinite;
+}
+
+.effort-persistent::before {
+  content: "\221E";
+  content: "\221E" / "";
+}
+
 .press-scale {
   transition: transform 0.12s ease;
 }
@@ -244,7 +261,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-fade-in-up {
+  .animate-fade-in-up,
+  .effort-persistent {
     animation: none;
   }
   .animate-delay-75, .animate-delay-150, .animate-delay-225, .animate-delay-300 {

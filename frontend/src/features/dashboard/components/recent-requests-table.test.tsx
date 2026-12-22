@@ -23,6 +23,7 @@ const NULL_FAILURE_METADATA = {
 const NULL_USERAGENT_METADATA = {
   useragent: null,
   useragentGroup: null,
+  clientApp: null,
   clientIp: null,
 };
 
@@ -128,6 +129,117 @@ describe("RecentRequestsTable", () => {
     expect(screen.getAllByRole("columnheader")).toHaveLength(ALL_REQUEST_LOG_COLUMNS.length);
     expect(screen.getByText("Layout Key")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "View Details" })).toBeInTheDocument();
+  });
+
+  it("tags each request with its calling app and effort in distinct colours", () => {
+    const apps = [
+      ["codex_app", "Codex App"],
+      ["codex_mobile", "Codex Mobile"],
+      ["codex_tui", "Codex TUI"],
+      ["codex_cli", "Codex CLI"],
+      ["codex_exec", "Codex Exec"],
+      ["codex_vscode", "Codex VS Code"],
+      ["codex_antigravity", "Codex Antigravity"],
+      ["orca", "Orca"],
+      ["pi_windows", "Pi Windows"],
+      ["claude_code", "Claude Code"],
+      ["opencode", "OpenCode"],
+      ["browser", "Browser"],
+      ["api_client", "API client"],
+      ["other", "Other"],
+    ] as const;
+    const efforts = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent", "minimal"];
+    render(
+      <RecentRequestsTable
+        {...PAGINATION_PROPS}
+        accounts={[]}
+        requests={apps.map(([clientApp], index) => ({
+          ...LAYOUT_REQUEST,
+          requestId: `req-${clientApp}`,
+          clientApp,
+          reasoningEffort: efforts[index] ?? null,
+        }))}
+        visibleColumns={["app", "model", "effort"]}
+      />,
+    );
+
+    const appClasses = apps.map(([, label]) => screen.getByTitle(label).className);
+    expect(new Set(appClasses).size).toBe(apps.length);
+    const effortClasses = efforts.map((effort) => screen.getByTitle(effort).className);
+    expect(new Set(effortClasses).size).toBe(efforts.length);
+    expect(screen.getAllByText("gpt-5.1")).toHaveLength(apps.length);
+  });
+
+  it("gives every Pi platform the same colour and leaves missing tags blank", () => {
+    render(
+      <RecentRequestsTable
+        {...PAGINATION_PROPS}
+        accounts={[]}
+        requests={["pi", "pi_windows", "pi_macos", "pi_linux", null].map((clientApp) => ({
+          ...LAYOUT_REQUEST,
+          requestId: `req-${clientApp}`,
+          clientApp,
+        }))}
+        visibleColumns={["app", "effort"]}
+      />,
+    );
+
+    const classes = ["Pi", "Pi Windows", "Pi macOS", "Pi Linux"].map((label) => screen.getByTitle(label).className);
+    expect(new Set(classes).size).toBe(1);
+    // Five rows without an effort and one without an app.
+    expect(screen.getAllByText("--")).toHaveLength(6);
+  });
+
+  it("shows any provider-defined effort as a neutral tag with its full name on hover", () => {
+    const efforts = ["minimal", "provider-specific", "constructor", "__proto__"];
+    render(
+      <RecentRequestsTable
+        {...PAGINATION_PROPS}
+        accounts={[]}
+        requests={efforts.map((reasoningEffort) => ({
+          ...LAYOUT_REQUEST,
+          requestId: `req-${reasoningEffort}`,
+          reasoningEffort,
+        }))}
+        visibleColumns={["effort"]}
+      />,
+    );
+
+    const classes = efforts.map((effort) => screen.getByTitle(effort).className);
+    expect(new Set(classes).size).toBe(1);
+    expect(classes[0]).toContain("bg-zinc-500/12");
+  });
+
+  it("highlights persistent mode, which Codex sends as disabled", () => {
+    render(
+      <RecentRequestsTable
+        {...PAGINATION_PROPS}
+        accounts={[]}
+        requests={["disabled", "persistent"].map((reasoningEffort) => ({
+          ...LAYOUT_REQUEST,
+          requestId: `req-${reasoningEffort}`,
+          reasoningEffort,
+        }))}
+        visibleColumns={["effort"]}
+      />,
+    );
+
+    expect(screen.getAllByText("persistent")).toHaveLength(2);
+    expect(screen.queryByText("disabled")).not.toBeInTheDocument();
+    expect(screen.getByTitle("persistent (sent as disabled)")).toHaveClass("effort-persistent");
+    expect(screen.getByTitle("persistent")).toHaveClass("effort-persistent");
+  });
+
+  it("keeps the effort next to the model in the request details", () => {
+    render(
+      <RecentRequestsTable
+        {...PAGINATION_PROPS}
+        accounts={[]}
+        requests={[{ ...LAYOUT_REQUEST, reasoningEffort: "high" }]}
+      />,
+    );
+
+    expect(within(openRequestDetails()).getByText("gpt-5.1 (high)")).toBeInTheDocument();
   });
 
   it("renders only selected headers and matching row cells", () => {
@@ -316,7 +428,8 @@ describe("RecentRequestsTable", () => {
     expect(screen.getByText("Primary Account")).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "Plus" })).toBeInTheDocument();
     expect(screen.getByText("Key Alpha")).toBeInTheDocument();
-    expect(screen.getByText("gpt-5.1 (high, default)")).toBeInTheDocument();
+    expect(screen.getByText("gpt-5.1 (default)")).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "high" })).toBeInTheDocument();
     expect(screen.getByText("Requested priority")).toBeInTheDocument();
     expect(screen.getByText("WS")).toBeInTheDocument();
     expect(screen.getByText("Up Auto")).toBeInTheDocument();
@@ -610,6 +723,7 @@ describe("RecentRequestsTable", () => {
             actualServiceTier: null,
             transport: "http",
             ...NULL_USERAGENT_METADATA,
+            clientApp: "codex_tui",
             status: "ok",
             errorCode: null,
             errorMessage: null,
@@ -619,7 +733,7 @@ describe("RecentRequestsTable", () => {
             outputTokens: 200,
             outputTokensRaw: null,
             cachedInputTokens: 0,
-            reasoningEffort: null,
+            reasoningEffort: "high",
             costUsd: 0,
             costBreakdown: null,
             latencyMs: 1000,
@@ -706,6 +820,7 @@ describe("RecentRequestsTable", () => {
             transport: "http",
             useragent: null,
             useragentGroup: "codex-cli",
+            clientApp: null,
             clientIp: null,
             status: "ok",
             errorCode: null,
@@ -992,6 +1107,7 @@ describe("RecentRequestsTable", () => {
             transport: "http",
             useragent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36",
             useragentGroup: "Mozilla",
+            clientApp: null,
             clientIp: "203.0.113.7",
             status: "ok",
             errorCode: null,
@@ -1055,6 +1171,7 @@ describe("RecentRequestsTable", () => {
             transport: "http",
             useragent: null,
             useragentGroup: null,
+            clientApp: null,
             clientIp: null,
             status: "ok",
             errorCode: null,
@@ -1278,6 +1395,7 @@ describe("RecentRequestsTable", () => {
             transport: "http",
             useragent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36",
             useragentGroup: "Mozilla",
+            clientApp: null,
             clientIp: "203.0.113.7",
             status: "ok",
             errorCode: null,
@@ -1339,6 +1457,7 @@ describe("RecentRequestsTable", () => {
             transport: "http",
             useragent: null,
             useragentGroup: null,
+            clientApp: null,
             clientIp: null,
             status: "ok",
             errorCode: null,
@@ -1396,6 +1515,7 @@ describe("RecentRequestsTable", () => {
             transport: "http",
             useragent: null,
             useragentGroup: null,
+            clientApp: null,
             clientIp: null,
             status: "ok",
             errorCode: null,
@@ -1451,6 +1571,7 @@ describe("RecentRequestsTable", () => {
             transport: "http",
             useragent: null,
             useragentGroup: null,
+            clientApp: null,
             clientIp: "10.0.0.1",
             conversationId: "conv_dialog_close_test",
             status: "ok",
@@ -1505,6 +1626,7 @@ describe("RecentRequestsTable", () => {
             transport: "http",
             useragent: null,
             useragentGroup: null,
+            clientApp: null,
             clientIp: null,
             conversationId: "conv_plain_text_render",
             status: "ok",
@@ -1562,6 +1684,7 @@ describe("RecentRequestsTable", () => {
             transport: "http",
             useragent: null,
             useragentGroup: null,
+            clientApp: null,
             clientIp: null,
             conversationId: longId,
             status: "ok",
@@ -1614,6 +1737,7 @@ describe("RecentRequestsTable", () => {
             transport: "http",
             useragent: null,
             useragentGroup: null,
+            clientApp: null,
             clientIp: null,
             conversationId: longId,
             status: "ok",
