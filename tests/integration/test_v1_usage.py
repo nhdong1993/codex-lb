@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 
+import app.modules.proxy.api as proxy_api_module
 from app.core.utils.time import utcnow
 from app.db.models import Account, AccountStatus, ApiKeyLimit, LimitType, LimitWindow, UsageHistory
 from app.db.session import SessionLocal
@@ -494,7 +496,7 @@ async def test_v1_usage_returns_aggregate_credit_limits_when_upstream_usage_exis
 
 
 @pytest.mark.asyncio
-async def test_v1_usage_hides_upstream_limits_for_api_key_clients_when_setting_enabled(async_client):
+async def test_v1_usage_hides_upstream_limits_for_api_key_clients_when_setting_enabled(async_client, monkeypatch):
     _, plain_key = await _create_api_key(name="hidden-upstream-aggregate")
     now = utcnow()
     await _seed_upstream_usage(now=now)
@@ -505,6 +507,10 @@ async def test_v1_usage_hides_upstream_limits_for_api_key_clients_when_setting_e
     )
     assert settings.status_code == 200
 
+    # The aggregate reads every account, so a hidden section must not compute it.
+    build_aggregate = AsyncMock(return_value={})
+    monkeypatch.setattr(proxy_api_module, "_build_aggregate_credit_limits", build_aggregate)
+
     response = await async_client.get("/v1/usage", headers={"Authorization": f"Bearer {plain_key}"})
 
     assert response.status_code == 200
@@ -512,6 +518,7 @@ async def test_v1_usage_hides_upstream_limits_for_api_key_clients_when_setting_e
     assert payload["limits"] == []
     assert payload["upstream_limits"] == []
     assert payload["account_pool_usage"] is None
+    build_aggregate.assert_not_awaited()
 
 
 @pytest.mark.asyncio
