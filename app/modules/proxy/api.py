@@ -44,6 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.convertors import Convertor, register_url_convertor
 from starlette.datastructures import Headers
 from starlette.requests import HTTPConnection
+from starlette.types import Receive, Scope, Send
 from starlette.websockets import WebSocketState
 
 from app.core import shutdown as shutdown_state
@@ -326,6 +327,8 @@ from app.modules.proxy.images_observability import (
     IMAGE_ROUTE_MODEL_STATE,
     IMAGE_ROUTE_STARTED_AT_STATE,
     IMAGE_ROUTE_STREAM_STATE,
+    ImageRoute,
+    image_route_elapsed_seconds,
     record_images_route_observability,
 )
 from app.modules.proxy.replay_safety import (
@@ -775,6 +778,8 @@ class _CapacityStartupReadyEvent(asyncio.Event):
 
 
 _OPPORTUNISTIC_RETRY_AFTER_SECONDS = 60
+# Cloudflare drops a request whose origin stays silent for about two minutes.
+_IMAGE_SILENT_WAIT_SECONDS = 90.0
 
 # OpenAI error ``type`` -> HTTP status for the /v1/images/* non-streaming
 # error path. The /v1/responses path has its own ``_status_for_error``
@@ -3887,141 +3892,17 @@ async def _proxy_images_generation_request(
         require_paid_plan=True,
     )
 
-    # ``images_service`` populates ``response_id`` once the upstream stream
-    # surfaces the Responses id, so we can rewrite the request log's model
-    # column from the internal host model to the public ``gpt-image-*``
-    # value the client actually requested.
-    captured: dict[str, object] = {}
-
-    # Prime the upstream stream so that errors raised before the first
-    # chunk (e.g. exhausted retries propagating a ProxyResponseError) are
-    # surfaced as structured OpenAI error envelopes instead of broken /
-    # truncated SSE streams. ``_prime_upstream_stream`` returns either
-    # ``(primed_iterator, None)`` on success or ``(None, error_response)``
-    # when the upstream raised before yielding anything.
-    primed_upstream, prime_error = await _prime_upstream_stream(
+    return await _image_response_with_keepalive(
         request,
         upstream,
-        rate_limit_headers,
-        on_error=lambda: _release_reservation(reservation),
-    )
-    if prime_error is not None:
-        record_images_route_observability(
-            route=route,
-            model=public_model,
-            stream=stream_requested,
-            status=prime_error.status_code,
-            outcome="upstream_error",
-            started_at=started_at,
-        )
-        return prime_error
-    assert primed_upstream is not None
-
-    if payload.stream:
-        translated = images_service_module.translate_responses_stream_to_images_stream(
-            primed_upstream, captured=captured
-        )
-
-        async def _stream_with_log_rewrite() -> AsyncIterator[bytes]:
-            try:
-                async for chunk in translated:
-                    yield chunk.encode("utf-8") if isinstance(chunk, str) else chunk
-            except ProxyResponseError:
-                captured["image_stream_outcome"] = "upstream_error"
-                raise
-            finally:
-                # Run the request-log model rewrite even when the stream
-                # is cancelled mid-flight (e.g. client disconnect). Without
-                # this, an interrupted SSE response would leave the
-                # request_logs row pinned to the internal host model.
-                await _record_image_usage(context.service, api_key, reservation, model=public_model, captured=captured)
-                stream_outcome = captured.get("image_stream_outcome")
-                if not isinstance(stream_outcome, str):
-                    stream_outcome = "stream_closed"
-                record_images_route_observability(
-                    route=route,
-                    model=public_model,
-                    stream=True,
-                    status=200,
-                    outcome=stream_outcome,
-                    started_at=started_at,
-                )
-
-        return StreamingResponse(
-            _stream_with_log_rewrite(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", **rate_limit_headers},
-        )
-
-    try:
-        response_payload, error_envelope = await images_service_module.collect_responses_stream_for_images(
-            primed_upstream,
-            captured=captured,
-        )
-    except ProxyResponseError as exc:
-        record_images_route_observability(
-            route=route,
-            model=public_model,
-            stream=False,
-            status=exc.status_code,
-            outcome="upstream_error",
-            started_at=started_at,
-        )
-        return _logged_error_json_response(
-            request,
-            exc.status_code,
-            exc.payload,
-            headers=rate_limit_headers,
-        )
-    finally:
-        # Also on cancellation: the image may already exist by then.
-        await _record_image_usage(context.service, api_key, reservation, model=public_model, captured=captured)
-
-    if error_envelope is not None:
-        error_status = _status_for_image_error_envelope(error_envelope)
-        record_images_route_observability(
-            route=route,
-            model=public_model,
-            stream=False,
-            status=error_status,
-            outcome="image_error",
-            started_at=started_at,
-        )
-        return _logged_error_json_response(
-            request,
-            error_status,
-            error_envelope,
-            headers=rate_limit_headers,
-        )
-    assert response_payload is not None
-    images_result = images_service_module.images_response_from_responses(response_payload)
-    if not isinstance(images_result, V1ImageResponse):
-        image_status = _status_for_image_error_envelope(images_result)
-        record_images_route_observability(
-            route=route,
-            model=public_model,
-            stream=False,
-            status=image_status,
-            outcome="image_error",
-            started_at=started_at,
-        )
-        return _logged_error_json_response(
-            request,
-            image_status,
-            images_result,
-            headers=rate_limit_headers,
-        )
-    record_images_route_observability(
+        context=context,
+        api_key=api_key,
+        reservation=reservation,
         route=route,
-        model=public_model,
-        stream=False,
-        status=200,
-        outcome="success",
+        public_model=public_model,
+        stream=stream_requested,
         started_at=started_at,
-    )
-    return JSONResponse(
-        content=images_result.model_dump(mode="json", exclude_none=True),
-        headers=rate_limit_headers,
+        rate_limit_headers=rate_limit_headers,
     )
 
 
@@ -4163,8 +4044,47 @@ async def _proxy_images_edit_request(
         require_paid_plan=True,
     )
 
+    return await _image_response_with_keepalive(
+        request,
+        upstream,
+        context=context,
+        api_key=api_key,
+        reservation=reservation,
+        route=route,
+        public_model=public_model,
+        stream=stream_requested,
+        started_at=started_at,
+        rate_limit_headers=rate_limit_headers,
+    )
+
+
+async def _images_upstream_response(
+    request: Request,
+    upstream: AsyncIterator[str],
+    *,
+    context: ProxyContext,
+    api_key: ApiKeyData | None,
+    reservation: ApiKeyUsageReservationData | None,
+    route: ImageRoute,
+    public_model: str,
+    stream: bool,
+    started_at: float,
+    rate_limit_headers: Mapping[str, str],
+) -> Response:
+    """Turn the internal Responses stream of an image request into the public
+    response and settle its reservation. Shared by both image routes."""
+    # ``images_service`` populates ``response_id`` once the upstream stream
+    # surfaces the Responses id, so we can rewrite the request log's model
+    # column from the internal host model to the public ``gpt-image-*``
+    # value the client actually requested.
     captured: dict[str, object] = {}
 
+    # Prime the upstream stream so that errors raised before the first
+    # chunk (e.g. exhausted retries propagating a ProxyResponseError) are
+    # surfaced as structured OpenAI error envelopes instead of broken /
+    # truncated SSE streams. ``_prime_upstream_stream`` returns either
+    # ``(primed_iterator, None)`` on success or ``(None, error_response)``
+    # when the upstream raised before yielding anything.
     primed_upstream, prime_error = await _prime_upstream_stream(
         request,
         upstream,
@@ -4175,7 +4095,7 @@ async def _proxy_images_edit_request(
         record_images_route_observability(
             route=route,
             model=public_model,
-            stream=stream_requested,
+            stream=stream,
             status=prime_error.status_code,
             outcome="upstream_error",
             started_at=started_at,
@@ -4183,14 +4103,18 @@ async def _proxy_images_edit_request(
         return prime_error
     assert primed_upstream is not None
 
-    if payload.stream:
+    if stream:
         translated = images_service_module.translate_responses_stream_to_images_stream(
-            primed_upstream, captured=captured, is_edit=True
+            primed_upstream, captured=captured, is_edit=route == "edits"
         )
 
         async def _stream_with_log_rewrite() -> AsyncIterator[bytes]:
             try:
-                async for chunk in translated:
+                async for chunk in inject_sse_keepalives(
+                    translated,
+                    with_dashboard_overrides(get_settings()).sse_keepalive_interval_seconds,
+                    on_keepalive=lambda: _record_stream_keepalive("images"),
+                ):
                     yield chunk.encode("utf-8") if isinstance(chunk, str) else chunk
             except ProxyResponseError:
                 captured["image_stream_outcome"] = "upstream_error"
@@ -4225,6 +4149,12 @@ async def _proxy_images_edit_request(
             captured=captured,
         )
     except ProxyResponseError as exc:
+        response = _logged_error_json_response(
+            request,
+            exc.status_code,
+            exc.payload,
+            headers=rate_limit_headers,
+        )
         record_images_route_observability(
             route=route,
             model=public_model,
@@ -4233,18 +4163,19 @@ async def _proxy_images_edit_request(
             outcome="upstream_error",
             started_at=started_at,
         )
-        return _logged_error_json_response(
-            request,
-            exc.status_code,
-            exc.payload,
-            headers=rate_limit_headers,
-        )
+        return response
     finally:
         # Also on cancellation: the image may already exist by then.
         await _record_image_usage(context.service, api_key, reservation, model=public_model, captured=captured)
 
     if error_envelope is not None:
         error_status = _status_for_image_error_envelope(error_envelope)
+        response = _logged_error_json_response(
+            request,
+            error_status,
+            error_envelope,
+            headers=rate_limit_headers,
+        )
         record_images_route_observability(
             route=route,
             model=public_model,
@@ -4253,16 +4184,17 @@ async def _proxy_images_edit_request(
             outcome="image_error",
             started_at=started_at,
         )
-        return _logged_error_json_response(
-            request,
-            error_status,
-            error_envelope,
-            headers=rate_limit_headers,
-        )
+        return response
     assert response_payload is not None
     images_result = images_service_module.images_response_from_responses(response_payload)
     if not isinstance(images_result, V1ImageResponse):
         image_status = _status_for_image_error_envelope(images_result)
+        response = _logged_error_json_response(
+            request,
+            image_status,
+            images_result,
+            headers=rate_limit_headers,
+        )
         record_images_route_observability(
             route=route,
             model=public_model,
@@ -4271,12 +4203,11 @@ async def _proxy_images_edit_request(
             outcome="image_error",
             started_at=started_at,
         )
-        return _logged_error_json_response(
-            request,
-            image_status,
-            images_result,
-            headers=rate_limit_headers,
-        )
+        return response
+    response = JSONResponse(
+        content=images_result.model_dump(mode="json", exclude_none=True),
+        headers=rate_limit_headers,
+    )
     record_images_route_observability(
         route=route,
         model=public_model,
@@ -4285,9 +4216,118 @@ async def _proxy_images_edit_request(
         outcome="success",
         started_at=started_at,
     )
-    return JSONResponse(
-        content=images_result.model_dump(mode="json", exclude_none=True),
-        headers=rate_limit_headers,
+    return response
+
+
+def _image_silent_wait_remaining(started_at: float) -> float:
+    return max(_IMAGE_SILENT_WAIT_SECONDS - image_route_elapsed_seconds(started_at), 0.0)
+
+
+async def _cancel_image_work(work: asyncio.Task[Response]) -> None:
+    """Cancel ``work`` and wait until it has settled its reservation."""
+    work.cancel()
+    try:
+        await _shared_await_task_deferring_cancellation(work)
+    except (asyncio.CancelledError, Exception):
+        pass
+
+
+class _ImageKeepaliveResponse(StreamingResponse):
+    """Owns ``work``: a departed client lets it finish and settle, a cancelled
+    request cancels it; neither returns while it is still running."""
+
+    def __init__(
+        self,
+        content: AsyncIterator[bytes],
+        *,
+        work: asyncio.Task[Response],
+        scheduler: Scheduler,
+        headers: Mapping[str, str],
+    ) -> None:
+        super().__init__(content, media_type="application/json", headers=headers)
+        self._work = work
+        self._scheduler = scheduler
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            try:
+                await super().__call__(scope, receive, send)
+            except Exception:
+                await self._scheduler.wait({self._work})
+                raise
+            await self._scheduler.wait({self._work})
+        except asyncio.CancelledError:
+            await _cancel_image_work(self._work)
+            raise
+
+
+async def _image_response_with_keepalive(
+    request: Request,
+    upstream: AsyncIterator[str],
+    *,
+    context: ProxyContext,
+    api_key: ApiKeyData | None,
+    reservation: ApiKeyUsageReservationData | None,
+    route: ImageRoute,
+    public_model: str,
+    stream: bool,
+    started_at: float,
+    rate_limit_headers: Mapping[str, str],
+) -> Response:
+    """Return the image response unchanged when it streams or is ready in time.
+    Otherwise commit HTTP 200 and send JSON whitespace until its body is ready."""
+    response = _images_upstream_response(
+        request,
+        upstream,
+        context=context,
+        api_key=api_key,
+        reservation=reservation,
+        route=route,
+        public_model=public_model,
+        stream=stream,
+        started_at=started_at,
+        rate_limit_headers=rate_limit_headers,
+    )
+    if stream:
+        return await response
+    scheduler = scheduler_for(context.service)
+    interval = with_dashboard_overrides(get_settings()).sse_keepalive_interval_seconds
+    remaining = _image_silent_wait_remaining(getattr(request.state, IMAGE_ROUTE_STARTED_AT_STATE, started_at))
+    work = scheduler.create_task(response, name="proxy-image-response")
+    if remaining > 0:
+        try:
+            await scheduler.wait({work}, timeout=remaining)
+        except asyncio.CancelledError:
+            await _cancel_image_work(work)
+            raise
+        if work.done():
+            return work.result()
+
+    async def body() -> AsyncIterator[bytes]:
+        yield b" "
+        while (await scheduler.wait({work}, timeout=interval or None))[1]:
+            yield b" "
+        try:
+            content = work.result().body
+        except (asyncio.CancelledError, Exception):  # upstream can also end by cancelling the work
+            logger.exception("Image request failed after its response was committed")
+            record_images_route_observability(
+                route=route,
+                model=public_model,
+                stream=False,
+                status=500,
+                outcome="server_error",
+                started_at=started_at,
+            )
+            error = openai_error("server_error", "Internal server error", error_type="server_error")
+            content = JSONResponse(error).body
+        yield bytes(content)
+
+    return _ImageKeepaliveResponse(
+        body(),
+        work=work,
+        scheduler=scheduler,
+        headers={"Cache-Control": "no-cache, no-transform", **rate_limit_headers},
     )
 
 

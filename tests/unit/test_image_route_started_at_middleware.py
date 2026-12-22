@@ -27,6 +27,8 @@ _IMAGE_PATHS = (
     "/v1/images/edits",
     "/backend-api/codex/images/generations",
     "/backend-api/codex/images/edits",
+    "/backend-api/codex/v1/images/generations",
+    "/backend-api/codex/v1/images/edits",
 )
 
 
