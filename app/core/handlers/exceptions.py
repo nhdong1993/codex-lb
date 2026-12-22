@@ -112,6 +112,9 @@ _IMAGE_ROUTE_PATHS: dict[str, ImageRoute] = {
     "/backend-api/codex/images/generations": "generations",
     "/v1/images/edits": "edits",
     "/backend-api/codex/images/edits": "edits",
+    # The ingress stamp runs before the duplicated /v1/ prefix is collapsed.
+    "/backend-api/codex/v1/images/generations": "generations",
+    "/backend-api/codex/v1/images/edits": "edits",
 }
 _CODEX_JSON_IMAGE_EDIT_PATH = "/backend-api/codex/images/edits"
 

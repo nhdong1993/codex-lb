@@ -27,6 +27,10 @@ def _bounded_model_label(model: str | None) -> str:
     return "invalid"
 
 
+def image_route_elapsed_seconds(started_at: float) -> float:
+    return max(time.perf_counter() - started_at, 0.0)
+
+
 def record_images_route_observability(
     *,
     route: ImageRoute,
@@ -36,7 +40,7 @@ def record_images_route_observability(
     outcome: str,
     started_at: float,
 ) -> None:
-    duration_seconds = max(time.perf_counter() - started_at, 0.0)
+    duration_seconds = image_route_elapsed_seconds(started_at)
     model_label = _bounded_model_label(model)
     status_label = str(status)
     stream_label = "true" if stream else "false"

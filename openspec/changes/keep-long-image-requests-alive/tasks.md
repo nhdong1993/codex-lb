@@ -1,0 +1,4 @@
+- [x] Add regression tests for slow success, slow errors, client disconnect, forced cancellation, and SSE keepalives.
+- [x] Share the upstream-to-response tail between the generation and edit routes.
+- [x] Keep slow JSON responses and silent image SSE streams alive.
+- [x] Record the behavior in the capability context.

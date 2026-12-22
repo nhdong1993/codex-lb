@@ -2438,3 +2438,296 @@ async def test_image_routes_handoff_captured_usage_exactly_once(
     assert handoff["input_tokens"] == 3
     assert handoff["output_tokens"] == 4
     assert handoff["cached_input_tokens"] is None
+
+
+async def _create_limited_image_key(async_client) -> dict[str, Any]:
+    await _enable_api_key_auth(async_client)
+    created = await async_client.post(
+        "/api/api-keys/",
+        json={
+            "name": "images-slow",
+            "limits": [{"limitType": "total_tokens", "limitWindow": "weekly", "maxValue": 1_000_000}],
+        },
+    )
+    assert created.status_code == 200, created.text
+    return created.json()
+
+
+async def _image_reservation_statuses(async_client, key_id: str) -> list[str]:
+    assert await async_client._transport.app.state.proxy_service.drain_persistence_tasks(timeout_seconds=5)
+    async with SessionLocal() as session:
+        statuses = await session.scalars(
+            select(ApiKeyUsageReservation.status).where(ApiKeyUsageReservation.api_key_id == key_id)
+        )
+        return list(statuses.all())
+
+
+def _set_image_keepalive(monkeypatch, *, interval: float, budget: float = 0.05) -> None:
+    monkeypatch.setattr(proxy_api_module, "_IMAGE_SILENT_WAIT_SECONDS", budget)
+    settings = proxy_api_module.get_settings().model_copy(update={"sse_keepalive_interval_seconds": interval})
+    monkeypatch.setattr(proxy_api_module, "get_settings", lambda: settings)
+
+
+def _slow_image_stream(*, delay: float = 0.3, failure: BaseException | None = None):
+    async def stream(self, *args, **kwargs):
+        del self, args, kwargs
+        await asyncio.sleep(delay)
+        if failure is not None:
+            raise failure
+        yield _image_done_event()
+        yield _image_completed_event("")
+
+    return stream
+
+
+@pytest.mark.parametrize(("elapsed", "remaining"), [(89.0, 1.0), (90.0, 0.0), (91.0, 0.0)])
+def test_image_wait_budget(monkeypatch, elapsed, remaining):
+    monkeypatch.setattr(proxy_api_module, "image_route_elapsed_seconds", lambda started_at: elapsed)
+    assert proxy_api_module._image_silent_wait_remaining(0.0) == remaining
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["generations", "edits"])
+async def test_slow_image_sends_whitespace(async_client, monkeypatch, route):
+    key = await _create_limited_image_key(async_client)
+    _set_image_keepalive(monkeypatch, interval=0.01)
+    monkeypatch.setattr(proxy_module.ProxyService, "stream_responses", _slow_image_stream())
+
+    async def rate_limit_headers(*args, **kwargs):
+        del args, kwargs
+        return {"x-test-rate-limit": "7"}
+
+    monkeypatch.setattr(proxy_api_module, "_rate_limit_headers_for_request", rate_limit_headers)
+
+    response = await _post_image_request(async_client, route, headers={"Authorization": f"Bearer {key['key']}"})
+
+    assert response.status_code == 200
+    assert response.content.startswith(b"  ")
+    assert response.json()["data"][0]["b64_json"] == "B64"
+    assert "content-length" not in response.headers
+    assert response.headers["content-type"] == "application/json"
+    assert response.headers["x-test-rate-limit"] == "7"
+    assert await _image_reservation_statuses(async_client, key["id"]) == ["finalized"]
+
+
+@pytest.mark.asyncio
+async def test_slow_image_zero_interval_sends_one_space(async_client, monkeypatch):
+    _set_image_keepalive(monkeypatch, interval=0)
+    monkeypatch.setattr(proxy_module.ProxyService, "stream_responses", _slow_image_stream())
+
+    response = await _post_image_request(async_client, "generations")
+
+    assert response.content.startswith(b" {")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/v1/images/generations", "/backend-api/codex/v1/images/generations"])
+async def test_slow_image_budget_starts_at_ingress(async_client, monkeypatch, path):
+    """Time spent before the handler counts, so even an immediate result is sent as a slow one."""
+    _set_image_keepalive(monkeypatch, interval=0.01, budget=0.1)
+    monkeypatch.setattr(proxy_module.ProxyService, "stream_responses", _slow_image_stream(delay=0))
+
+    async def slow_body():
+        await asyncio.sleep(0.2)
+        yield json.dumps({"model": "gpt-image-2", "prompt": "x"}).encode()
+
+    response = await async_client.post(path, content=slow_body(), headers={"content-type": "application/json"})
+
+    assert response.status_code == 200
+    assert response.content.startswith(b" ")
+    assert response.json()["data"][0]["b64_json"] == "B64"
+
+
+@pytest.mark.asyncio
+async def test_slow_image_unserializable_result_records_one_outcome(async_client, monkeypatch, caplog):
+    _set_image_keepalive(monkeypatch, interval=0.01, budget=0)
+
+    async def stream(self, *args, **kwargs):
+        del self, args, kwargs
+        yield _sse(
+            {
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": {
+                    "type": "image_generation_call",
+                    "id": "ig",
+                    "status": "completed",
+                    "result": "B64",
+                    "revised_prompt": "\ud83d",
+                },
+            }
+        )
+        yield _image_completed_event("")
+
+    monkeypatch.setattr(proxy_module.ProxyService, "stream_responses", stream)
+
+    with caplog.at_level(logging.INFO):
+        response = await _post_image_request(async_client, "generations")
+
+    assert response.json()["error"]["code"] == "server_error"
+    completions = [r.getMessage() for r in caplog.records if "images_route_complete" in r.getMessage()]
+    assert len(completions) == 1
+    assert "status=500 " in completions[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "status", "code"),
+    [
+        (
+            proxy_module.ProxyResponseError(429, {"error": {"code": "usage_limit_reached", "message": "limit"}}),
+            429,
+            "usage_limit_reached",
+        ),
+        (RuntimeError("secret detail"), 500, "server_error"),
+        # Upstream work can end cancelled while the client is still connected.
+        (asyncio.CancelledError(), 500, "server_error"),
+    ],
+)
+async def test_slow_image_late_error_uses_envelope(async_client, monkeypatch, caplog, failure, status, code):
+    key = await _create_limited_image_key(async_client)
+    _set_image_keepalive(monkeypatch, interval=0.01)
+    monkeypatch.setattr(proxy_module.ProxyService, "stream_responses", _slow_image_stream(failure=failure))
+
+    with caplog.at_level(logging.INFO):
+        response = await _post_image_request(
+            async_client, "generations", headers={"Authorization": f"Bearer {key['key']}"}
+        )
+
+    assert response.status_code == 200
+    assert response.content.startswith(b" ")
+    assert response.json()["error"]["code"] == code
+    assert "secret detail" not in response.text
+    completions = [r.getMessage() for r in caplog.records if "images_route_complete" in r.getMessage()]
+    assert len(completions) == 1
+    assert f"status={status} " in completions[0]
+    assert await _image_reservation_statuses(async_client, key["id"]) == ["released"]
+
+
+async def _run_image_asgi(async_client, key: str, *, receive, send) -> None:
+    """Drive one generation request through the ASGI app with a caller-controlled transport."""
+    body = json.dumps({"model": "gpt-image-2", "prompt": "x"}).encode()
+    pending = [{"type": "http.request", "body": body, "more_body": False}]
+
+    async def receive_body():
+        return pending.pop() if pending else await receive()
+
+    await async_client._transport.app(
+        {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/v1/images/generations",
+            "raw_path": b"/v1/images/generations",
+            "query_string": b"",
+            "root_path": "",
+            "headers": [
+                (b"host", b"testserver"),
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode()),
+                (b"authorization", f"Bearer {key}".encode()),
+            ],
+            "client": ("127.0.0.1", 1234),
+            "server": ("testserver", 80),
+        },
+        receive_body,
+        send,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("departure", ["before_body", "during_body", "write_error"])
+async def test_slow_image_disconnect_finishes_and_settles(async_client, monkeypatch, departure):
+    key = await _create_limited_image_key(async_client)
+    _set_image_keepalive(monkeypatch, interval=0.01)
+    monkeypatch.setattr(proxy_module.ProxyService, "stream_responses", _slow_image_stream())
+    gone = asyncio.Event()
+
+    async def receive():
+        await gone.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if departure == "before_body":
+            gone.set()
+            await asyncio.Event().wait()
+        if message["type"] == "http.response.body":
+            if departure == "write_error":
+                raise OSError("connection lost")
+            gone.set()
+
+    run = _run_image_asgi(async_client, key["key"], receive=receive, send=send)
+    if departure == "write_error":
+        with pytest.raises(OSError):
+            await asyncio.wait_for(run, timeout=5)
+    else:
+        await asyncio.wait_for(run, timeout=5)
+
+    assert await _image_reservation_statuses(async_client, key["id"]) == ["finalized"]
+
+
+@pytest.mark.asyncio
+async def test_slow_image_forced_cancel_drains_worker(async_client, monkeypatch):
+    key = await _create_limited_image_key(async_client)
+    _set_image_keepalive(monkeypatch, interval=0.01)
+    closing = asyncio.Event()
+    may_close = asyncio.Event()
+    closed = asyncio.Event()
+
+    async def hanging_stream(self, *args, **kwargs):
+        del self, args, kwargs
+        try:
+            await asyncio.Event().wait()
+            yield ""
+        finally:
+            closing.set()
+            await may_close.wait()
+            closed.set()
+
+    monkeypatch.setattr(proxy_module.ProxyService, "stream_responses", hanging_stream)
+    body_sent = asyncio.Event()
+
+    async def receive():
+        await asyncio.Event().wait()
+
+    async def send(message):
+        if message["type"] == "http.response.body":
+            body_sent.set()
+
+    request = asyncio.create_task(_run_image_asgi(async_client, key["key"], receive=receive, send=send))
+    await asyncio.wait_for(body_sent.wait(), timeout=5)
+    request.cancel()
+    await asyncio.wait_for(closing.wait(), timeout=5)
+    request.cancel()
+    await asyncio.sleep(0.01)
+    assert not request.done()
+
+    may_close.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(request, timeout=5)
+    assert closed.is_set()
+    assert await _image_reservation_statuses(async_client, key["id"]) == ["released"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["generations", "edits"])
+async def test_image_stream_keepalive(async_client, monkeypatch, route):
+    _set_image_keepalive(monkeypatch, interval=0.01)
+
+    async def quiet_stream(self, *args, **kwargs):
+        del self, args, kwargs
+        yield _sse({"type": "response.created", "response": {}})
+        await asyncio.sleep(0.05)
+        yield _image_done_event()
+        yield _image_completed_event("")
+
+    monkeypatch.setattr(proxy_module.ProxyService, "stream_responses", quiet_stream)
+
+    response = await _post_image_request(async_client, route, stream=True)
+
+    assert response.text.startswith(": keepalive\n\n")
+    prefix = "image_edit" if route == "edits" else "image_generation"
+    assert [line for line in response.text.splitlines() if line.startswith("event:")] == [f"event: {prefix}.completed"]
+    assert response.text.rstrip().endswith("data: [DONE]")
