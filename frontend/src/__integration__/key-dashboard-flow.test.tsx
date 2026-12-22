@@ -20,6 +20,7 @@ const safeLog = {
   requestedAt: "2026-09-03T12:00:00Z",
   requestId: "req-key-dashboard-1",
   requestKind: "normal",
+  clientApp: "pi_windows",
   model: "gpt-5.1",
   transport: "http",
   upstreamTransport: "websocket",
@@ -161,6 +162,8 @@ describe("API key dashboard integration", () => {
     expect(screen.queryByRole("columnheader", { name: "Account" })).not.toBeInTheDocument();
     expect(screen.queryByRole("columnheader", { name: "API Key" })).not.toBeInTheDocument();
     expect(screen.getByRole("columnheader", { name: "Time" })).toHaveStyle({ width: "136px" });
+    expect(screen.getByRole("cell", { name: "Pi Windows" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "medium" })).toBeInTheDocument();
     expect(seenPaths).toEqual(expect.arrayContaining([
       "/api/key-dashboard/profile",
       "/v1/usage",
@@ -554,7 +557,8 @@ describe("API key dashboard integration", () => {
       }),
       http.get("/v1/usage", () => HttpResponse.json(usagePayload)),
       http.get("/api/key-dashboard/request-logs", () =>
-        HttpResponse.json({ requests: [safeLog], total: 1, hasMore: false }),
+        // A server that has not been updated yet does not send clientApp.
+        HttpResponse.json({ requests: [{ ...safeLog, clientApp: undefined }], total: 1, hasMore: false }),
       ),
     );
     const user = userEvent.setup();

@@ -298,11 +298,13 @@ async def test_request_logs_api_returns_useragent_fields(async_client, db_setup)
     assert latest["useragent"] == "opencode/1.15.13 ai-sdk/provider-utils/4.0.23 runtime/bun/1.3.14"
     assert latest["useragentGroup"] == "opencode"
     assert latest["clientIp"] == "203.0.113.7"
+    assert latest["clientApp"] == "opencode"
 
     older = payload[1]
     assert older["useragent"] is None
     assert older["useragentGroup"] is None
     assert older["clientIp"] is None
+    assert older["clientApp"] is None
 
 
 @pytest.mark.asyncio

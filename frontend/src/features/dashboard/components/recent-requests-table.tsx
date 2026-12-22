@@ -42,6 +42,7 @@ import {
   type RequestLogColumnId,
   type RequestLogColumnWidths,
 } from "@/features/dashboard/request-log-columns";
+import { clientAppTag, effortTag } from "@/features/dashboard/request-log-tags";
 import type { AccountSummary, RequestLog } from "@/features/dashboard/schemas";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { formatCompactElapsed, formatGenerationSpeed } from "@/features/dashboard/utils";
@@ -386,7 +387,9 @@ export function RecentRequestsTable({
               {isColumnVisible("account") ? <RequestLogTableHead column="account" label={t("dashboard.requests.columns.account")} resizeLabel={resizeLabel(t("dashboard.requests.columns.account"))} width={columnWidths?.account} onWidthChange={onColumnWidthChange} /> : null}
               {isColumnVisible("plan") ? <RequestLogTableHead column="plan" label={t("dashboard.requests.columns.plan")} resizeLabel={resizeLabel(t("dashboard.requests.columns.plan"))} width={columnWidths?.plan} onWidthChange={onColumnWidthChange} /> : null}
               {isColumnVisible("apiKey") ? <RequestLogTableHead column="apiKey" label={t("dashboard.requests.columns.apiKey")} resizeLabel={resizeLabel(t("dashboard.requests.columns.apiKey"))} width={columnWidths?.apiKey} onWidthChange={onColumnWidthChange} /> : null}
+              {isColumnVisible("app") ? <RequestLogTableHead column="app" label={t("dashboard.requests.columns.app")} resizeLabel={resizeLabel(t("dashboard.requests.columns.app"))} width={columnWidths?.app} onWidthChange={onColumnWidthChange} /> : null}
               {isColumnVisible("model") ? <RequestLogTableHead column="model" label={t("dashboard.requests.columns.model")} resizeLabel={resizeLabel(t("dashboard.requests.columns.model"))} width={columnWidths?.model} onWidthChange={onColumnWidthChange} /> : null}
+              {isColumnVisible("effort") ? <RequestLogTableHead column="effort" label={t("dashboard.requests.columns.effort")} resizeLabel={resizeLabel(t("dashboard.requests.columns.effort"))} width={columnWidths?.effort} onWidthChange={onColumnWidthChange} /> : null}
               {isColumnVisible("transport") ? <RequestLogTableHead column="transport" label={t("dashboard.requests.columns.transport")} resizeLabel={resizeLabel(t("dashboard.requests.columns.transport"))} className="pr-3" width={columnWidths?.transport} onWidthChange={onColumnWidthChange} /> : null}
               {isColumnVisible("status") ? <RequestLogTableHead column="status" label={t("dashboard.requests.columns.status")} resizeLabel={resizeLabel(t("dashboard.requests.columns.status"))} className="pl-3" width={columnWidths?.status} onWidthChange={onColumnWidthChange} /> : null}
               {isColumnVisible("ttft") ? <RequestLogTableHead column="ttft" label={t("dashboard.requests.columns.ttft")} resizeLabel={resizeLabel(t("dashboard.requests.columns.ttft"))} className="text-right" width={columnWidths?.ttft} onWidthChange={onColumnWidthChange} /> : null}
@@ -408,6 +411,9 @@ export function RecentRequestsTable({
                 !!request.requestedServiceTier && request.requestedServiceTier !== visibleServiceTier;
               const planType = request.planType?.trim().toLowerCase() || null;
               const planLabel = planType ? formatSlug(planType) : "--";
+              const appTag = request.clientApp ? clientAppTag(request.clientApp) : null;
+              const rowEffort = request.reasoningEffort;
+              const rowEffortTag = rowEffort ? effortTag(rowEffort) : null;
               const upstreamTransport = request.upstreamTransport;
               const generationSpeed = formatGenerationSpeed(request);
 
@@ -441,10 +447,19 @@ export function RecentRequestsTable({
                   {isColumnVisible("apiKey") ? <TableCell className="truncate align-top text-xs text-muted-foreground">
                     {request.apiKeyName || "--"}
                   </TableCell> : null}
+                  {isColumnVisible("app") ? <TableCell className="align-top">
+                    {appTag ? (
+                      <Badge variant="outline" className={cn("max-w-full border-transparent", appTag.className)} title={appTag.label}>
+                        <span className="truncate">{appTag.label}</span>
+                      </Badge>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">--</span>
+                    )}
+                  </TableCell> : null}
                   {isColumnVisible("model") ? <TableCell className="truncate align-top">
                     <div className="leading-tight">
                       <span className="font-mono text-xs">
-                        {formatModelLabel(request.model, request.reasoningEffort, visibleServiceTier)}
+                        {formatModelLabel(request.model, null, visibleServiceTier)}
                       </span>
                       {request.requestKind === "warmup" || request.requestKind === "limit_warmup" ? (
                         <div className="mt-1 text-xs text-muted-foreground">
@@ -457,6 +472,19 @@ export function RecentRequestsTable({
                         </div>
                       ) : null}
                     </div>
+                  </TableCell> : null}
+                  {isColumnVisible("effort") ? <TableCell className="align-top">
+                    {rowEffortTag ? (
+                      <Badge
+                        variant="outline"
+                        className={cn("max-w-full border-transparent", rowEffortTag.className)}
+                        title={rowEffortTag.label === rowEffort ? rowEffort : `${rowEffortTag.label} (sent as ${rowEffort})`}
+                      >
+                        <span className="truncate">{rowEffortTag.label}</span>
+                      </Badge>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">--</span>
+                    )}
                   </TableCell> : null}
                   {isColumnVisible("transport") ? <TableCell className="pr-3 align-top">
                     {request.transport ? (

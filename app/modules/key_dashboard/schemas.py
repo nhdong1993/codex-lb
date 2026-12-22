@@ -38,6 +38,7 @@ class KeyDashboardRequestLog(DashboardModel):
     requested_at: datetime
     request_id: str
     request_kind: str
+    client_app: str | None = None
     model: str
     transport: str | None = None
     upstream_transport: str | None = None

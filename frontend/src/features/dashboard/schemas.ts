@@ -268,6 +268,7 @@ export const RequestLogSchema = z.object({
   upstreamProxyFailClosedReason: z.string().nullable().optional(),
   useragent: z.string().nullable().optional().default(null),
   useragentGroup: z.string().nullable().optional().default(null),
+  clientApp: z.string().nullable().optional().default(null),
   clientIp: z.string().nullable().optional().default(null),
   conversationId: z.string().nullable().optional().default(null),
   serviceTier: z.string().nullable().optional().default(null),

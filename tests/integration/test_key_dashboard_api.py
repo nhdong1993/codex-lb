@@ -6,6 +6,8 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import update
 
+from app.core.auth.dashboard_access import guest_principal
+from app.core.auth.dependencies import validate_dashboard_session
 from app.core.utils.time import utcnow
 from app.db.models import ApiKey, RequestLog
 from app.db.session import SessionLocal
@@ -43,6 +45,7 @@ _EXPECTED_LOG_FIELDS = {
     "requestedAt",
     "requestId",
     "requestKind",
+    "clientApp",
     "model",
     "transport",
     "upstreamTransport",
@@ -153,7 +156,15 @@ async def test_key_dashboard_profile_is_authenticated_and_strictly_allowlisted(
         assert forbidden not in payload
 
 
-async def _seed_log(*, api_key_id: str, request_id: str, requested_at, deleted_at=None) -> None:
+async def _seed_log(
+    *,
+    api_key_id: str,
+    request_id: str,
+    requested_at,
+    deleted_at=None,
+    useragent: str | None = "secret-useragent",
+    useragent_group: str | None = "secret-useragent-group",
+) -> None:
     async with SessionLocal() as session:
         session.add(
             RequestLog(
@@ -170,8 +181,8 @@ async def _seed_log(*, api_key_id: str, request_id: str, requested_at, deleted_a
                 source="secret-source",
                 model_source_id="secret-model-source",
                 model_source_kind="openai_compatible",
-                useragent="secret-useragent",
-                useragent_group="secret-useragent-group",
+                useragent=useragent,
+                useragent_group=useragent_group,
                 client_ip="192.0.2.123",
                 transport="http",
                 upstream_transport="websocket",
@@ -408,5 +419,41 @@ async def test_key_dashboard_request_logs_are_scoped_ordered_paginated_and_redac
         "secret-model-source",
         "secret-pool",
         "192.0.2.123",
+        "secret-useragent",
     ):
         assert secret not in serialized
+
+
+@pytest.mark.asyncio
+async def test_calling_app_is_the_same_for_admin_guest_and_key_owner(app_instance, async_client, db_setup):
+    del db_setup
+    key = await _create_api_key("calling-app-key")
+    now = utcnow()
+    useragent = "Codex Desktop/0.179.0 (Mac OS 27.2.1; arm64) unknown (codex_chatgpt_ios_remote; 1.2026.342)"
+    # Source-dispatched requests store the user agent without its group.
+    for index, value in enumerate((useragent, "unheard-of-client/1.0", None)):
+        await _seed_log(
+            api_key_id=key.id,
+            request_id=f"calling-app-{index}",
+            requested_at=now - timedelta(minutes=index),
+            useragent=value,
+            useragent_group=None,
+        )
+
+    admin = await async_client.get("/api/request-logs?limit=3")
+    app_instance.dependency_overrides[validate_dashboard_session] = guest_principal
+    try:
+        guest = await async_client.get("/api/request-logs?limit=3")
+    finally:
+        app_instance.dependency_overrides.pop(validate_dashboard_session, None)
+    owner = await async_client.get(
+        "/api/key-dashboard/request-logs?limit=3", headers={"Authorization": f"Bearer {key.key}"}
+    )
+
+    for response in (admin, guest, owner):
+        assert response.status_code == 200
+        assert [row["clientApp"] for row in response.json()["requests"]] == ["codex_mobile", "other", None]
+    assert useragent in admin.text
+    for response in (guest, owner):
+        assert "codex_chatgpt_ios_remote" not in response.text
+        assert "unheard-of-client" not in response.text

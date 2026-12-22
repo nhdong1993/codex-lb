@@ -391,6 +391,7 @@ export function createRequestLogEntry(
 		transport: "http",
 		useragent: null,
 		useragentGroup: null,
+		clientApp: null,
 		clientIp: null,
 		conversationId: null,
 		serviceTier: null,

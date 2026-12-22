@@ -1,0 +1,5 @@
+- [x] Classify stored user agents into closed app codes, with tests on user agents seen in production.
+- [x] Return `clientApp` from both request-log APIs and test admin, guest, and key-owner responses.
+- [x] Add the App and Effort columns and tags, and upgrade saved layouts.
+- [x] Show both columns on `/key-dashboard`.
+- [x] Check rendering at desktop, tablet, and mobile widths in light and dark themes.
