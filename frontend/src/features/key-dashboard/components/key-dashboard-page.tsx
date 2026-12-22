@@ -33,17 +33,19 @@ import { formatCompactNumber, formatCurrency } from "@/utils/formatters";
 
 const DEFAULT_LIMIT = 25;
 const AUTO_REFRESH_MS = 30_000;
-const SAFE_COLUMNS = ["time", "model", "transport", "status", "ttft", "tps", "tokens", "cost", "details"] as const;
+const SAFE_COLUMNS = ["time", "app", "model", "effort", "transport", "status", "ttft", "tps", "tokens", "cost", "details"] as const;
 const SAFE_COLUMN_WIDTHS: RequestLogColumnWidths = {
   time: 136,
+  app: 144,
   model: 232,
-  transport: 144,
-  status: 112,
-  ttft: 96,
-  tps: 96,
-  tokens: 112,
-  cost: 96,
-  details: 360,
+  effort: 112,
+  transport: 112,
+  status: 104,
+  ttft: 80,
+  tps: 80,
+  tokens: 104,
+  cost: 88,
+  details: 192,
 };
 
 export function KeyDashboardPage() {

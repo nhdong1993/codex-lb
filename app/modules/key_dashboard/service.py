@@ -23,6 +23,7 @@ from app.modules.key_dashboard.schemas import (
     KeyDashboardRequestLog,
     KeyDashboardRequestLogsResponse,
 )
+from app.modules.request_logs.client_app import classify_client_app
 from app.modules.request_logs.mappers import log_status
 from app.modules.request_logs.repository import RequestLogsRepository
 
@@ -114,6 +115,7 @@ class KeyDashboardService:
             requested_at=log.requested_at,
             request_id=log.request_id,
             request_kind=log.request_kind,
+            client_app=classify_client_app(log.useragent),
             model=log.model,
             transport=log.transport,
             upstream_transport=log.upstream_transport,

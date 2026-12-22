@@ -50,6 +50,7 @@ export const KeyDashboardRequestLogSchema = z.strictObject({
   requestedAt: z.iso.datetime({ offset: true }),
   requestId: z.string(),
   requestKind: z.enum(["normal", "warmup", "limit_warmup", "prewarm", "compaction", "realtime_live"]),
+  clientApp: z.string().nullable().optional().default(null),
   model: z.string(),
   transport: z.string().nullable(),
   upstreamTransport: z.string().nullable(),
