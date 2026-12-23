@@ -15,7 +15,8 @@ export type CopyButtonProps = {
 };
 
 export function CopyButton({ value, label, iconOnly = false, confirm }: CopyButtonProps) {
-  const { t } = useTranslation();
+  // i18n.t reads the language at the time a copy finishes; t would keep the one it started in.
+  const { t, i18n } = useTranslation();
   const [copied, setCopied] = useState(false);
   const mountedRef = useRef(false);
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -54,7 +55,7 @@ export function CopyButton({ value, label, iconOnly = false, confirm }: CopyButt
       }
       if (copiedToClipboard) {
         setCopied(true);
-        toast.success(t("components.copyButton.toasts.copied"));
+        toast.success(i18n.t("components.copyButton.toasts.copied"));
         if (resetTimerRef.current !== null) {
           clearTimeout(resetTimerRef.current);
         }
@@ -65,10 +66,10 @@ export function CopyButton({ value, label, iconOnly = false, confirm }: CopyButt
         return;
       }
 
-      toast.error(t("components.copyButton.toasts.failed"));
+      toast.error(i18n.t("components.copyButton.toasts.failed"));
     } catch {
       if (mountedRef.current) {
-        toast.error(t("components.copyButton.toasts.failed"));
+        toast.error(i18n.t("components.copyButton.toasts.failed"));
       }
     }
   };

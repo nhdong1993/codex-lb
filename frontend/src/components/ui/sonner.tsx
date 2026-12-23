@@ -5,16 +5,19 @@ import {
   OctagonXIcon,
   TriangleAlertIcon,
 } from "lucide-react"
+import { useTranslation } from "react-i18next"
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 
 import { useThemeStore } from "@/hooks/use-theme"
 
 const Toaster = ({ ...props }: ToasterProps) => {
+  const { t } = useTranslation()
   const theme = useThemeStore((state) => state.theme)
 
   return (
     <Sonner
       theme={theme}
+      containerAriaLabel={t("common.notifications")}
       className="toaster group"
       icons={{
         success: <CircleCheckIcon className="size-4" />,

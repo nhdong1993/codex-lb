@@ -8,6 +8,19 @@ function powershellQuote(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
+/** Best guess from the browser; null when it is a phone, tablet, ChromeOS, or unknown. */
+export function detectInstallPlatform(
+  { userAgent, platform, maxTouchPoints }: Pick<Navigator, "userAgent" | "platform" | "maxTouchPoints">,
+): InstallPlatform | null {
+  if (/Android|iPhone|iPad|iPod|CrOS/.test(userAgent)) return null;
+  if (userAgent.includes("Windows NT")) return "windows";
+  // iPadOS asks for desktop sites with a Mac user agent; several touch points give it away.
+  if (userAgent.includes("Macintosh")) return maxTouchPoints > 1 ? null : "macos";
+  // Chromium and Firefox on Android keep this exact platform when they request desktop sites.
+  if (/X11.*Linux/.test(userAgent) && platform !== "Linux armv81") return "linux";
+  return null;
+}
+
 export function installCommand(platform: InstallPlatform, apiKey: string, origin: string, keepLogin: boolean): string {
   const url = new URL(installScriptPath(platform, new URL(origin).protocol, keepLogin), origin).href;
   const authorization = `Authorization: Bearer ${apiKey}`;

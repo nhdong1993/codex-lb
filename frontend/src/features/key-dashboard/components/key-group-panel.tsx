@@ -24,7 +24,7 @@ type Props = {
 export function KeyGroupPanel({ apiKey, reloadSignal, onUnauthorized }: Props) {
   const { t, i18n } = useTranslation();
   const [data, setData] = useState<KeyDashboardGroup | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState(false);
   const [retryVersion, setRetryVersion] = useState(0);
   // The pending request's controller doubles as its ownership token, so a replaced request cannot release the gate.
   const requestRef = useRef<AbortController | null>(null);
@@ -34,7 +34,7 @@ export function KeyGroupPanel({ apiKey, reloadSignal, onUnauthorized }: Props) {
     requestRef.current = controller;
     void getKeyDashboardGroup(apiKey, controller.signal).then((group) => {
       if (!controller.signal.aborted) {
-        setError(null);
+        setError(false);
         setData(group);
       }
     }).catch((caught: unknown) => {
@@ -42,13 +42,13 @@ export function KeyGroupPanel({ apiKey, reloadSignal, onUnauthorized }: Props) {
       if (caught instanceof ApiError && caught.status === 401) {
         onUnauthorized();
       } else {
-        setError(caught instanceof Error ? caught.message : t("keyDashboard.errors.loadFailed"));
+        setError(true);
       }
     }).finally(() => {
       if (requestRef.current === controller) requestRef.current = null;
     });
     return controller;
-  }, [apiKey, onUnauthorized, t]);
+  }, [apiKey, onUnauthorized]);
 
   useEffect(() => {
     const controller = fetchGroup();
@@ -69,10 +69,10 @@ export function KeyGroupPanel({ apiKey, reloadSignal, onUnauthorized }: Props) {
 
   if (error && !data) return (
     <div className="space-y-3">
-      <AlertMessage variant="error">{error}</AlertMessage>
+      <AlertMessage variant="error">{t("keyDashboard.errors.loadFailed")}</AlertMessage>
       <Button variant="outline" onClick={() => {
         setData(null);
-        setError(null);
+        setError(false);
         setRetryVersion((value) => value + 1);
       }}>{t("keyDashboard.group.retry")}</Button>
     </div>
@@ -80,7 +80,7 @@ export function KeyGroupPanel({ apiKey, reloadSignal, onUnauthorized }: Props) {
   if (!data) return <SpinnerBlock />;
   if (data.groupName === null) return (
     <div className="space-y-4">
-      {error ? <AlertMessage variant="error">{error}</AlertMessage> : null}
+      {error ? <AlertMessage variant="error">{t("keyDashboard.errors.loadFailed")}</AlertMessage> : null}
       <div className="rounded-xl border border-dashed bg-card px-6 py-14 text-center">
         <Users className="mx-auto mb-4 size-8 text-muted-foreground" aria-hidden="true" />
         <h2 className="text-lg font-semibold">{t("keyDashboard.group.emptyTitle")}</h2>
@@ -102,11 +102,11 @@ export function KeyGroupPanel({ apiKey, reloadSignal, onUnauthorized }: Props) {
     { label: t("keyDashboard.group.cost"), value: formatCurrency(total.cost), icon: DollarSign, trend: [], trendColor: "#f59e0b", accentClassName: "bg-amber-500/10 text-amber-700 dark:text-amber-400" },
   ];
   const date = (value: string) => new Date(value).toLocaleString(i18n.language);
-  const number = new Intl.NumberFormat(i18n.language);
+  const number = new Intl.NumberFormat("en-US");
 
   return (
     <section className="min-w-0 space-y-6" aria-labelledby="key-group-title">
-      {error ? <AlertMessage variant="error">{error}</AlertMessage> : null}
+      {error ? <AlertMessage variant="error">{t("keyDashboard.errors.loadFailed")}</AlertMessage> : null}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h2 id="key-group-title" className="break-words text-xl font-semibold">{data.groupName}</h2>

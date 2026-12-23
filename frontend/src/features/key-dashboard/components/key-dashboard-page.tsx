@@ -1,7 +1,8 @@
-import { Activity, Coins, Database, DollarSign, KeyRound, LogOut, RefreshCw } from "lucide-react";
+import { Activity, Coins, Database, DollarSign, KeyRound, LogOut, Moon, RefreshCw, Sun } from "lucide-react";
 import { Tabs } from "radix-ui";
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 
 import { AlertMessage } from "@/components/alert-message";
 import { Button } from "@/components/ui/button";
@@ -28,9 +29,14 @@ import {
   getRememberedApiKey,
   rememberApiKey,
 } from "@/features/key-dashboard/storage";
+import { useThemeStore } from "@/hooks/use-theme";
 import { ApiError } from "@/lib/api-client";
 import { formatCompactNumber, formatCurrency } from "@/utils/formatters";
 
+const LANGUAGES = [
+  { value: "vi", short: "VI", name: "Tiếng Việt" },
+  { value: "en", short: "EN", name: "English" },
+] as const;
 const DEFAULT_LIMIT = 25;
 const AUTO_REFRESH_MS = 30_000;
 const SAFE_COLUMNS = ["time", "app", "model", "effort", "transport", "status", "ttft", "tps", "tokens", "cost", "details"] as const;
@@ -60,6 +66,7 @@ export function KeyDashboardPage() {
   const [logs, setLogs] = useState<KeyDashboardRequestLogsResponse | null>(null);
   const [limit, setLimit] = useState(DEFAULT_LIMIT);
   const [offset, setOffset] = useState(0);
+  // A translation key, so a visible error follows a language change.
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [connectedKey, setConnectedKey] = useState("");
@@ -143,7 +150,7 @@ export function KeyDashboardPage() {
     const disconnect = () => {
       if (generation !== requestGenerationRef.current) return;
       clearConnection();
-      setError(t("keyDashboard.errors.invalidKey"));
+      setError("keyDashboard.errors.invalidKey");
     };
     try {
       // Background refreshes leave a later log page alone so it does not shift under the reader.
@@ -162,7 +169,7 @@ export function KeyDashboardPage() {
       if (caught instanceof ApiError && caught.status === 401) {
         disconnect();
       } else {
-        setError(caught instanceof Error ? caught.message : t("keyDashboard.errors.loadFailed"));
+        setError("keyDashboard.errors.loadFailed");
       }
     } finally {
       if (generation === requestGenerationRef.current) {
@@ -170,7 +177,7 @@ export function KeyDashboardPage() {
         if (!silent) setIsLoading(false);
       }
     }
-  }, [clearConnection, t]);
+  }, [clearConnection]);
 
   useEffect(() => {
     if (!connectedKey || activeTab === "install") return;
@@ -200,7 +207,7 @@ export function KeyDashboardPage() {
     event.preventDefault();
     const key = draftKey.trim();
     if (!key) {
-      setError(t("keyDashboard.errors.keyRequired"));
+      setError("keyDashboard.errors.keyRequired");
       return;
     }
     setDraftKey("");
@@ -214,42 +221,45 @@ export function KeyDashboardPage() {
 
   const handleInstallUnauthorized = useCallback(() => {
     clearConnection();
-    setError(t("keyDashboard.errors.invalidKey"));
-  }, [clearConnection, t]);
+    setError("keyDashboard.errors.invalidKey");
+  }, [clearConnection]);
 
   return (
     <div className="min-h-screen bg-background">
       <header className="border-b bg-card/80 backdrop-blur">
         <div className="mx-auto flex h-16 w-full max-w-[1500px] items-center justify-between px-4 sm:px-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="hidden h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary sm:flex">
               <KeyRound className="h-4 w-4" aria-hidden="true" />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="font-semibold">codex-lb</div>
-              <div className="text-xs text-muted-foreground">{t("keyDashboard.title")}</div>
+              <div className="truncate text-xs text-muted-foreground">{t("keyDashboard.title")}</div>
             </div>
           </div>
-          {connected ? (
-            <div className="flex gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={isLoading}
-                onClick={() => activeTab === "group"
-                  ? setGroupRefreshVersion((value) => value + 1)
-                  : handlePageChange(limit, offset)}
-              >
-                {isLoading ? <Spinner size="sm" /> : <RefreshCw className="h-4 w-4" aria-hidden="true" />}
-                {t("keyDashboard.refresh")}
-              </Button>
-              <Button type="button" variant="ghost" size="sm" onClick={clearConnection}>
-                <LogOut className="h-4 w-4" aria-hidden="true" />
-                {t("keyDashboard.disconnect")}
-              </Button>
-            </div>
-          ) : null}
+          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+            <LanguageAndTheme />
+            {connected ? (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isLoading}
+                  onClick={() => activeTab === "group"
+                    ? setGroupRefreshVersion((value) => value + 1)
+                    : handlePageChange(limit, offset)}
+                >
+                  {isLoading ? <Spinner size="sm" /> : <RefreshCw className="h-4 w-4" aria-hidden="true" />}
+                  <span className="max-sm:sr-only">{t("keyDashboard.refresh")}</span>
+                </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={clearConnection}>
+                  <LogOut className="h-4 w-4" aria-hidden="true" />
+                  <span className="max-sm:sr-only">{t("keyDashboard.disconnect")}</span>
+                </Button>
+              </>
+            ) : null}
+          </div>
         </div>
       </header>
 
@@ -288,7 +298,7 @@ export function KeyDashboardPage() {
                   </span>
                 </Label>
               </div>
-              {error ? <AlertMessage variant="error">{error}</AlertMessage> : null}
+              {error ? <AlertMessage variant="error">{t(error)}</AlertMessage> : null}
               <Button className="w-full" type="submit" disabled={isLoading}>
                 {isLoading ? <Spinner size="sm" /> : <KeyRound className="h-4 w-4" aria-hidden="true" />}
                 {t("keyDashboard.connect")}
@@ -302,7 +312,7 @@ export function KeyDashboardPage() {
               <h1 className="text-2xl font-semibold tracking-tight">{t("keyDashboard.title")}</h1>
               <p className="mt-1 text-sm text-muted-foreground">{t("keyDashboard.description")}</p>
             </div>
-            {error ? <AlertMessage variant="error">{error}</AlertMessage> : null}
+            {error ? <AlertMessage variant="error">{t(error)}</AlertMessage> : null}
             <Tabs.Root value={activeTab} onValueChange={setActiveTab} className="space-y-6">
               <Tabs.List aria-label={t("keyDashboard.title")} className="flex gap-1 border-b">
                 {(["overview", "group", "install"] as const).map((tab) => (
@@ -360,5 +370,40 @@ export function KeyDashboardPage() {
         )}
       </main>
     </div>
+  );
+}
+
+function LanguageAndTheme() {
+  const { t, i18n } = useTranslation();
+  const isDark = useThemeStore((state) => state.theme === "dark");
+  const setTheme = useThemeStore((state) => state.setTheme);
+  const themeLabel = t(isDark ? "keyDashboard.themeToLight" : "keyDashboard.themeToDark");
+
+  return (
+    <>
+      <div role="group" aria-label={t("keyDashboard.language")} className="flex h-8 rounded-md border bg-background p-0.5">
+        {LANGUAGES.map((language) => (
+          <button
+            key={language.value}
+            type="button"
+            lang={language.value}
+            aria-label={language.name}
+            title={language.name}
+            aria-pressed={i18n.resolvedLanguage === language.value}
+            className="rounded-sm px-2 text-xs font-semibold text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-primary aria-pressed:text-primary-foreground"
+            onClick={() => {
+              // Toasts keep the text they were created with.
+              toast.dismiss();
+              void i18n.changeLanguage(language.value);
+            }}
+          >
+            {language.short}
+          </button>
+        ))}
+      </div>
+      <Button type="button" variant="ghost" size="icon-sm" aria-label={themeLabel} title={themeLabel} onClick={() => setTheme(isDark ? "light" : "dark")}>
+        {isDark ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
+      </Button>
+    </>
   );
 }

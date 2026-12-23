@@ -1,4 +1,4 @@
-import { Check, Download, FileCode2, FolderSync, Globe2, Info, KeyRound, Monitor, PanelsTopLeft, RotateCw, ShieldCheck, Terminal, TriangleAlert } from "lucide-react";
+import { Check, Download, FolderSync, Globe2, Info, KeyRound, Minus, Monitor, PanelsTopLeft, ShieldCheck, Square, Terminal, TriangleAlert, X } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { SpinnerBlock } from "@/components/ui/spinner";
 import { getInstallScript, type InstallPlatform } from "@/features/key-dashboard/api";
-import { downloadInstallScript, installCommand, uninstallCommand } from "@/features/key-dashboard/install";
+import { detectInstallPlatform, downloadInstallScript, installCommand, uninstallCommand } from "@/features/key-dashboard/install";
 import { ApiError } from "@/lib/api-client";
 
 type KeyInstallPanelProps = {
@@ -23,114 +23,123 @@ const PLATFORMS = [
   { value: "windows", label: "Windows", icon: PanelsTopLeft },
 ] as const;
 
+const TERMINAL_HELP = {
+  macos: "keyDashboard.install.terminalMacos",
+  linux: "keyDashboard.install.terminalLinux",
+  windows: "keyDashboard.install.terminalWindows",
+} as const;
+
 const GUIDANCE = [
   { icon: FolderSync, title: "keyDashboard.install.backupTitle", notice: "keyDashboard.install.backupNotice" },
-  { icon: RotateCw, title: "keyDashboard.install.restartTitle", notice: "keyDashboard.install.restartNotice" },
   { icon: Globe2, title: "keyDashboard.install.environmentTitle", notice: "keyDashboard.install.environmentNotice" },
 ] as const;
 
+const DISCLOSURE_SUMMARY = "cursor-pointer rounded-lg px-4 py-3 text-sm font-semibold transition-colors hover:bg-muted/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
+
 export function KeyInstallPanel({ apiKey, onUnauthorized }: KeyInstallPanelProps) {
   const { t } = useTranslation();
-  const [platform, setPlatform] = useState<InstallPlatform>("macos");
+  const [detected] = useState(() => detectInstallPlatform(window.navigator));
+  const [platform, setPlatform] = useState<InstallPlatform>(detected ?? "macos");
   const [keepLogin, setKeepLogin] = useState(true);
 
   return (
-    <section className="space-y-6" aria-labelledby="key-install-heading">
-      <div className="space-y-1.5">
-        <h2 id="key-install-heading" className="text-xl font-semibold tracking-tight">{t("keyDashboard.install.title")}</h2>
-        <p className="max-w-3xl text-sm leading-relaxed text-muted-foreground">{t("keyDashboard.install.description")}</p>
-        <p className="text-xs text-muted-foreground">{t("keyDashboard.install.worksWith")}</p>
+    <section className="install-surface overflow-hidden rounded-2xl border bg-card text-card-foreground shadow-md" aria-labelledby="key-install-heading">
+      <div className="space-y-4 p-5 sm:p-8">
+        <div className="space-y-1.5">
+          <h2 id="key-install-heading" className="text-2xl font-semibold tracking-tight">{t("keyDashboard.install.title")}</h2>
+          <p className="text-base text-muted-foreground">{t("keyDashboard.install.description")}</p>
+          <p className="text-sm text-muted-foreground">{t("keyDashboard.install.worksWith")}</p>
+        </div>
+        <section aria-labelledby="key-install-prerequisite" className="flex gap-2.5 text-sm leading-relaxed">
+          <Info className="mt-1 size-4 shrink-0 text-primary" aria-hidden="true" />
+          <div>
+            <h3 id="key-install-prerequisite" className="font-semibold">{t("keyDashboard.install.beforeRun")}</h3>
+            <p className="max-w-4xl text-muted-foreground">{t("keyDashboard.install.prerequisite")}</p>
+          </div>
+        </section>
       </div>
 
-      <section aria-labelledby="key-install-prerequisite" className="flex gap-3 rounded-xl border border-sky-500/20 bg-sky-500/5 p-4">
-        <Info className="mt-0.5 size-4 shrink-0 text-sky-700 dark:text-sky-400" aria-hidden="true" />
-        <div className="space-y-1">
-          <h3 id="key-install-prerequisite" className="text-sm font-semibold">{t("keyDashboard.install.beforeRun")}</h3>
-          <p className="text-sm leading-relaxed text-muted-foreground">{t("keyDashboard.install.prerequisite")}</p>
-        </div>
-      </section>
-
-      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <div className="min-w-0 overflow-hidden rounded-xl border bg-card">
-          <div className="space-y-6 p-5 sm:p-6">
-            <fieldset>
-              <legend className="mb-3 flex items-center gap-3 text-sm font-semibold">
-                <StepNumber value={1} />
-                {t("keyDashboard.install.platform")}
-              </legend>
-              <div className="grid grid-cols-3 gap-2">
-                {PLATFORMS.map((item) => (
-                  <label key={item.value} className="relative min-w-0 cursor-pointer">
-                    <input
-                      type="radio"
-                      name="install-platform"
-                      className="peer sr-only"
-                      aria-label={item.label}
-                      value={item.value}
-                      checked={platform === item.value}
-                      onChange={() => setPlatform(item.value)}
-                    />
-                    <span className="flex min-h-11 items-center justify-center gap-2 rounded-lg border px-2 py-2 text-sm font-semibold text-muted-foreground transition-colors hover:bg-muted/50 peer-checked:border-sky-500 peer-checked:bg-sky-500/5 peer-checked:text-sky-700 peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-background dark:peer-checked:text-sky-400">
-                      <item.icon className="hidden size-4 shrink-0 sm:block" aria-hidden="true" />
-                      <span className="truncate">{item.label}</span>
-                      {platform === item.value ? <Check className="absolute top-1 right-1 size-3" aria-hidden="true" /> : null}
-                    </span>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-            <div className="space-y-3 border-t pt-6">
-              <h3 className="flex items-center gap-3 text-sm font-semibold">
-                <StepNumber value={2} />
-                {t("keyDashboard.install.options")}
-              </h3>
-              <div className="flex items-start gap-3">
-                <Checkbox
-                  id="install-keep-login"
-                  className="mt-0.5"
-                  checked={keepLogin}
-                  aria-describedby="install-keep-login-description"
-                  onCheckedChange={(checked) => setKeepLogin(checked === true)}
-                />
-                <div className="space-y-1">
-                  <label htmlFor="install-keep-login" className="cursor-pointer text-sm font-medium">{t("keyDashboard.install.keepLogin")}</label>
-                  <p id="install-keep-login-description" className="text-xs leading-relaxed text-muted-foreground">{t("keyDashboard.install.keepLoginDescription")}</p>
-                </div>
-              </div>
-              {keepLogin ? <KeepLoginWarning /> : null}
-            </div>
-          </div>
-          <InstallerActions
-            key={`${platform}-${keepLogin}`}
-            platform={platform}
-            keepLogin={keepLogin}
-            apiKey={apiKey}
-            onUnauthorized={onUnauthorized}
-            restore={<RestoreSetup platform={platform} />}
-          />
-        </div>
-
-        <aside className="min-w-0 space-y-4" aria-labelledby="key-install-guidance">
-          <div className="rounded-xl border bg-card p-5">
-            <h3 id="key-install-guidance" className="text-sm font-semibold">{t("keyDashboard.install.notes")}</h3>
-            <div className="mt-4 space-y-5">
-              {GUIDANCE.map((item) => (
-                <div key={item.title} className="flex gap-3">
-                  <item.icon className="mt-0.5 size-4 shrink-0 text-sky-700 dark:text-sky-400" aria-hidden="true" />
-                  <div className="space-y-1.5">
-                    <h4 className="text-xs font-semibold">{t(item.title)}</h4>
-                    <p className="text-xs leading-relaxed text-muted-foreground">{t(item.notice)}</p>
-                  </div>
-                </div>
+      <div className="grid border-t lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+        <div className="min-w-0 space-y-8 p-5 sm:p-8">
+          <fieldset aria-describedby="install-platform-hint">
+            <legend className="mb-4 flex items-center gap-3 text-base font-semibold">
+              <StepNumber value={1} />
+              {t("keyDashboard.install.platform")}
+            </legend>
+            <div className="grid grid-cols-3 gap-2 sm:gap-3">
+              {PLATFORMS.map((item) => (
+                <label key={item.value} className="relative min-w-0 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="install-platform"
+                    className="peer sr-only"
+                    aria-label={item.label}
+                    value={item.value}
+                    checked={platform === item.value}
+                    onChange={() => setPlatform(item.value)}
+                  />
+                  <span className="flex flex-col items-center gap-2.5 rounded-xl border bg-muted/50 px-1 py-4 text-sm font-semibold text-muted-foreground transition-colors hover:bg-muted hover:text-foreground peer-checked:border-primary peer-checked:bg-primary peer-checked:text-primary-foreground peer-checked:hover:bg-primary peer-checked:hover:text-primary-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-card">
+                    <item.icon className="size-6 shrink-0" aria-hidden="true" />
+                    <span className="max-w-full truncate">{item.label}</span>
+                    {platform === item.value ? <Check className="absolute top-2 right-2 size-4 text-primary-foreground" aria-hidden="true" /> : null}
+                  </span>
+                </label>
               ))}
             </div>
-          </div>
-          <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-5">
-            <h3 className="flex items-center gap-2 text-sm font-semibold text-amber-800 dark:text-amber-300">
-              <ShieldCheck className="size-4 shrink-0" aria-hidden="true" />
-              {t("keyDashboard.install.secretTitle")}
+            <p id="install-platform-hint" className="mt-3 text-sm leading-relaxed text-muted-foreground">
+              {detected
+                ? t("keyDashboard.install.platformDetected", { platform: PLATFORMS.find((item) => item.value === detected)?.label })
+                : t("keyDashboard.install.platformUnknown")}
+            </p>
+          </fieldset>
+          <div className="space-y-4">
+            <h3 className="flex items-center gap-3 text-base font-semibold">
+              <StepNumber value={2} />
+              {t("keyDashboard.install.options")}
             </h3>
-            <p className="mt-2 text-xs leading-relaxed text-amber-800/90 dark:text-amber-200/80">{t("keyDashboard.install.secretNotice")}</p>
+            <div className="flex items-start gap-3">
+              <Checkbox
+                id="install-keep-login"
+                className="mt-0.5"
+                checked={keepLogin}
+                aria-describedby="install-keep-login-description"
+                onCheckedChange={(checked) => setKeepLogin(checked === true)}
+              />
+              <div className="space-y-1">
+                <label htmlFor="install-keep-login" className="cursor-pointer text-sm font-medium">{t("keyDashboard.install.keepLogin")}</label>
+                <p id="install-keep-login-description" className="text-sm leading-relaxed text-muted-foreground">{t("keyDashboard.install.keepLoginDescription")}</p>
+              </div>
+            </div>
+            {keepLogin ? <KeepLoginWarning /> : null}
+          </div>
+        </div>
+
+        <InstallerActions
+          key={`${platform}-${keepLogin}`}
+          platform={platform}
+          keepLogin={keepLogin}
+          apiKey={apiKey}
+          onUnauthorized={onUnauthorized}
+          restore={<RestoreSetup platform={platform} />}
+        />
+
+        <aside className="min-w-0 space-y-5 border-t p-5 sm:p-8 lg:border-l" aria-labelledby="key-install-guidance">
+          <h3 id="key-install-guidance" className="text-base font-semibold">{t("keyDashboard.install.notes")}</h3>
+          {GUIDANCE.map((item) => (
+            <div key={item.title} className="flex gap-3">
+              <item.icon className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+              <div className="space-y-1">
+                <h4 className="text-sm font-semibold">{t(item.title)}</h4>
+                <p className="text-sm leading-relaxed text-muted-foreground">{t(item.notice)}</p>
+              </div>
+            </div>
+          ))}
+          <div className="flex gap-3 text-amber-800 dark:text-amber-200">
+            <ShieldCheck className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <div className="space-y-1">
+              <h4 className="text-sm font-semibold">{t("keyDashboard.install.secretTitle")}</h4>
+              <p className="text-sm leading-relaxed">{t("keyDashboard.install.secretNotice")}</p>
+            </div>
           </div>
         </aside>
       </div>
@@ -140,7 +149,7 @@ export function KeyInstallPanel({ apiKey, onUnauthorized }: KeyInstallPanelProps
 
 function StepNumber({ value }: { value: number }) {
   return (
-    <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-sky-500/10 text-xs text-sky-700 dark:text-sky-400" aria-hidden="true">
+    <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary/15 text-sm font-semibold text-primary ring-1 ring-primary/50" aria-hidden="true">
       {value}
     </span>
   );
@@ -149,13 +158,38 @@ function StepNumber({ value }: { value: number }) {
 function RestoreSetup({ platform }: { platform: InstallPlatform }) {
   const { t } = useTranslation();
   return (
-    <div className="min-w-0 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h4 className="text-sm font-semibold">{t("keyDashboard.install.uninstallTitle")}</h4>
+    <details className="min-w-0 rounded-lg border bg-muted/50">
+      <summary className={DISCLOSURE_SUMMARY}>{t("keyDashboard.install.uninstallTitle")}</summary>
+      <div className="space-y-3 border-t p-4">
+        <p className="text-xs leading-relaxed text-muted-foreground">{t("keyDashboard.install.uninstallNotice")}</p>
+        <code className="block rounded-lg border bg-muted/30 px-3 py-2.5 text-xs leading-relaxed [overflow-wrap:anywhere]">{uninstallCommand(platform)}</code>
         <CopyButton key={platform} value={uninstallCommand(platform)} label={t("keyDashboard.install.copyUninstall")} />
       </div>
-      <p className="text-xs leading-relaxed text-muted-foreground">{t("keyDashboard.install.uninstallNotice")}</p>
-      <code className="block rounded-lg border bg-background px-3 py-2.5 text-xs leading-relaxed [overflow-wrap:anywhere]">{uninstallCommand(platform)}</code>
+    </details>
+  );
+}
+
+/** Decoration only: frames the command like the terminal the user is about to open. */
+function TerminalTitleBar({ platform, shell }: { platform: InstallPlatform; shell: string }) {
+  return (
+    <div className="flex h-10 items-center gap-3 bg-white/8 px-4 text-xs font-medium text-slate-300">
+      {platform === "macos" ? (
+        <span className="flex gap-2" aria-hidden="true">
+          <span className="size-3 rounded-full bg-[#ff5f57]" />
+          <span className="size-3 rounded-full bg-[#febc2e]" />
+          <span className="size-3 rounded-full bg-[#28c840]" />
+        </span>
+      ) : null}
+      {platform === "windows" ? <Terminal className="size-3.5" aria-hidden="true" /> : null}
+      <span className={platform === "windows" ? undefined : "mx-auto"}>{shell}</span>
+      {platform === "windows" ? (
+        <span className="ml-auto flex items-center gap-4" aria-hidden="true">
+          <Minus className="size-3.5" />
+          <Square className="size-3" />
+          <X className="size-3.5" />
+        </span>
+      ) : null}
+      {platform === "linux" ? <span className="rounded-full bg-white/15 p-1" aria-hidden="true"><X className="size-3" /></span> : null}
     </div>
   );
 }
@@ -163,7 +197,7 @@ function RestoreSetup({ platform }: { platform: InstallPlatform }) {
 function KeepLoginWarning() {
   const { t } = useTranslation();
   return (
-    <div role="note" className="rounded-lg border-2 border-red-500/60 bg-red-500/10 p-4 text-red-900 dark:text-red-200">
+    <div role="note" className="rounded-xl border border-orange-400 bg-orange-50 p-4 text-orange-950 dark:border-orange-400/50 dark:bg-[oklch(0.28_0.06_45)] dark:text-orange-100">
       <p className="flex items-center gap-2 text-sm font-bold">
         <TriangleAlert className="size-4 shrink-0" aria-hidden="true" />
         {t("keyDashboard.install.keepLoginWarningTitle")}
@@ -237,15 +271,15 @@ function InstallerActions({
   } else {
     commandBody = (
       <>
-        <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950 text-slate-200">
-          <div className="flex items-center gap-2 border-b border-white/10 px-4 py-3 text-xs font-medium text-slate-400">
-            <Terminal className="size-3.5" aria-hidden="true" />
-            <span>{shell}</span>
+        <div className="overflow-hidden rounded-xl bg-[var(--terminal)] text-slate-100 shadow-md ring-1 ring-white/10">
+          <TerminalTitleBar platform={platform} shell={shell} />
+          <pre className="px-4 pt-5 text-[13px] leading-6 whitespace-pre-wrap [overflow-wrap:anywhere] sm:px-5"><code>{installCommand(platform, "YOUR_API_KEY", window.location.origin, keepLogin)}</code></pre>
+          <div className="p-4 sm:p-5 [&_button]:h-12 [&_button]:w-full [&_button]:border-transparent [&_button]:bg-[var(--terminal-action)] [&_button]:text-base [&_button]:text-[var(--terminal)] [&_button]:dark:bg-[var(--terminal-action)] [&_button:hover]:bg-[var(--terminal-action)] [&_button:hover]:text-[var(--terminal)] [&_button:hover]:brightness-110 [&_button:hover]:dark:bg-[var(--terminal-action)]">
+            <CopyButton value={installCommand(platform, apiKey, window.location.origin, keepLogin)} label={t("keyDashboard.install.copyCommand")} confirm={confirmExport} />
           </div>
-          <pre className="p-4 text-xs leading-7 whitespace-pre-wrap [overflow-wrap:anywhere] sm:p-5 sm:text-[13px]"><code>{installCommand(platform, "YOUR_API_KEY", window.location.origin, keepLogin)}</code></pre>
         </div>
-        <p className="flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
-          <KeyRound className="mt-0.5 size-3.5 shrink-0 text-sky-700 dark:text-sky-400" aria-hidden="true" />
+        <p className="flex items-start gap-2 text-sm leading-relaxed text-muted-foreground">
+          <KeyRound className="mt-1 size-3.5 shrink-0 text-primary" aria-hidden="true" />
           {t("keyDashboard.install.maskedNotice")}
         </p>
       </>
@@ -260,49 +294,59 @@ function InstallerActions({
 
   return (
     <>
-      <div className="space-y-4 border-t p-5 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 className="flex items-center gap-3 text-sm font-semibold">
+      <div className="min-w-0 space-y-8 border-t bg-muted/30 p-5 sm:p-8 lg:border-t-0 lg:border-l">
+        <div className="space-y-4">
+          <h3 className="flex items-center gap-3 text-base font-semibold">
             <StepNumber value={3} />
             {t("keyDashboard.install.directCommand")}
           </h3>
-          {ready ? (
-            <div className="max-sm:w-full [&_button]:h-9 [&_button]:border-sky-700 [&_button]:bg-sky-700 [&_button]:text-white [&_button]:max-sm:w-full [&_button]:dark:bg-sky-700 [&_button:hover]:bg-sky-800 [&_button:hover]:dark:bg-sky-800">
-              <CopyButton value={installCommand(platform, apiKey, window.location.origin, keepLogin)} label={t("keyDashboard.install.copyCommand")} confirm={confirmExport} />
-            </div>
-          ) : null}
+          {commandBody}
         </div>
-        {commandBody}
+        <div className="grid gap-8 lg:grid-cols-2">
+          <div className="space-y-3">
+            <h3 className="flex items-center gap-3 text-base font-semibold">
+              <StepNumber value={4} />
+              {t("keyDashboard.install.terminalTitle")}
+            </h3>
+            <p className="text-sm leading-relaxed text-muted-foreground">{t(TERMINAL_HELP[platform])}</p>
+          </div>
+          <div className="space-y-3">
+            <h3 className="flex items-center gap-3 text-base font-semibold">
+              <StepNumber value={5} />
+              {t("keyDashboard.install.restartTitle")}
+            </h3>
+            <p className="text-sm leading-relaxed text-muted-foreground">{t("keyDashboard.install.restartNotice")}</p>
+          </div>
+        </div>
       </div>
 
-      <div className="space-y-4 border-t bg-muted/30 p-5 sm:p-6">
-        <h3 className="text-sm font-semibold">{t("keyDashboard.install.otherWays")}</h3>
-        <div className="grid gap-6 md:grid-cols-2">
+      <div className="min-w-0 space-y-4 border-t p-5 sm:p-8">
+        <h3 className="text-base font-semibold">{t("keyDashboard.install.otherWays")}</h3>
+        <div className="space-y-3">
           {ready ? (
-            <div className="min-w-0 space-y-3">
-              <div className="flex min-w-0 items-center gap-3">
-                <div className="rounded-lg bg-background p-2 text-muted-foreground"><FileCode2 className="size-4" aria-hidden="true" /></div>
-                <div className="min-w-0 space-y-0.5">
-                  <h4 className="text-sm font-semibold">{t("keyDashboard.install.scriptFile")}</h4>
-                  <p className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{filename}</p>
+            <details className="min-w-0 rounded-lg border bg-muted/50">
+              <summary className={DISCLOSURE_SUMMARY}>
+                {t("keyDashboard.install.scriptFile")}{" "}
+                <span className="font-mono text-xs font-normal text-muted-foreground [overflow-wrap:anywhere]">{filename}</span>
+              </summary>
+              <div className="space-y-3 border-t p-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <CopyButton value={script} label={t("keyDashboard.install.copyScript")} confirm={confirmExport} />
+                  <Button variant="outline" size="sm" onClick={() => void download()}>
+                    <Download className="size-4" aria-hidden="true" />
+                    {t("keyDashboard.install.downloadScript")}
+                  </Button>
                 </div>
+                <p className="text-xs text-muted-foreground">{t("keyDashboard.install.runFile")}</p>
+                <code className="block rounded-lg border bg-muted/30 px-3 py-2.5 text-xs leading-relaxed [overflow-wrap:anywhere]">
+                  {platform === "windows" ? "powershell -ExecutionPolicy Bypass -File .\\codex-lb-windows.ps1" : `bash ${filename}`}
+                </code>
+                <details className="overflow-hidden rounded-lg border text-xs">
+                  <summary className="cursor-pointer px-4 py-3 font-medium transition-colors hover:bg-muted/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">{t("keyDashboard.install.previewScript")}</summary>
+                  <pre tabIndex={0} aria-label={t("keyDashboard.install.previewScript")} className="max-h-80 overflow-auto border-t bg-muted/30 p-4 leading-relaxed focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"><code>{script.replaceAll(apiKey, "YOUR_API_KEY")}</code></pre>
+                </details>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <CopyButton value={script} label={t("keyDashboard.install.copyScript")} confirm={confirmExport} />
-                <Button variant="outline" size="sm" onClick={() => void download()}>
-                  <Download className="size-4" aria-hidden="true" />
-                  {t("keyDashboard.install.downloadScript")}
-                </Button>
-              </div>
-              <p className="text-xs text-muted-foreground">{t("keyDashboard.install.runFile")}</p>
-              <code className="block rounded-lg border bg-background px-3 py-2.5 text-xs leading-relaxed [overflow-wrap:anywhere]">
-                {platform === "windows" ? "powershell -ExecutionPolicy Bypass -File .\\codex-lb-windows.ps1" : `bash ${filename}`}
-              </code>
-              <details className="overflow-hidden rounded-lg border bg-background text-xs">
-                <summary className="cursor-pointer px-4 py-3 font-medium transition-colors hover:bg-muted/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">{t("keyDashboard.install.previewScript")}</summary>
-                <pre tabIndex={0} aria-label={t("keyDashboard.install.previewScript")} className="max-h-80 overflow-auto border-t bg-muted/30 p-4 leading-relaxed focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"><code>{script.replaceAll(apiKey, "YOUR_API_KEY")}</code></pre>
-              </details>
-            </div>
+            </details>
           ) : null}
           {restore}
         </div>

@@ -68,25 +68,12 @@ const STATUS_CLASS_MAP: Record<string, string> = {
   error: "bg-zinc-500/15 text-zinc-700 border-zinc-500/20 hover:bg-zinc-500/20 dark:text-zinc-400",
 };
 
-const TRANSPORT_LABELS: Record<string, string> = {
-  auto: "Auto",
-  http: "HTTP",
-  websocket: "WS",
-  automation: "Automation",
-};
-
 const TRANSPORT_CLASS_MAP: Record<string, string> = {
   auto: "bg-purple-500/10 text-purple-700 border-purple-500/20 hover:bg-purple-500/15 dark:text-purple-300",
   http: "bg-slate-500/10 text-slate-700 border-slate-500/20 hover:bg-slate-500/15 dark:text-slate-300",
   websocket: "bg-sky-500/15 text-sky-700 border-sky-500/20 hover:bg-sky-500/20 dark:text-sky-300",
   automation:
     "bg-indigo-500/15 text-indigo-700 border-indigo-500/20 hover:bg-indigo-500/20 dark:text-indigo-300",
-};
-
-const REQUEST_KIND_LABELS: Record<string, string> = {
-  normal: "Normal",
-  warmup: "Warmup",
-  limit_warmup: "Warmup",
 };
 
 export type RecentRequestsTableProps = {
@@ -412,6 +399,7 @@ export function RecentRequestsTable({
               const planType = request.planType?.trim().toLowerCase() || null;
               const planLabel = planType ? formatSlug(planType) : "--";
               const appTag = request.clientApp ? clientAppTag(request.clientApp) : null;
+              const appLabel = appTag?.labelKey ? t(appTag.labelKey) : appTag?.label;
               const rowEffort = request.reasoningEffort;
               const rowEffortTag = rowEffort ? effortTag(rowEffort) : null;
               const upstreamTransport = request.upstreamTransport;
@@ -449,8 +437,8 @@ export function RecentRequestsTable({
                   </TableCell> : null}
                   {isColumnVisible("app") ? <TableCell className="align-top">
                     {appTag ? (
-                      <Badge variant="outline" className={cn("max-w-full border-transparent", appTag.className)} title={appTag.label}>
-                        <span className="truncate">{appTag.label}</span>
+                      <Badge variant="outline" className={cn("max-w-full border-transparent", appTag.className)} title={appLabel}>
+                        <span className="truncate">{appLabel}</span>
                       </Badge>
                     ) : (
                       <span className="text-xs text-muted-foreground">--</span>
@@ -463,7 +451,7 @@ export function RecentRequestsTable({
                       </span>
                       {request.requestKind === "warmup" || request.requestKind === "limit_warmup" ? (
                         <div className="mt-1 text-xs text-muted-foreground">
-                          {REQUEST_KIND_LABELS.warmup}
+                          {t("dashboard.requestKind.warmup")}
                         </div>
                       ) : null}
                       {showRequestedTier ? (
@@ -478,7 +466,7 @@ export function RecentRequestsTable({
                       <Badge
                         variant="outline"
                         className={cn("max-w-full border-transparent", rowEffortTag.className)}
-                        title={rowEffortTag.label === rowEffort ? rowEffort : `${rowEffortTag.label} (sent as ${rowEffort})`}
+                        title={rowEffortTag.label === rowEffort ? rowEffort : t("dashboard.requests.effortSentAs", { label: rowEffortTag.label, effort: rowEffort })}
                       >
                         <span className="truncate">{rowEffortTag.label}</span>
                       </Badge>
@@ -494,11 +482,11 @@ export function RecentRequestsTable({
                           className={TRANSPORT_CLASS_MAP[request.transport] ?? TRANSPORT_CLASS_MAP.http}
                           title={t("dashboard.requests.downstreamTransport")}
                         >
-                          {TRANSPORT_LABELS[request.transport] ?? request.transport}
+                          {t(`dashboard.requests.transportLabel.${request.transport}`, { defaultValue: request.transport })}
                         </Badge>
                         {upstreamTransport ? (
                           <div className="text-[11px] text-muted-foreground">
-                            {t("dashboard.requests.upstreamTransport", { transport: TRANSPORT_LABELS[upstreamTransport] ?? upstreamTransport })}
+                            {t("dashboard.requests.upstreamTransport", { transport: t(`dashboard.requests.transportLabel.${upstreamTransport}`, { defaultValue: upstreamTransport }) })}
                           </div>
                         ) : null}
                       </div>
@@ -613,7 +601,7 @@ export function RecentRequestsTable({
               <div className="grid gap-3 sm:grid-cols-3">
                 <RequestDetailField label={t("dashboard.requests.columns.status")} value={selectedRequest ? t(`dashboard.requestStatus.${selectedRequest.status}`, { defaultValue: REQUEST_STATUS_LABELS[selectedRequest.status] ?? selectedRequest.status }) : "—"} />
                 <RequestDetailField label={t("dashboard.requests.columns.model")} value={selectedRequest ? formatModelLabel(selectedRequest.model, selectedRequest.reasoningEffort, selectedRequest.actualServiceTier ?? selectedRequest.serviceTier) : "—"} mono />
-                <RequestDetailField label={t("dashboard.requestDetails.requestKind")} value={selectedRequest ? (REQUEST_KIND_LABELS[selectedRequest.requestKind] ?? selectedRequest.requestKind) : "—"} />
+                <RequestDetailField label={t("dashboard.requestDetails.requestKind")} value={selectedRequest ? t(`dashboard.requestKind.${selectedRequest.requestKind}`, { defaultValue: selectedRequest.requestKind }) : "—"} />
                 <RequestDetailField label={t("dashboard.requests.columns.plan")} value={selectedRequest?.planType ? formatSlug(selectedRequest.planType) : "—"} />
                 <RequestDetailField label={t("dashboard.requestDetails.elapsed")} value={formatElapsed(selectedRequest?.latencyMs ?? null)} />
                 <RequestDetailField label="TTFT" value={formatElapsed(selectedRequest?.latencyFirstTokenMs ?? null)} />
@@ -628,7 +616,7 @@ export function RecentRequestsTable({
                 ) : null}
               </div>
               <div className="grid gap-3 sm:grid-cols-3">
-                <RequestDetailField label={t("dashboard.requests.columns.transport")} value={selectedRequest?.transport ? (TRANSPORT_LABELS[selectedRequest.transport] ?? selectedRequest.transport) : "—"} />
+                <RequestDetailField label={t("dashboard.requests.columns.transport")} value={selectedRequest?.transport ? t(`dashboard.requests.transportLabel.${selectedRequest.transport}`, { defaultValue: selectedRequest.transport }) : "—"} />
                 <RequestDetailField label={t("dashboard.requests.columns.time")} value={selectedRequest ? formatDateTimeInline(selectedRequest.requestedAt, dateDisplayFormat) : "—"} />
                 <RequestDetailField label={t("dashboard.requestDetails.errorCode")} value={selectedRequest?.errorCode ?? "—"} mono />
               </div>

@@ -36,12 +36,12 @@ function DailyTooltip({ active, payload, label, formatValue }: Partial<TooltipCo
 }
 
 export function KeyGroupDailyChart({ members }: { members: Member[] }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const [metric, setMetric] = useState<Metric>("tokens");
   const [hiddenMembers, setHiddenMembers] = useState<Set<string>>(() => new Set());
   const [showTable, setShowTable] = useState(false);
-  const number = new Intl.NumberFormat(i18n.language);
-  const currency = new Intl.NumberFormat(i18n.language, {
+  const number = new Intl.NumberFormat("en-US");
+  const currency = new Intl.NumberFormat("en-US", {
     style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6,
   });
   const formatValue = (value: number) => metric === "tokens" ? number.format(value) : currency.format(value);
