@@ -6,6 +6,7 @@ import {
   KeyDashboardOverviewSchema,
   KeyDashboardProfileSchema,
   KeyDashboardRequestLogsResponseSchema,
+  KeyDashboardUsageTrendSchema,
   KeyUsageSchema,
   type KeyDashboardProfile,
   type KeyDashboardRequestLogsResponse,
@@ -14,6 +15,10 @@ import {
 
 export function getKeyDashboardGroup(apiKey: string, signal: AbortSignal) {
   return get("/api/key-dashboard/group", KeyDashboardGroupSchema, { ...keyRequestOptions(apiKey), signal });
+}
+
+export function getKeyDashboardUsageTrend(apiKey: string, signal: AbortSignal) {
+  return get("/api/key-dashboard/usage-trend", KeyDashboardUsageTrendSchema, { ...keyRequestOptions(apiKey), signal });
 }
 
 export type InstallPlatform = "macos" | "linux" | "windows";
@@ -103,7 +108,7 @@ export async function getKeyDashboardData(
 // because the shared handler would remount it and start over.
 const adminRequestOptions = (signal: AbortSignal) => ({ signal, suppressUnauthorizedHandler: true });
 
-function adminKeyPath(keyId: string, route: "overview" | "request-logs" | "group"): string {
+function adminKeyPath(keyId: string, route: "overview" | "request-logs" | "group" | "usage-trend"): string {
   return `/api/api-keys/${encodeURIComponent(keyId)}/dashboard/${route}`;
 }
 
@@ -118,6 +123,10 @@ export function getAdminKeyDashboardRequestLogs(keyId: string, limit: number, of
     KeyDashboardRequestLogsResponseSchema,
     adminRequestOptions(signal),
   );
+}
+
+export function getAdminKeyDashboardUsageTrend(keyId: string, signal: AbortSignal) {
+  return get(adminKeyPath(keyId, "usage-trend"), KeyDashboardUsageTrendSchema, adminRequestOptions(signal));
 }
 
 export function getAdminKeyDashboardGroup(keyId: string, signal: AbortSignal) {

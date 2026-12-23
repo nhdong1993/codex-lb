@@ -1,5 +1,5 @@
 import { Activity, Coins, Database, DollarSign } from "lucide-react";
-import { useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
 import { RecentRequestsTable } from "@/features/dashboard/components/recent-requests-table";
@@ -33,13 +33,14 @@ const SAFE_COLUMN_WIDTHS: RequestLogColumnWidths = {
 type KeyDashboardOverviewProps = {
   profile: KeyDashboardProfile;
   usage: KeyUsage;
+  usageTrend: ReactNode;
   logs: KeyDashboardRequestLogsResponse;
   limit: number;
   offset: number;
   onPageChange: (limit: number, offset: number) => void;
 };
 
-export function KeyDashboardOverview({ profile, usage, logs, limit, offset, onPageChange }: KeyDashboardOverviewProps) {
+export function KeyDashboardOverview({ profile, usage, usageTrend, logs, limit, offset, onPageChange }: KeyDashboardOverviewProps) {
   const { t } = useTranslation();
   const requests = useMemo(
     () => logs.requests.map(toDashboardRequestLog),
@@ -85,7 +86,7 @@ export function KeyDashboardOverview({ profile, usage, logs, limit, offset, onPa
 
   return (
     <>
-      <KeyProfileCard profile={profile} limits={usage.limits} />
+      <KeyProfileCard profile={profile} limits={usage.limits} usageTrend={usageTrend} />
       <StatsGrid stats={stats} />
       <section className="space-y-4" aria-labelledby="key-dashboard-recent-requests">
         <div className="flex items-center justify-between">

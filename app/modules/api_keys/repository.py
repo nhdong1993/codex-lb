@@ -74,6 +74,7 @@ class ApiKeyTrendBucket:
     bucket_epoch: int
     total_tokens: int
     total_cost_usd: float
+    request_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -1047,11 +1048,12 @@ class ApiKeysRepository:
         # bucket sizes degrade to the full raw scan.
         merged: dict[int, list[float]] = {}
 
-        def _add(bucket_epoch: int, input_tokens: int, output_tokens: int, cost_usd: float) -> None:
-            entry = merged.setdefault(bucket_epoch, [0, 0, 0.0])
+        def _add(bucket_epoch: int, input_tokens: int, output_tokens: int, cost_usd: float, requests: int) -> None:
+            entry = merged.setdefault(bucket_epoch, [0, 0, 0.0, 0])
             entry[0] += input_tokens
             entry[1] += output_tokens
             entry[2] += cost_usd
+            entry[3] += requests
 
         raw_windows: list[RawWindow] = [(since, until)]
         if bucket_seconds > 0 and bucket_seconds % HOURLY_BUCKET_SECONDS == 0:
@@ -1070,6 +1072,7 @@ class ApiKeysRepository:
                     rollup.input_tokens,
                     rollup.output_or_reasoning_tokens,
                     rollup.cost_usd,
+                    rollup.request_count,
                 )
         if raw_windows:
             bind = self._session.get_bind()
@@ -1092,6 +1095,7 @@ class ApiKeysRepository:
                         0,
                     ).label("total_output_tokens"),
                     func.coalesce(func.sum(RequestLog.cost_usd), 0.0).label("total_cost_usd"),
+                    func.count().label("request_count"),
                 )
                 .where(
                     RequestLog.api_key_id == key_id,
@@ -1106,12 +1110,14 @@ class ApiKeysRepository:
                     int(row.total_input_tokens or 0),
                     int(row.total_output_tokens or 0),
                     float(row.total_cost_usd or 0.0),
+                    int(row.request_count),
                 )
         return [
             ApiKeyTrendBucket(
                 bucket_epoch=bucket_epoch,
                 total_tokens=int(entry[0] + entry[1]),
                 total_cost_usd=round(float(entry[2]), 6),
+                request_count=int(entry[3]),
             )
             for bucket_epoch, entry in sorted(merged.items())
         ]

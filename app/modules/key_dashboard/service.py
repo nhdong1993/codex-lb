@@ -22,10 +22,14 @@ from app.modules.key_dashboard.schemas import (
     KeyDashboardProfile,
     KeyDashboardRequestLog,
     KeyDashboardRequestLogsResponse,
+    KeyDashboardUsageHour,
+    KeyDashboardUsageTrendResponse,
 )
 from app.modules.request_logs.client_app import classify_client_app
 from app.modules.request_logs.mappers import log_status
 from app.modules.request_logs.repository import RequestLogsRepository
+
+_TREND_HOURS = 7 * 24
 
 
 class KeyDashboardService:
@@ -35,6 +39,25 @@ class KeyDashboardService:
 
     async def key_exists(self, api_key_id: str) -> bool:
         return await self._group_repository.key_exists(api_key_id)
+
+    async def get_usage_trend(self, api_key_id: str) -> KeyDashboardUsageTrendResponse:
+        now = utcnow()
+        # Whole UTC hours ending with the current one, so the first hour is never partial.
+        since = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=_TREND_HOURS - 1)
+        usage = await self._group_repository.hourly_usage(api_key_id, since, now)
+        hours: list[KeyDashboardUsageHour] = []
+        for offset in range(_TREND_HOURS):
+            start = since + timedelta(hours=offset)
+            bucket = usage.get(start)
+            hours.append(
+                KeyDashboardUsageHour(
+                    start=start,
+                    request_count=bucket.request_count if bucket else 0,
+                    total_tokens=bucket.total_tokens if bucket else 0,
+                    total_cost_usd=bucket.total_cost_usd if bucket else 0.0,
+                )
+            )
+        return KeyDashboardUsageTrendResponse(hours=hours)
 
     async def get_group_usage(self, api_key_id: str) -> KeyDashboardGroupResponse:
         until = utcnow()

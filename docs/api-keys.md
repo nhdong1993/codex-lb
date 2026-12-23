@@ -31,6 +31,8 @@ Keys can also be scoped to specific accounts, so a key draws quota only from the
 
 Open `/key-dashboard` and enter an active API key to view that key's name and masked prefix, lifecycle and policy details, configured usage limits, lifetime request/token/cost totals, and latest request logs with the calling app and reasoning effort. This page does not require the administrator dashboard password. While the browser tab is visible, the open Overview or Group keys tab refreshes itself every 30 seconds; a later request-log page stays where it is until you change pages or click Refresh.
 
+Beside the usage limits, the small **Usage over time** panel plots this key's requests, tokens, or USD cost per hour for the last 24 hours or 7 days, with the total and the hourly peak. Point at the line to read one hour in your browser's time zone. It refreshes every 5 minutes and when you click Refresh, and excludes internal warmup traffic. It shows what was consumed, not past percentages of a limit.
+
 The **Group keys** tab compares usage across keys in the same usage group over the last 30 days. Administrators assign a group in the **Usage group** field when creating or editing an API key. Use the same group name on each member; names are case-sensitive and surrounding spaces are trimmed. Leave the field blank to remove a key from sharing. Existing keys start without a group.
 
 For example, assign Alice's and Bob's keys to `Team A`. Either key can then see both members' names, masked prefixes, request counts, total tokens, cached tokens, and costs, including usage before they joined. Group totals include the current key and inactive or expired members' historical usage. Members cannot see each other's credentials, request details, limits, or backing accounts. Removed or reassigned members disappear on the next refresh.
@@ -43,7 +45,7 @@ The key is sent only as a Bearer header and stays in the current tab's memory by
 
 ### Open a key's dashboard as an administrator
 
-Select a key on the **APIs** page and click **Open key dashboard** to see its Overview and Group keys tabs without the key itself. This also works for disabled and expired keys, whose holders can no longer sign in to `/key-dashboard`. There is no Install tab: setup scripts contain the raw key, and codex-lb stores only its hash.
+Select a key on the **APIs** page and click **Open key dashboard** to see its Overview (including the usage panel) and Group keys tabs without the key itself. This also works for disabled and expired keys, whose holders can no longer sign in to `/key-dashboard`. There is no Install tab: setup scripts contain the raw key, and codex-lb stores only its hash.
 
 Only administrators can open this view; guests and API key holders are refused by the server. It shows the same privacy-safe fields the holder sees and changes nothing: limits, last-used time, and any key remembered on `/key-dashboard` in the same browser stay as they are.
 

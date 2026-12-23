@@ -88,7 +88,7 @@ const failure = (status: number) =>
 
 /** Serves the three endpoints; set `status` to make every later answer fail. */
 function serveDashboard(overrides: { isActive?: boolean; expiresAt?: string } = {}) {
-  const api = { status: 200, total: 60, usage: usage as object, logsDelay: 0, overview: 0, logs: [] as string[], group: 0, authorization: [] as (string | null)[] };
+  const api = { status: 200, trendStatus: 200, total: 60, usage: usage as object, logsDelay: 0, overview: 0, logs: [] as string[], group: 0, authorization: [] as (string | null)[] };
   server.use(
     http.get(`${BASE}/overview`, ({ request }) => {
       api.overview += 1;
@@ -109,6 +109,13 @@ function serveDashboard(overrides: { isActive?: boolean; expiresAt?: string } = 
         })
         : failure(api.status);
     }),
+    http.get(`${BASE}/usage-trend`, () => api.trendStatus === 200 && api.status === 200
+      ? HttpResponse.json({
+        hours: Array.from({ length: 168 }, (_, index) => ({
+          start: new Date(Date.UTC(2026, 8, 3, 13 + index)).toISOString(), requestCount: 2, totalTokens: 10, totalCostUsd: 0.1,
+        })),
+      })
+      : failure(api.status === 200 ? api.trendStatus : api.status)),
     http.get(`${BASE}/group`, () => {
       api.group += 1;
       return api.status === 200 ? HttpResponse.json(group) : failure(api.status);
@@ -164,6 +171,19 @@ describe("administrator view of a key dashboard", () => {
     expect(within(selected).getByText("Selected key")).toBeInTheDocument();
     expect(screen.queryByText("You")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Back to APIs" })).toHaveAttribute("href", "/apis?selected=key_1");
+  });
+
+  it("charts the key's usage beside its limits and removes it when access is lost", async () => {
+    const api = serveDashboard();
+    const user = userEvent.setup();
+    renderApp(DASHBOARD_PATH);
+    const chart = await screen.findByRole("region", { name: "Usage over time" });
+    expect(await within(chart).findByText("Total 48 · peak 2/hour")).toBeInTheDocument();
+    expect(screen.getByText("No usage limits are configured for this API key.")).toBeInTheDocument();
+    api.trendStatus = 403;
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText(ADMIN_REQUIRED)).toBeInTheDocument();
+    expect(screen.queryByText("Total 48 · peak 2/hour")).not.toBeInTheDocument();
   });
 
   it.each([

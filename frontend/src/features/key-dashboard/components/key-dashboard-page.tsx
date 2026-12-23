@@ -10,11 +10,12 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
-import { getKeyDashboardData, getKeyDashboardGroup } from "@/features/key-dashboard/api";
+import { getKeyDashboardData, getKeyDashboardGroup, getKeyDashboardUsageTrend } from "@/features/key-dashboard/api";
 import { KeyDashboardOverview } from "@/features/key-dashboard/components/key-dashboard-overview";
 import { KeyDashboardTabList } from "@/features/key-dashboard/components/key-dashboard-tab-list";
 import { KeyGroupPanel } from "@/features/key-dashboard/components/key-group-panel";
 import { KeyInstallPanel } from "@/features/key-dashboard/components/key-install-panel";
+import { KeyUsageTrend } from "@/features/key-dashboard/components/key-usage-trend";
 import { useVisibleRefresh } from "@/features/key-dashboard/hooks/use-visible-refresh";
 import type {
   KeyDashboardProfile,
@@ -52,6 +53,7 @@ export function KeyDashboardPage() {
   const [connectedKey, setConnectedKey] = useState("");
   const [activeTab, setActiveTab] = useState("overview");
   const [groupRefreshVersion, setGroupRefreshVersion] = useState(0);
+  const [trendRefreshSignal, setTrendRefreshSignal] = useState(0);
   const [groupReloadSignal, setGroupReloadSignal] = useState(0);
 
   const connected = profile !== null && usage !== null && logs !== null;
@@ -124,6 +126,7 @@ export function KeyDashboardPage() {
   useVisibleRefresh(refreshActiveTab, connectedKey !== "" && activeTab !== "install");
 
   const loadGroup = useCallback((signal: AbortSignal) => getKeyDashboardGroup(connectedKey, signal), [connectedKey]);
+  const loadTrend = useCallback((signal: AbortSignal) => getKeyDashboardUsageTrend(connectedKey, signal), [connectedKey]);
 
   useEffect(() => {
     if (!initialRememberedKey) return;
@@ -157,7 +160,7 @@ export function KeyDashboardPage() {
 
   return (
     <div className="min-h-screen bg-background">
-      <header className="border-b bg-card/80 backdrop-blur">
+      <header className="key-dashboard-header sticky top-0 z-20 border-b bg-card/80 backdrop-blur">
         <div className="mx-auto flex h-16 w-full max-w-[1500px] items-center justify-between px-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <div className="hidden h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary sm:flex">
@@ -177,9 +180,14 @@ export function KeyDashboardPage() {
                   variant="outline"
                   size="sm"
                   disabled={isLoading}
-                  onClick={() => activeTab === "group"
-                    ? setGroupRefreshVersion((value) => value + 1)
-                    : handlePageChange(limit, offset)}
+                  onClick={() => {
+                    if (activeTab === "group") {
+                      setGroupRefreshVersion((value) => value + 1);
+                      return;
+                    }
+                    handlePageChange(limit, offset);
+                    setTrendRefreshSignal((value) => value + 1);
+                  }}
                 >
                   {isLoading ? <Spinner size="sm" /> : <RefreshCw className="h-4 w-4" aria-hidden="true" />}
                   <span className="max-sm:sr-only">{t("keyDashboard.refresh")}</span>
@@ -250,6 +258,13 @@ export function KeyDashboardPage() {
                 <KeyDashboardOverview
                   profile={profile}
                   usage={usage}
+                  usageTrend={(
+                    <KeyUsageTrend
+                      loadTrend={loadTrend}
+                      refreshSignal={trendRefreshSignal}
+                      onUnauthorized={handleInstallUnauthorized}
+                    />
+                  )}
                   logs={logs}
                   limit={limit}
                   offset={offset}

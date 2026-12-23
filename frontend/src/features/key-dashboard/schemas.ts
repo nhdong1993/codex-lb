@@ -112,6 +112,17 @@ export const KeyDashboardGroupSchema = z.strictObject({
 
 export type KeyDashboardGroup = z.infer<typeof KeyDashboardGroupSchema>;
 
+export const KeyDashboardUsageTrendSchema = z.strictObject({
+  hours: z.array(z.strictObject({
+    start: z.iso.datetime({ offset: true }),
+    requestCount: z.number().int().nonnegative(),
+    totalTokens: z.number().int().nonnegative(),
+    totalCostUsd: z.number().nonnegative(),
+  })).length(168),
+});
+
+export type KeyDashboardUsageTrend = z.infer<typeof KeyDashboardUsageTrendSchema>;
+
 export function toDashboardRequestLog(
   request: z.infer<typeof KeyDashboardRequestLogSchema>,
 ): RequestLog {

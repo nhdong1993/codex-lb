@@ -13,7 +13,7 @@ from app.db.session import SessionLocal
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-ROUTES = ("overview", "request-logs", "group")
+ROUTES = ("overview", "request-logs", "group", "usage-trend")
 NOW = datetime(2026, 9, 10, 12, 30)
 
 PROFILE_FIELDS = {
@@ -150,18 +150,22 @@ async def test_admin_sees_what_the_active_key_holder_sees(async_client, db_setup
     usage = await async_client.get("/v1/usage", headers=_bearer(key))
     logs = await async_client.get("/api/key-dashboard/request-logs?limit=5", headers=_bearer(key))
     group = await async_client.get("/api/key-dashboard/group", headers=_bearer(key))
+    trend = await async_client.get("/api/key-dashboard/usage-trend", headers=_bearer(key))
 
     overview = await async_client.get(_url(key["id"], "overview"))
     admin_logs = await async_client.get(_url(key["id"], "request-logs") + "?limit=5")
     admin_group = await async_client.get(_url(key["id"], "group"))
+    admin_trend = await async_client.get(_url(key["id"], "usage-trend"))
 
-    for response in (overview, admin_logs, admin_group):
+    for response in (overview, admin_logs, admin_group, admin_trend):
         assert response.status_code == 200
         assert response.headers["cache-control"] == "private, no-store"
     assert overview.json() == {"profile": profile.json(), "usage": usage.json()}
     assert overview.json()["usage"]["limits"][0]["source"] == "api_key_limit"
     assert admin_logs.json() == logs.json()
     assert admin_group.json() == group.json()
+    assert admin_trend.json() == trend.json()
+    assert sum(hour["requestCount"] for hour in admin_trend.json()["hours"]) == 1
 
     assert set(overview.json()["profile"]) == PROFILE_FIELDS
     assert set(overview.json()["usage"]) == USAGE_FIELDS
@@ -173,7 +177,7 @@ async def test_admin_sees_what_the_active_key_holder_sees(async_client, db_setup
         row = await session.get(ApiKey, key["id"])
         assert row is not None
         key_hash = row.key_hash
-    for response in (overview, admin_logs, admin_group):
+    for response in (overview, admin_logs, admin_group, admin_trend):
         for secret in (key["key"], key["id"], peer["key"], peer["id"], key_hash, "private-", "192.0.2.77"):
             assert secret not in response.text
 
@@ -192,6 +196,7 @@ async def test_admin_can_view_keys_the_bearer_routes_reject(async_client, db_set
     overview = await async_client.get(_url(key["id"], "overview"))
     logs = await async_client.get(_url(key["id"], "request-logs"))
     group = await async_client.get(_url(key["id"], "group"))
+    trend = await async_client.get(_url(key["id"], "usage-trend"))
 
     assert overview.status_code == 200
     assert overview.json()["profile"]["name"] == "Retired"
@@ -201,6 +206,7 @@ async def test_admin_can_view_keys_the_bearer_routes_reject(async_client, db_set
     assert [row["requestId"] for row in logs.json()["requests"]] == ["req-retired"]
     assert group.status_code == 200
     assert group.json()["groupName"] is None
+    assert sum(hour["totalTokens"] for hour in trend.json()["hours"]) == 125
 
 
 @pytest.mark.parametrize("route", ROUTES)

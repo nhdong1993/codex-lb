@@ -12,10 +12,12 @@ import {
   getAdminKeyDashboardGroup,
   getAdminKeyDashboardOverview,
   getAdminKeyDashboardRequestLogs,
+  getAdminKeyDashboardUsageTrend,
 } from "@/features/key-dashboard/api";
 import { KeyDashboardOverview } from "@/features/key-dashboard/components/key-dashboard-overview";
 import { KeyDashboardTabList } from "@/features/key-dashboard/components/key-dashboard-tab-list";
 import { KeyGroupPanel } from "@/features/key-dashboard/components/key-group-panel";
+import { KeyUsageTrend } from "@/features/key-dashboard/components/key-usage-trend";
 import { useVisibleRefresh } from "@/features/key-dashboard/hooks/use-visible-refresh";
 import type { KeyDashboardProfile, KeyDashboardRequestLogsResponse, KeyUsage } from "@/features/key-dashboard/schemas";
 import { ApiError } from "@/lib/api-client";
@@ -89,6 +91,7 @@ function AdminKeyDashboardContent({ keyId, guard }: { keyId: string; guard: Guar
   const [failed, setFailed] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [groupReloadSignal, setGroupReloadSignal] = useState(0);
+  const [trendRefreshSignal, setTrendRefreshSignal] = useState(0);
   const [groupRefreshSignal, setGroupRefreshSignal] = useState(0);
   const requestRef = useRef<AbortController | null>(null);
   const limit = data?.limit ?? 25;
@@ -149,6 +152,11 @@ function AdminKeyDashboardContent({ keyId, guard }: { keyId: string; guard: Guar
     [guard, keyId],
   );
 
+  const loadTrend = useCallback(
+    (signal: AbortSignal) => guard(getAdminKeyDashboardUsageTrend(keyId, signal)),
+    [guard, keyId],
+  );
+
   const showsLoading = isLoading && activeTab === "overview";
 
   const showPage = (nextLimit: number, nextOffset: number) => {
@@ -168,7 +176,14 @@ function AdminKeyDashboardContent({ keyId, guard }: { keyId: string; guard: Guar
           variant="outline"
           size="sm"
           disabled={showsLoading}
-          onClick={() => activeTab === "group" ? setGroupRefreshSignal((value) => value + 1) : showPage(limit, offset)}
+          onClick={() => {
+            if (activeTab === "group") {
+              setGroupRefreshSignal((value) => value + 1);
+              return;
+            }
+            showPage(limit, offset);
+            setTrendRefreshSignal((value) => value + 1);
+          }}
         >
           {showsLoading ? <Spinner size="sm" /> : <RefreshCw className="size-4" aria-hidden="true" />}
           {t("keyDashboard.refresh")}
@@ -182,6 +197,7 @@ function AdminKeyDashboardContent({ keyId, guard }: { keyId: string; guard: Guar
             <KeyDashboardOverview
               profile={data.profile}
               usage={data.usage}
+              usageTrend={<KeyUsageTrend loadTrend={loadTrend} refreshSignal={trendRefreshSignal} />}
               logs={data.logs}
               limit={limit}
               offset={offset}

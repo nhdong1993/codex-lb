@@ -1,5 +1,6 @@
 import { format } from "date-fns";
-import { CalendarClock, Gauge, KeyRound, ShieldCheck } from "lucide-react";
+import { CalendarClock, ChartLine, Gauge, KeyRound, ShieldCheck } from "lucide-react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { Badge } from "@/components/ui/badge";
@@ -18,6 +19,7 @@ import {
 type KeyProfileCardProps = {
   profile: KeyDashboardProfile;
   limits: KeyUsageLimit[];
+  usageTrend: ReactNode;
 };
 
 function formatLimitValue(limit: KeyUsageLimit, value: number): string {
@@ -34,7 +36,7 @@ function isExpired(profile: KeyDashboardProfile): boolean {
   return profile.expiresAt !== null && new Date(profile.expiresAt).getTime() < Date.now();
 }
 
-export function KeyProfileCard({ profile, limits }: KeyProfileCardProps) {
+export function KeyProfileCard({ profile, limits, usageTrend }: KeyProfileCardProps) {
   const { t } = useTranslation();
   const dateDisplayFormat = useDateDisplayFormatStore((state) => state.dateDisplayFormat);
   const allModels = t("keyDashboard.profile.allModels");
@@ -114,62 +116,72 @@ export function KeyProfileCard({ profile, limits }: KeyProfileCardProps) {
         </div>
       </div>
 
-      <div className="border-t p-5">
-        <div className="mb-3 flex items-center gap-2 text-sm font-medium">
-          <Gauge className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-          {t("keyDashboard.profile.limits")}
-        </div>
-        {limits.length === 0 ? (
-          <p className="rounded-lg bg-muted/35 px-3 py-3 text-sm text-muted-foreground">
-            {t("keyDashboard.profile.noLimits")}
-          </p>
-        ) : (
-          <div className="grid gap-3 lg:grid-cols-2">
-            {limits.map((limit) => {
-              const usedPercent = limit.max_value > 0
-                ? Math.min(100, Math.max(0, (limit.current_value / limit.max_value) * 100))
-                : 0;
-              return (
-                <div
-                  key={`${limit.limit_type}:${limit.limit_window}:${limit.model_filter ?? "all"}`}
-                  className="rounded-lg border p-3"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <div className="text-sm font-medium">
-                        {t(`keyDashboard.limitType.${limit.limit_type}`, { defaultValue: formatSlug(limit.limit_type) })} · {t(`keyDashboard.limitWindow.${limit.limit_window}`, { defaultValue: formatSlug(limit.limit_window) })}
-                      </div>
-                      <div className="mt-0.5 text-xs text-muted-foreground">
-                        {limit.model_filter ?? allModels}
-                      </div>
-                    </div>
-                    <div className="text-right text-sm font-medium tabular-nums">
-                      {formatLimitValue(limit, limit.current_value)} / {formatLimitValue(limit, limit.max_value)}
-                    </div>
-                  </div>
-                  <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-muted">
-                    <div
-                      className="h-full rounded-full bg-sky-500 transition-[width]"
-                      style={{ width: `${usedPercent}%` }}
-                    />
-                  </div>
-                  <div className="mt-2 flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
-                    <span>
-                      {t("keyDashboard.profile.remaining", {
-                        value: formatLimitValue(limit, limit.remaining_value),
-                      })}
-                    </span>
-                    <span>
-                      {t("keyDashboard.profile.resets", {
-                        value: formatDateTimeInline(limit.reset_at, dateDisplayFormat),
-                      })}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
+      <div className="grid gap-6 border-t p-5 lg:grid-cols-2">
+        <div className="min-w-0">
+          <div className="mb-3 flex items-center gap-2 text-sm font-medium">
+            <Gauge className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+            {t("keyDashboard.profile.limits")}
           </div>
-        )}
+          {limits.length === 0 ? (
+            <p className="rounded-lg bg-muted/35 px-3 py-3 text-sm text-muted-foreground">
+              {t("keyDashboard.profile.noLimits")}
+            </p>
+          ) : (
+            <div className="grid gap-3">
+              {limits.map((limit) => {
+                const usedPercent = limit.max_value > 0
+                  ? Math.min(100, Math.max(0, (limit.current_value / limit.max_value) * 100))
+                  : 0;
+                return (
+                  <div
+                    key={`${limit.limit_type}:${limit.limit_window}:${limit.model_filter ?? "all"}`}
+                    className="rounded-lg border p-3"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <div className="text-sm font-medium">
+                          {t(`keyDashboard.limitType.${limit.limit_type}`, { defaultValue: formatSlug(limit.limit_type) })} · {t(`keyDashboard.limitWindow.${limit.limit_window}`, { defaultValue: formatSlug(limit.limit_window) })}
+                        </div>
+                        <div className="mt-0.5 text-xs text-muted-foreground">
+                          {limit.model_filter ?? allModels}
+                        </div>
+                      </div>
+                      <div className="text-right text-sm font-medium tabular-nums">
+                        {formatLimitValue(limit, limit.current_value)} / {formatLimitValue(limit, limit.max_value)}
+                      </div>
+                    </div>
+                    <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-muted">
+                      <div
+                        className="h-full rounded-full bg-sky-500 transition-[width]"
+                        style={{ width: `${usedPercent}%` }}
+                      />
+                    </div>
+                    <div className="mt-2 flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
+                      <span>
+                        {t("keyDashboard.profile.remaining", {
+                          value: formatLimitValue(limit, limit.remaining_value),
+                        })}
+                      </span>
+                      <span>
+                        {t("keyDashboard.profile.resets", {
+                          value: formatDateTimeInline(limit.reset_at, dateDisplayFormat),
+                        })}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="min-w-0">
+          <div className="mb-3 flex items-center gap-2 text-sm font-medium">
+            <ChartLine className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+            {t("keyDashboard.trend.title")}
+          </div>
+          {usageTrend}
+        </div>
       </div>
     </section>
   );
