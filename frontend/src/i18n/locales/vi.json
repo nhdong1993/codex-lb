@@ -194,6 +194,7 @@
   "keyDashboard.profile.allReasoningEfforts": "Mọi mức suy luận",
   "keyDashboard.profile.createdAt": "Ngày tạo",
   "keyDashboard.profile.enforcedValue": "Bắt buộc: {{value}}",
+  "keyDashboard.profile.expired": "Đã hết hạn",
   "keyDashboard.profile.expiresAt": "Hết hạn",
   "keyDashboard.profile.inactive": "Đã tắt",
   "keyDashboard.profile.inherited": "Chính sách mặc định",

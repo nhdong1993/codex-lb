@@ -923,6 +923,11 @@ class ApiKeysService:
             raise ApiKeyInvalidError("API key has expired")
         return _to_api_key_data(row)
 
+    async def find_key(self, key_id: str) -> ApiKeyData | None:
+        """Load a key for administrator inspection, disabled and expired ones included."""
+        row = await self._repository.get_by_id(key_id)
+        return None if row is None else _to_api_key_data(row)
+
     async def enforce_limits_for_request(
         self,
         key_id: str,
@@ -1308,33 +1313,44 @@ class ApiKeysService:
         )
         return _build_api_key_trends(key_id, buckets, since, now, _DETAIL_BUCKET_SECONDS)
 
-    async def get_key_usage_summary_for_self(self, key_id: str) -> ApiKeySelfUsageData | None:
-        """Return usage summary + current limits for a single key (self-service lookup)."""
+    async def get_key_usage_summary_for_self(
+        self, key_id: str, *, persist_resets: bool = True
+    ) -> ApiKeySelfUsageData | None:
+        """Return usage summary + current limits for a single key (self-service lookup).
+
+        ``persist_resets=False`` reports elapsed limits as reset without writing them: a reset landing
+        between a request's limit load and its reservation makes that request fail with a false 429.
+        """
         row = await self._repository.get_by_id(key_id)
         if row is None:
             return None
 
         now = utcnow()
         # Reset any expired limits before reading state
-        limits_reset = await _lazy_reset_expired_limits(self._repository, row.limits, now=now)
+        limits_reset = persist_resets and await _lazy_reset_expired_limits(self._repository, row.limits, now=now)
         refreshed = await self._repository.get_by_id(key_id) if limits_reset else row
         if refreshed is None:
             return None
 
         usage = await self._repository.get_usage_summary_by_key_id(key_id)
-        limits = [
-            ApiKeySelfLimitData(
-                limit_type=limit.limit_type.value,
-                limit_window=limit.limit_window.value,
-                max_value=limit.max_value,
-                current_value=max(0, min(limit.current_value, limit.max_value)),
-                remaining_value=max(0, limit.max_value - max(0, min(limit.current_value, limit.max_value))),
-                model_filter=limit.model_filter,
-                reset_at=limit.reset_at,
-                source="api_key_limit",
+        limits: list[ApiKeySelfLimitData] = []
+        for limit in refreshed.limits:
+            elapsed = not persist_resets and limit.reset_at < now
+            current_value = 0 if elapsed else max(0, min(limit.current_value, limit.max_value))
+            limits.append(
+                ApiKeySelfLimitData(
+                    limit_type=limit.limit_type.value,
+                    limit_window=limit.limit_window.value,
+                    max_value=limit.max_value,
+                    current_value=current_value,
+                    remaining_value=max(0, limit.max_value - current_value),
+                    model_filter=limit.model_filter,
+                    reset_at=(
+                        advance_limit_reset(limit.reset_at, now, limit.limit_window) if elapsed else limit.reset_at
+                    ),
+                    source="api_key_limit",
+                )
             )
-            for limit in refreshed.limits
-        ]
         return ApiKeySelfUsageData(
             request_count=usage.request_count,
             total_tokens=usage.total_tokens,

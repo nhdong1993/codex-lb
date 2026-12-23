@@ -4,6 +4,7 @@ from datetime import date, datetime
 
 from pydantic import Field
 
+from app.modules.proxy.schemas import V1UsageResponse
 from app.modules.shared.schemas import DashboardModel
 
 
@@ -23,6 +24,11 @@ class KeyDashboardProfile(DashboardModel):
     enforced_service_tier: str | None = None
     traffic_class: str
     transport_policy_override: str | None = None
+
+
+class KeyDashboardOverviewResponse(DashboardModel):
+    profile: KeyDashboardProfile
+    usage: V1UsageResponse
 
 
 class KeyDashboardCostBreakdown(DashboardModel):

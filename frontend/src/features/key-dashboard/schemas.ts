@@ -2,12 +2,13 @@ import { z } from "zod";
 
 import { RequestLogSchema, type RequestLog } from "@/features/dashboard/schemas";
 
+// Limits are 64-bit on the server, and `.int()` rejects values past 2^53.
 export const KeyUsageLimitSchema = z.strictObject({
   limit_type: z.string(),
   limit_window: z.string(),
-  max_value: z.number().int().nonnegative(),
-  current_value: z.number().int().nonnegative(),
-  remaining_value: z.number().int().nonnegative(),
+  max_value: z.number().nonnegative(),
+  current_value: z.number().nonnegative(),
+  remaining_value: z.number().nonnegative(),
   model_filter: z.string().nullable(),
   reset_at: z.iso.datetime({ offset: true }),
   source: z.string(),
@@ -37,6 +38,11 @@ export const KeyDashboardProfileSchema = z.strictObject({
   enforcedServiceTier: z.string().nullable(),
   trafficClass: z.string(),
   transportPolicyOverride: z.string().nullable(),
+});
+
+export const KeyDashboardOverviewSchema = z.strictObject({
+  profile: KeyDashboardProfileSchema,
+  usage: KeyUsageSchema,
 });
 
 const KeyDashboardCostBreakdownSchema = z.strictObject({

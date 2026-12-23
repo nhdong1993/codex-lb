@@ -33,6 +33,9 @@ class KeyDashboardService:
         self._repository = repository
         self._group_repository = group_repository
 
+    async def key_exists(self, api_key_id: str) -> bool:
+        return await self._group_repository.key_exists(api_key_id)
+
     async def get_group_usage(self, api_key_id: str) -> KeyDashboardGroupResponse:
         until = utcnow()
         since = until - timedelta(days=30)

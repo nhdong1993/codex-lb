@@ -6,7 +6,6 @@ import { AlertMessage } from "@/components/alert-message";
 import { Button } from "@/components/ui/button";
 import { SpinnerBlock } from "@/components/ui/spinner";
 import { StatsGrid } from "@/features/dashboard/components/stats-grid";
-import { getKeyDashboardGroup } from "@/features/key-dashboard/api";
 import type { KeyDashboardGroup } from "@/features/key-dashboard/schemas";
 import { ApiError } from "@/lib/api-client";
 import { formatCompactNumber, formatCurrency } from "@/utils/formatters";
@@ -16,12 +15,18 @@ const KeyGroupDailyChart = lazy(() => import("./key-group-daily-chart").then((mo
 })));
 
 type Props = {
-  apiKey: string;
+  /** Must keep its identity between renders: a new function reloads the panel. */
+  loadGroup: (signal: AbortSignal) => Promise<KeyDashboardGroup>;
+  /** Automatic reload: skipped while a request is pending. */
   reloadSignal: number;
-  onUnauthorized: () => void;
+  /** Manual reload: always runs and replaces a pending request, keeping the data on screen. */
+  refreshSignal?: number;
+  onUnauthorized?: () => void;
+  /** Words the panel for an administrator looking at someone else's key. */
+  adminView?: boolean;
 };
 
-export function KeyGroupPanel({ apiKey, reloadSignal, onUnauthorized }: Props) {
+export function KeyGroupPanel({ loadGroup, reloadSignal, refreshSignal = 0, onUnauthorized, adminView = false }: Props) {
   const { t, i18n } = useTranslation();
   const [data, setData] = useState<KeyDashboardGroup | null>(null);
   const [error, setError] = useState(false);
@@ -30,9 +35,10 @@ export function KeyGroupPanel({ apiKey, reloadSignal, onUnauthorized }: Props) {
   const requestRef = useRef<AbortController | null>(null);
 
   const fetchGroup = useCallback(() => {
+    requestRef.current?.abort();
     const controller = new AbortController();
     requestRef.current = controller;
-    void getKeyDashboardGroup(apiKey, controller.signal).then((group) => {
+    void loadGroup(controller.signal).then((group) => {
       if (!controller.signal.aborted) {
         setError(false);
         setData(group);
@@ -40,7 +46,7 @@ export function KeyGroupPanel({ apiKey, reloadSignal, onUnauthorized }: Props) {
     }).catch((caught: unknown) => {
       if (controller.signal.aborted) return;
       if (caught instanceof ApiError && caught.status === 401) {
-        onUnauthorized();
+        onUnauthorized?.();
       } else {
         setError(true);
       }
@@ -48,22 +54,21 @@ export function KeyGroupPanel({ apiKey, reloadSignal, onUnauthorized }: Props) {
       if (requestRef.current === controller) requestRef.current = null;
     });
     return controller;
-  }, [apiKey, onUnauthorized]);
+  }, [loadGroup, onUnauthorized]);
 
   useEffect(() => {
     const controller = fetchGroup();
     return () => controller.abort();
-  }, [fetchGroup, retryVersion]);
+  }, [fetchGroup, refreshSignal, retryVersion]);
 
   const handledSignalRef = useRef(reloadSignal);
-  const hasData = data !== null;
   useEffect(() => {
     if (reloadSignal === handledSignalRef.current) return;
     handledSignalRef.current = reloadSignal;
     // Automatic reloads never abort a pending request; only unmount does.
-    if (!hasData || requestRef.current) return;
+    if (requestRef.current) return;
     fetchGroup();
-  }, [fetchGroup, hasData, reloadSignal]);
+  }, [fetchGroup, reloadSignal]);
 
   useEffect(() => () => requestRef.current?.abort(), []);
 
@@ -84,7 +89,7 @@ export function KeyGroupPanel({ apiKey, reloadSignal, onUnauthorized }: Props) {
       <div className="rounded-xl border border-dashed bg-card px-6 py-14 text-center">
         <Users className="mx-auto mb-4 size-8 text-muted-foreground" aria-hidden="true" />
         <h2 className="text-lg font-semibold">{t("keyDashboard.group.emptyTitle")}</h2>
-        <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">{t("keyDashboard.group.emptyDescription")}</p>
+        <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">{t(adminView ? "apis.keyDashboard.groupEmpty" : "keyDashboard.group.emptyDescription")}</p>
       </div>
     </div>
   );
@@ -110,7 +115,7 @@ export function KeyGroupPanel({ apiKey, reloadSignal, onUnauthorized }: Props) {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h2 id="key-group-title" className="break-words text-xl font-semibold">{data.groupName}</h2>
-          <p className="mt-1 text-sm text-muted-foreground">{t("keyDashboard.group.description")}</p>
+          <p className="mt-1 text-sm text-muted-foreground">{t(adminView ? "apis.keyDashboard.groupDescription" : "keyDashboard.group.description")}</p>
           <p className="mt-1 text-xs text-muted-foreground">{date(data.from)} – {date(data.until)}</p>
         </div>
         <span className="rounded-full border bg-muted px-3 py-1 text-xs font-medium">{t("keyDashboard.group.period")}</span>
@@ -119,10 +124,10 @@ export function KeyGroupPanel({ apiKey, reloadSignal, onUnauthorized }: Props) {
       <Suspense fallback={<SpinnerBlock />}>
         <KeyGroupDailyChart members={data.members} />
       </Suspense>
-      <div className="overflow-x-auto rounded-xl border bg-card">
+      <div className="scroll-frame overflow-x-auto rounded-xl border bg-card">
         <table className="w-full min-w-[680px] text-sm">
           <caption className="sr-only">{t("keyDashboard.group.members")}</caption>
-          <thead className="border-b bg-muted/40 text-xs text-muted-foreground">
+          <thead className="text-xs text-muted-foreground">
             <tr>
               <th scope="col" className="px-4 py-3 text-left font-medium">{t("keyDashboard.group.member")}</th>
               {(["requests", "tokens", "cached", "cost"] as const).map((metric) => (
@@ -136,7 +141,7 @@ export function KeyGroupPanel({ apiKey, reloadSignal, onUnauthorized }: Props) {
                 <th scope="row" className="max-w-64 px-4 py-4 text-left font-normal">
                   <div className="flex items-center gap-2">
                     <span className="break-words font-medium">{member.name}</span>
-                    {member.isCurrentKey ? <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">{t("keyDashboard.group.you")}</span> : null}
+                    {member.isCurrentKey ? <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">{t(adminView ? "apis.keyDashboard.selectedKey" : "keyDashboard.group.you")}</span> : null}
                   </div>
                   <div className="mt-1 font-mono text-xs text-muted-foreground">{member.keyPrefix}</div>
                 </th>

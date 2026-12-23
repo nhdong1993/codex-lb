@@ -30,6 +30,10 @@ function policyList(values: string[] | null, fallback: string): string {
   return values && values.length > 0 ? values.join(", ") : fallback;
 }
 
+function isExpired(profile: KeyDashboardProfile): boolean {
+  return profile.expiresAt !== null && new Date(profile.expiresAt).getTime() < Date.now();
+}
+
 export function KeyProfileCard({ profile, limits }: KeyProfileCardProps) {
   const { t } = useTranslation();
   const dateDisplayFormat = useDateDisplayFormatStore((state) => state.dateDisplayFormat);
@@ -54,6 +58,8 @@ export function KeyProfileCard({ profile, limits }: KeyProfileCardProps) {
     },
   ];
 
+  const usable = profile.isActive && !isExpired(profile);
+
   const models = profile.enforcedModel ?? policyList(profile.allowedModels, allModels);
 
   return (
@@ -72,12 +78,12 @@ export function KeyProfileCard({ profile, limits }: KeyProfileCardProps) {
         </div>
         <Badge
           variant="outline"
-          className="w-fit border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+          className={usable
+            ? "w-fit border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+            : "w-fit text-muted-foreground"}
         >
           <ShieldCheck className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-          {profile.isActive
-            ? t("keyDashboard.profile.active")
-            : t("keyDashboard.profile.inactive")}
+          {t(`keyDashboard.profile.${usable ? "active" : profile.isActive ? "expired" : "inactive"}`)}
         </Badge>
       </div>
 

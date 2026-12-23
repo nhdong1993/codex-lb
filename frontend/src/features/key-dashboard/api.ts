@@ -3,6 +3,7 @@ import { z } from "zod";
 import { ApiError, get } from "@/lib/api-client";
 import {
   KeyDashboardGroupSchema,
+  KeyDashboardOverviewSchema,
   KeyDashboardProfileSchema,
   KeyDashboardRequestLogsResponseSchema,
   KeyUsageSchema,
@@ -96,4 +97,29 @@ export async function getKeyDashboardData(
   }
   const [profile, usage, logs] = await Promise.all(requests);
   return { profile, usage, logs };
+}
+
+// Administrator reads: they use the dashboard session, never a key credential. The page handles a 401 itself,
+// because the shared handler would remount it and start over.
+const adminRequestOptions = (signal: AbortSignal) => ({ signal, suppressUnauthorizedHandler: true });
+
+function adminKeyPath(keyId: string, route: "overview" | "request-logs" | "group"): string {
+  return `/api/api-keys/${encodeURIComponent(keyId)}/dashboard/${route}`;
+}
+
+export function getAdminKeyDashboardOverview(keyId: string, signal: AbortSignal) {
+  return get(adminKeyPath(keyId, "overview"), KeyDashboardOverviewSchema, adminRequestOptions(signal));
+}
+
+export function getAdminKeyDashboardRequestLogs(keyId: string, limit: number, offset: number, signal: AbortSignal) {
+  const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  return get(
+    `${adminKeyPath(keyId, "request-logs")}?${params.toString()}`,
+    KeyDashboardRequestLogsResponseSchema,
+    adminRequestOptions(signal),
+  );
+}
+
+export function getAdminKeyDashboardGroup(keyId: string, signal: AbortSignal) {
+  return get(adminKeyPath(keyId, "group"), KeyDashboardGroupSchema, adminRequestOptions(signal));
 }
