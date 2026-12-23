@@ -21,6 +21,18 @@ def test_stock_compose_uses_user_defined_default_bridge(compose_name: str) -> No
         assert "dns" not in service
 
 
+def test_compose_dev_frontend_is_published_on_loopback_only() -> None:
+    compose: dict[str, Any] = yaml.safe_load((_REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+
+    assert compose["services"]["frontend"]["ports"] == ["127.0.0.1:5173:5173"]
+
+
+def test_compose_dev_frontend_build_excludes_host_node_modules() -> None:
+    # The inline Dockerfile copies the context over the locked install.
+    # Compare the whole file: a later "!node_modules/" rule would cancel the exclusion.
+    assert (_REPO_ROOT / "frontend/.dockerignore").read_text(encoding="utf-8").split() == ["node_modules/"]
+
+
 def test_standalone_docker_examples_use_named_bridge() -> None:
     readme = (_REPO_ROOT / "README.md").read_text(encoding="utf-8")
     standalone_launches = readme.count("docker run -d --name codex-lb")
