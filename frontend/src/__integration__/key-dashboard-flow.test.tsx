@@ -1,5 +1,5 @@
 import { HttpResponse, http } from "msw";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -88,6 +88,16 @@ const usagePayload = {
   account_pool_usage: null,
 };
 
+// Hour n (1-168) holds n requests, 10n tokens, and n cents.
+const trendPayload = {
+  hours: Array.from({ length: 168 }, (_, index) => ({
+    start: new Date(Date.UTC(2026, 8, 3, 13 + index)).toISOString(),
+    requestCount: index + 1,
+    totalTokens: (index + 1) * 10,
+    totalCostUsd: (index + 1) / 100,
+  })),
+};
+
 describe("API key dashboard integration", () => {
   beforeEach(() => {
     window.history.pushState({}, "", "/key-dashboard");
@@ -95,7 +105,7 @@ describe("API key dashboard integration", () => {
     useDateDisplayFormatStore.setState({ dateDisplayFormat: "iso8601" });
     server.use(http.get("/api/key-dashboard/group", () => HttpResponse.json({
       groupName: null, from: "2026-08-11T12:00:00Z", until: "2026-09-10T12:00:00Z", members: [],
-    })));
+    })), http.get("/api/key-dashboard/usage-trend", () => HttpResponse.json(trendPayload)));
   });
 
   afterEach(async () => {
@@ -225,6 +235,53 @@ describe("API key dashboard integration", () => {
       ] },
     ],
   };
+
+  it("charts the key's hourly usage and switches metric and window without another request", async () => {
+    const user = userEvent.setup();
+    mockDashboard();
+    const authorization: (string | null)[] = [];
+    server.use(http.get("/api/key-dashboard/usage-trend", ({ request }) => {
+      authorization.push(request.headers.get("Authorization"));
+      return HttpResponse.json(trendPayload);
+    }));
+    renderWithProviders(<App />);
+    await connect(user);
+
+    const panel = await screen.findByRole("region", { name: "Usage over time" });
+    expect(within(panel).getByRole("radio", { name: "Requests" })).toBeChecked();
+    expect(within(panel).getByRole("radio", { name: "24h" })).toBeChecked();
+    const line = await within(panel).findByRole("img", { name: "Total 3.76K · peak 168/hour" });
+    const pointCount = () => line.querySelector("polyline")?.getAttribute("points")?.split(" ").length;
+    expect(pointCount()).toBe(24);
+    await user.click(within(panel).getByRole("radio", { name: "Tokens" }));
+    expect(within(panel).getByText("Total 37.56K · peak 1.68K/hour")).toBeInTheDocument();
+    await user.click(within(panel).getByRole("radio", { name: "7D" }));
+    expect(within(panel).getByText("Total 141.96K · peak 1.68K/hour")).toBeInTheDocument();
+    expect(pointCount()).toBe(168);
+    await user.click(within(panel).getByRole("radio", { name: "Cost" }));
+    expect(within(panel).getByText("Total $141.96 · peak $1.68/hour")).toBeInTheDocument();
+
+    vi.spyOn(line, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 290, 28));
+    fireEvent.pointerMove(line, { clientX: 289 });
+    expect(within(panel).getByText(/· \$1\.68$/)).toBeInTheDocument();
+    fireEvent.pointerMove(line, { clientX: 2 });
+    expect(within(panel).getByText(/· \$0\.02$/)).toBeInTheDocument();
+    fireEvent.pointerLeave(line);
+    expect(within(panel).queryByText(/· \$0\.02$/)).not.toBeInTheDocument();
+    expect(authorization).toEqual([`Bearer ${TEST_KEY}`]);
+  });
+
+  it("disconnects when the usage trend answers 401", async () => {
+    const user = userEvent.setup();
+    mockDashboard();
+    renderWithProviders(<App />);
+    await connect(user);
+    server.use(http.get("/api/key-dashboard/usage-trend", () =>
+      HttpResponse.json({ error: { code: "invalid_api_key", message: "Invalid" } }, { status: 401 })));
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByRole("button", { name: "Open dashboard" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Usage over time" })).not.toBeInTheDocument();
+  });
 
   it("loads group members only on tab entry and refreshes current membership", async () => {
     mockDashboard();
@@ -859,6 +916,74 @@ describe("API key dashboard integration", () => {
       expect(await screen.findByText("777")).toBeInTheDocument();
       expect(calls).toEqual({ profile: 2, usage: 2, logs: ["0", "0"] });
       expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled();
+    });
+
+    it("reads the trend every 5 minutes, keeps the choices, and isolates its failures", async () => {
+      countDashboard();
+      let calls = 0;
+      let status = 200;
+      server.use(http.get("/api/key-dashboard/usage-trend", () => {
+        calls += 1;
+        return status === 200
+          ? HttpResponse.json(calls === 1 ? trendPayload : { hours: trendPayload.hours.map((hour) => ({ ...hour, totalTokens: 1 })) })
+          : HttpResponse.json({ error: { code: "failed", message: "Failed" } }, { status });
+      }));
+      const user = setupUser();
+      renderWithProviders(<App />);
+      await connect(user);
+      const panel = await screen.findByRole("region", { name: "Usage over time" });
+      await within(panel).findByText(/^Total/);
+      await user.click(within(panel).getByRole("radio", { name: "Tokens" }));
+      await user.click(within(panel).getByRole("radio", { name: "7D" }));
+      await tick(60_000);
+      expect(calls).toBe(1);
+      await tick(240_000);
+      expect(await within(panel).findByText("Total 168 · peak 1/hour")).toBeInTheDocument();
+      expect(calls).toBe(2);
+
+      status = 500;
+      await user.click(screen.getByRole("button", { name: "Refresh" }));
+      expect(await within(panel).findByText("Unable to load")).toBeInTheDocument();
+      expect(within(panel).getByText("Total 168 · peak 1/hour")).toBeInTheDocument();
+      expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument();
+      const line = within(panel).getByRole("img");
+      vi.spyOn(line, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 290, 28));
+      fireEvent.pointerMove(line, { clientX: 0 });
+      expect(within(panel).getByText(/· 1$/)).toBeInTheDocument();
+      expect(within(panel).getByText("Unable to load")).toBeInTheDocument();
+    });
+
+    it("never reports a trend that has not loaded as zero usage", async () => {
+      countDashboard();
+      server.use(http.get("/api/key-dashboard/usage-trend", () =>
+        HttpResponse.json({ error: { code: "failed", message: "Failed" } }, { status: 500 })));
+      renderWithProviders(<App />);
+      await connect(setupUser());
+      const panel = await screen.findByRole("region", { name: "Usage over time" });
+      expect(await within(panel).findByText("Unable to load")).toBeInTheDocument();
+      expect(within(panel).queryByRole("img")).not.toBeInTheDocument();
+      expect(within(panel).queryByText(/^Total/)).not.toBeInTheDocument();
+    });
+
+    it("connects while the trend is pending and cancels it on disconnect", async () => {
+      countDashboard();
+      let signal: AbortSignal | undefined;
+      let calls = 0;
+      server.use(http.get("/api/key-dashboard/usage-trend", async ({ request }) => {
+        calls += 1;
+        signal = request.signal;
+        await new Promise(() => undefined);
+      }));
+      const user = setupUser();
+      renderWithProviders(<App />);
+      await connect(user);
+      expect(screen.getByRole("heading", { name: "Production client" })).toBeInTheDocument();
+      await waitFor(() => expect(signal).toBeDefined());
+      await tick(300_000);
+      expect(calls).toBe(1);
+      expect(signal?.aborted).toBe(false);
+      await user.click(screen.getByRole("button", { name: "Disconnect" }));
+      await waitFor(() => expect(signal?.aborted).toBe(true));
     });
 
     it("pauses while hidden and refreshes once when visible again", async () => {

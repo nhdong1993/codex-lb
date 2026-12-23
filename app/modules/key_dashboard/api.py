@@ -20,6 +20,7 @@ from app.modules.key_dashboard.schemas import (
     KeyDashboardOverviewResponse,
     KeyDashboardProfile,
     KeyDashboardRequestLogsResponse,
+    KeyDashboardUsageTrendResponse,
 )
 from app.modules.model_sources.websocket_capability import source_only_key_supports_websockets
 from app.modules.proxy._service.support import configured_upstream_stream_transport
@@ -64,6 +65,17 @@ async def get_key_dashboard_group(
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["Vary"] = "Authorization"
     return await context.service.get_group_usage(api_key.id)
+
+
+@router.get("/usage-trend", response_model=KeyDashboardUsageTrendResponse)
+async def get_key_dashboard_usage_trend(
+    response: Response,
+    context: KeyDashboardContext = Depends(get_key_dashboard_context),
+    api_key: ApiKeyData = Security(validate_usage_api_key),
+) -> KeyDashboardUsageTrendResponse:
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Vary"] = "Authorization"
+    return await context.service.get_usage_trend(api_key.id)
 
 
 @router.get("/install-script", response_class=PlainTextResponse)
@@ -155,3 +167,11 @@ async def get_admin_key_dashboard_group(
     context: KeyDashboardContext = Depends(get_key_dashboard_context),
 ) -> KeyDashboardGroupResponse:
     return await context.service.get_group_usage(key_id)
+
+
+@admin_router.get("/usage-trend", response_model=KeyDashboardUsageTrendResponse)
+async def get_admin_key_dashboard_usage_trend(
+    key_id: str,
+    context: KeyDashboardContext = Depends(get_key_dashboard_context),
+) -> KeyDashboardUsageTrendResponse:
+    return await context.service.get_usage_trend(key_id)

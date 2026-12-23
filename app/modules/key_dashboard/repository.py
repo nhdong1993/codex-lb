@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import ApiKey, RequestLog, RequestUsageHourlyRollup
 from app.modules.accounts.usage_time_rollup import WARMUP_REQUEST_KINDS, to_dimension
 from app.modules.accounts.usage_time_rollup_read import epoch_to_datetime, raw_windows_clause, read_hourly_window
+from app.modules.api_keys.repository import ApiKeysRepository, ApiKeyTrendBucket
 
 
 @dataclass(slots=True)
@@ -39,6 +40,10 @@ class KeyDashboardRepository:
 
     async def key_exists(self, key_id: str) -> bool:
         return await self._session.scalar(select(ApiKey.id).where(ApiKey.id == key_id)) is not None
+
+    async def hourly_usage(self, key_id: str, since: datetime, until: datetime) -> dict[datetime, ApiKeyTrendBucket]:
+        buckets = await ApiKeysRepository(self._session).trends_by_key(key_id, since, until)
+        return {epoch_to_datetime(bucket.bucket_epoch): bucket for bucket in buckets}
 
     async def group_usage(self, key_id: str, since: datetime, until: datetime) -> KeyGroupUsage:
         # Read membership from persistence, never the authentication cache.

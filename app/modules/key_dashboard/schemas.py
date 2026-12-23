@@ -73,6 +73,17 @@ class KeyDashboardRequestLogsResponse(DashboardModel):
     has_more: bool
 
 
+class KeyDashboardUsageHour(DashboardModel):
+    start: datetime
+    request_count: int
+    total_tokens: int
+    total_cost_usd: float
+
+
+class KeyDashboardUsageTrendResponse(DashboardModel):
+    hours: list[KeyDashboardUsageHour]
+
+
 class KeyDashboardGroupDay(DashboardModel):
     date: date
     total_tokens: int

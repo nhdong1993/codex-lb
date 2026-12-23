@@ -154,6 +154,11 @@
   --sidebar-ring: oklch(0.556 0 0);
 }
 
+/* Keeps focused content out from under the pinned header: h-16 plus its border. */
+html:has(.key-dashboard-header) {
+  scroll-padding-top: calc(4rem + 1px);
+}
+
 /* Key dashboard Install tab: its own palette, set through the shared tokens. */
 .install-surface {
   --primary: oklch(0.46 0.09 172);

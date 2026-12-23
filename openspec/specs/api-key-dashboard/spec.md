@@ -106,6 +106,8 @@ After successful key authentication, the SPA SHALL display the authenticated key
 
 The profile presentation MUST distinguish lifecycle metadata from models, MUST display only model values in the policy section, and MUST format non-null lifecycle timestamps in browser-local time as `HH:mm:ss  dd/MM/yyyy`, independent of administrator date preferences. The usage summary cards MUST use distinct semantic accent colors, and the recent-request column widths MUST be balanced for the privacy-safe column set at desktop widths while preserving horizontal overflow on narrow viewports.
 
+Overview SHALL place the key's usage trend panel in the usage limits section: beside the limits, which stack in one column, on viewports of at least 1024 pixels, and below them on narrower ones. The panel SHALL be shown whether or not the key has limits.
+
 The page SHALL provide accessible Overview and Install tabs, refresh, pagination, and disconnect actions. Disconnecting MUST clear the in-memory credential, any remembered credential, and cached key-dashboard data and return to the API key entry screen.
 
 #### Scenario: Render lifetime statistics and recent logs
@@ -356,7 +358,7 @@ While connected, the key dashboard SHALL refresh the data of the active Overview
 
 Automatic refreshes MUST NOT show a loading indicator or clear displayed data. A non-401 failure MUST keep the displayed data and show an error alert that is removed after the next successful refresh; a 401 MUST disconnect as defined for other key-dashboard requests. An automatic refresh MUST NOT start while a request of the same tab is pending and MUST NOT abort a pending request. A manual Refresh, request-log page change, or connect MUST still run, and the response of a superseded automatic refresh MUST be discarded.
 
-On Overview, every automatic refresh SHALL reload the profile and usage; it SHALL reload request logs only while the first log page is displayed and MUST keep a later page unchanged. On Group keys, automatic refreshes MUST keep the selected chart metric, the open daily table, and each member's visibility, identifying members by name and masked prefix rather than position.
+The usage trend panel follows its own schedule. On Overview, every automatic refresh SHALL reload the profile and usage; it SHALL reload request logs only while the first log page is displayed and MUST keep a later page unchanged. On Group keys, automatic refreshes MUST keep the selected chart metric, the open daily table, and each member's visibility, identifying members by name and masked prefix rather than position.
 
 #### Scenario: Refresh the visible Overview
 
@@ -650,11 +652,11 @@ The Install tab SHALL preselect macOS, Linux, or Windows from the operating syst
 
 ### Requirement: Administrator view of any key dashboard
 
-The system SHALL expose `GET /api/api-keys/{key_id}/dashboard/overview`, `/request-logs`, and `/group` to dashboard principals with the administrator role only. Authorization MUST be decided before the key is looked up: a guest principal MUST receive 403 `admin_access_required`, and a request without a dashboard principal MUST receive 401, whether or not the key exists and even when it carries a valid API key credential. These endpoints MUST be read-only.
+The system SHALL expose `GET /api/api-keys/{key_id}/dashboard/overview`, `/request-logs`, `/group`, and `/usage-trend` to dashboard principals with the administrator role only. Authorization MUST be decided before the key is looked up: a guest principal MUST receive 403 `admin_access_required`, and a request without a dashboard principal MUST receive 401, whether or not the key exists and even when it carries a valid API key credential. These endpoints MUST be read-only.
 
 Each endpoint SHALL serve active, disabled, and expired keys, and MUST return 404 when the key does not exist when the request arrives, including a deleted key whose request history is retained. Successful responses MUST be sent with `Cache-Control: private, no-store`.
 
-`overview` SHALL return the same profile as `/api/key-dashboard/profile` and the same usage as `/v1/usage` for that key; `request-logs` and `group` SHALL return the same data as their key-dashboard counterparts. All three MUST use the same allowlist schemas and MUST NOT expose the raw key, its hash, its database identifier, account or model-source identities, client identity, or free-form failure details.
+`overview` SHALL return the same profile as `/api/key-dashboard/profile` and the same usage as `/v1/usage` for that key; `request-logs`, `group`, and `usage-trend` SHALL return the same data as their key-dashboard counterparts. All four MUST use the same allowlist schemas and MUST NOT expose the raw key, its hash, its database identifier, account or model-source identities, client identity, or free-form failure details.
 
 Viewing MUST NOT persist any change to the key, its limits, or its last-used time. A limit whose window has already elapsed SHALL be reported with its reset usage and next reset time without being written.
 
@@ -712,3 +714,57 @@ The page SHALL follow the key dashboard's automatic refresh rules for the active
 - **WHEN** a refresh answers 403 or 404 and later requests fail with 500
 - **THEN** the key data is removed and does not return
 - **AND** a key remembered by `/key-dashboard` is still remembered
+
+### Requirement: Hourly usage trend of a key
+
+`GET /api/key-dashboard/usage-trend` SHALL require an active, unexpired Bearer key regardless of the global proxy authentication setting, MUST derive the key only from that credential, and MUST be sent with `Cache-Control: private, no-store` and `Vary: Authorization`. The response SHALL contain only `hours`: exactly 168 consecutive UTC hours in ascending order, ending with the hour that contains the request time. Each entry SHALL contain the hour's start, request count, total tokens, and USD cost of that key, with zeros for unused hours.
+
+Statistics SHALL exclude warmup and limit-warmup requests. Retained hourly aggregates and raw logs MUST produce the same request and token counts without double counting, including after raw logs have been pruned; an hour's cost MAY differ by one millionth of a dollar from rounding. Beyond what authenticating a key already does, the endpoint MUST NOT write.
+
+#### Scenario: Dense week
+
+- **WHEN** a key with sparse usage requests its trend, in the middle of an hour or exactly on the hour
+- **THEN** it receives 168 consecutive hours ending with the current one
+- **AND** usage before the first hour is not included
+
+#### Scenario: Aggregated history
+
+- **GIVEN** older requests have been folded into hourly aggregates and their raw logs deleted
+- **WHEN** the key requests its trend
+- **THEN** every request still counts exactly once in the hour it was made
+
+#### Scenario: Selector cannot widen the scope
+
+- **WHEN** a key holder adds another key's identifier to the request
+- **THEN** only the usage of the presented key is returned
+- **AND** a missing, unknown, inactive, or expired key receives the independent key-dashboard 401 response
+
+### Requirement: Usage trend panel
+
+Overview SHALL show the presented key's hourly trend as a compact line panel with a metric choice of Requests, Tokens, and Cost and a window choice of 24h (the last 24 hourly entries) and 7D (all entries), starting with Requests and 24h. It SHALL state the total and the hourly peak of the selection, and pointing at the line SHALL state that hour's browser-local time and value. The panel shows consumption and MUST NOT be presented as a historical percentage of a limit.
+
+The panel SHALL load separately from the rest of Overview: a pending or failed trend MUST NOT delay, hide, or mark as failed any other data, and a failure SHALL keep the last loaded trend with a short notice. It SHALL reload on a manual Refresh, every 5 minutes while the document is visible, and when the document becomes visible again, keeping the selected metric and window. Changing the metric or window MUST NOT send a request. Leaving Overview or disconnecting MUST cancel a pending request, a 401 MUST disconnect the holder, and lost administrator access MUST remove the panel with the other key data.
+
+#### Scenario: Compare windows and metrics
+
+- **WHEN** a holder switches from Requests to Tokens and from 24h to 7D
+- **THEN** the line, total, and peak change to that selection without another request
+
+#### Scenario: Slow or failed trend
+
+- **WHEN** the trend request is still pending or answers with a server error
+- **THEN** the profile, limits, totals, and request logs are displayed as usual
+
+### Requirement: Pinned key dashboard header
+
+The header of `/key-dashboard` SHALL stay at the top of the viewport, above the page content, while the page scrolls, including before a key is entered. An element that receives keyboard focus MUST NOT be scrolled to a position hidden under the header.
+
+#### Scenario: Scroll a long page
+
+- **WHEN** a holder scrolls any tab at a desktop, tablet, or phone width
+- **THEN** the header stays in view and its controls remain usable
+
+#### Scenario: Move focus back to scrolled content
+
+- **WHEN** a holder presses Tab from the header while the next control has been scrolled out of view
+- **THEN** that control is shown in full below the header
