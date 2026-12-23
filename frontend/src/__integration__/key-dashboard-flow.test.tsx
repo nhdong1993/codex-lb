@@ -4,16 +4,21 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "@/App";
+import { useThemeStore } from "@/hooks/use-theme";
+import i18n, { KEY_DASHBOARD_LANGUAGE_STORAGE_KEY } from "@/i18n";
+import enSource from "@/i18n/locales/en.json";
 import { KEY_DASHBOARD_API_KEY_STORAGE_KEY } from "@/features/key-dashboard/storage";
 import { useDateDisplayFormatStore } from "@/hooks/use-date-format";
 import { server } from "@/test/mocks/server";
 import { renderWithProviders } from "@/test/utils";
 
 const TEST_KEY = "sk-clb-key-dashboard-secret";
+const enLocale = { ...enSource }; // i18next edits the imported object in place
+const LOAD_FAILED = "Unable to load the API key dashboard.";
 
 async function confirmKeepLoginExport(user: ReturnType<typeof userEvent.setup>) {
-  const dialog = await screen.findByRole("alertdialog", { name: "Xác nhận gửi access token lên server" });
-  await user.click(within(dialog).getByRole("button", { name: "Tôi hiểu, tiếp tục" }));
+  const dialog = await screen.findByRole("alertdialog", { name: "Confirm sending your access token to the server" });
+  await user.click(within(dialog).getByRole("button", { name: "I understand, continue" }));
 }
 
 const safeLog = {
@@ -93,7 +98,10 @@ describe("API key dashboard integration", () => {
     })));
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await i18n.changeLanguage("en");
+    window.localStorage.removeItem(KEY_DASHBOARD_LANGUAGE_STORAGE_KEY);
+    useThemeStore.getState().setTheme("light");
     useDateDisplayFormatStore.setState({ dateDisplayFormat: "default" });
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -275,7 +283,8 @@ describe("API key dashboard integration", () => {
     await user.click(await screen.findByRole("checkbox", { name: /Remember on this browser/ }));
     await connect(user);
     await user.click(screen.getByRole("tab", { name: "Group keys" }));
-    expect(await screen.findByText("Group unavailable")).toBeInTheDocument();
+    expect(await screen.findByText(LOAD_FAILED)).toBeInTheDocument();
+    expect(screen.queryByText(/unavailable/)).not.toBeInTheDocument();
     status = 200;
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Bob")).toBeInTheDocument();
@@ -328,6 +337,158 @@ describe("API key dashboard integration", () => {
     expect(await screen.findByText("No key group yet")).toBeInTheDocument();
   });
 
+  describe("language and theme", () => {
+    // Marks every English string, so any text that falls back to English shows up whatever its words are.
+    const markEnglish = () => i18n.addResourceBundle("en", "translation",
+      Object.fromEntries(Object.keys(enLocale).map((key) => [key, `⟦${key}⟧`])), true, true);
+    const untranslated = () => document.body.innerHTML.match(/⟦[^⟧]*⟧/g) ?? [];
+
+    afterEach(() => { i18n.addResourceBundle("en", "translation", enLocale, true, true); });
+
+    it("shows every tab in Vietnamese and switches back to English", async () => {
+      mockDashboard();
+      server.use(
+        http.get("/api/key-dashboard/request-logs", () => HttpResponse.json({
+          requests: [
+            { ...safeLog, reasoningEffort: "disabled" },
+            ...["browser", "api_client", "other", "claude_code"].map((clientApp, index) => ({
+              ...safeLog, requestId: `req-app-${index}`, clientApp, transport: index ? "automation" : "auto",
+            })),
+          ],
+          total: 5,
+          hasMore: false,
+        })),
+        http.get("/api/key-dashboard/group", () => HttpResponse.json(groupPayload)),
+        http.get("/api/key-dashboard/install-script", () => HttpResponse.text(`# script\n${TEST_KEY}\n`)),
+      );
+      const user = userEvent.setup();
+      vi.stubGlobal("isSecureContext", true);
+      renderWithProviders(<App />);
+      await user.click(await screen.findByRole("button", { name: "Tiếng Việt" }));
+      expect(await screen.findByRole("heading", { name: "Xem mức sử dụng API key" })).toBeVisible();
+      markEnglish();
+      expect(untranslated()).toEqual([]);
+      await user.type(screen.getByLabelText("API key"), TEST_KEY);
+      await user.click(screen.getByRole("button", { name: "Mở bảng điều khiển" }));
+      expect(await screen.findByText("Tổng token · Hằng tuần")).toBeVisible();
+      expect(screen.getByTitle("persistent (gửi dưới dạng disabled)")).toBeVisible();
+      for (const app of ["Trình duyệt", "Ứng dụng gọi API", "Khác", "Claude Code"]) {
+        expect(screen.getByRole("cell", { name: app })).toBeVisible();
+      }
+      expect(screen.getAllByText("Tự động hóa")).toHaveLength(3);
+      expect(untranslated()).toEqual([]);
+      await user.click(screen.getAllByRole("button", { name: "Xem chi tiết" })[0]);
+      expect(await screen.findByText("Thông thường")).toBeVisible();
+      expect(untranslated()).toEqual([]);
+      await user.keyboard("{Escape}");
+      await user.click(screen.getByRole("tab", { name: "Nhóm key" }));
+      expect(await screen.findByRole("heading", { name: "Mức sử dụng theo ngày của từng key" })).toBeVisible();
+      expect(within(screen.getByRole("table", { name: "Mức sử dụng 30 ngày gần nhất của các thành viên" })).getByText("1,250")).toBeVisible();
+      expect(untranslated()).toEqual([]);
+      await user.click(screen.getByRole("tab", { name: "Cài đặt" }));
+      await user.click(await screen.findByRole("button", { name: "Sao chép lệnh" }));
+      expect(await screen.findByRole("alertdialog", { name: "Xác nhận gửi access token lên server" })).toBeVisible();
+      expect(untranslated()).toEqual([]);
+      await user.click(screen.getByRole("button", { name: "Hủy" }));
+      await user.click(screen.getByText("Khôi phục cấu hình cũ"));
+      await user.click(screen.getByRole("button", { name: "Sao chép lệnh gỡ" }));
+      expect(await screen.findByText("Đã sao chép vào bộ nhớ tạm")).toBeVisible();
+      i18n.addResourceBundle("en", "translation", enLocale, true, true);
+      await user.click(await screen.findByRole("button", { name: "English" }));
+      expect(await screen.findByRole("heading", { name: "Set up Codex" })).toBeVisible();
+      // Well before the toast would expire by itself.
+      await waitFor(() => expect(screen.queryByText("Đã sao chép vào bộ nhớ tạm")).not.toBeInTheDocument(), { timeout: 1_500 });
+      expect(document.body.textContent).not.toMatch(/[ạảấầẩẫậắằẳẵặẹẻẽếềểễệịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹđ]/i);
+    });
+
+    it("translates a visible error and sends no request when the language changes", async () => {
+      mockDashboard();
+      let installCalls = 0;
+      server.use(http.get("/api/key-dashboard/install-script", () => {
+        installCalls += 1;
+        return HttpResponse.json({ error: { message: "failed" } }, { status: 500 });
+      }));
+      const user = userEvent.setup();
+      renderWithProviders(<App />);
+      await user.click(await screen.findByRole("button", { name: "Open dashboard" }));
+      expect(await screen.findByText("Enter your API key to continue.")).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "Tiếng Việt" }));
+      expect(await screen.findByText("Nhập API key để tiếp tục.")).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "English" }));
+      await connect(user);
+      await user.click(screen.getByRole("tab", { name: "Install" }));
+      await user.click(screen.getByRole("radio", { name: "Windows" }));
+      await screen.findByText("Could not load the setup script. Please try again.");
+      const callsBefore = installCalls;
+      await user.click(screen.getByRole("button", { name: "Tiếng Việt" }));
+      expect(await screen.findByText("Không tải được script cài đặt. Vui lòng thử lại.")).toBeVisible();
+      expect(screen.getByRole("radio", { name: "Windows" })).toBeChecked();
+      expect(installCalls).toBe(callsBefore);
+    });
+
+    it("neither repeats nor cancels a pending group request when the language changes", async () => {
+      mockDashboard();
+      let release: () => void = () => {};
+      const pending = new Promise<void>((resolve) => { release = resolve; });
+      const signals: AbortSignal[] = [];
+      server.use(http.get("/api/key-dashboard/group", async ({ request }) => {
+        signals.push(request.signal);
+        await pending;
+        return HttpResponse.json(groupPayload);
+      }));
+      const user = userEvent.setup();
+      renderWithProviders(<App />);
+      await connect(user);
+      await user.click(screen.getByRole("tab", { name: "Group keys" }));
+      await waitFor(() => expect(signals).toHaveLength(1));
+      await user.click(screen.getByRole("button", { name: "Tiếng Việt" }));
+      await screen.findByRole("tab", { name: "Nhóm key" });
+      release();
+      expect(await screen.findByRole("heading", { name: "Team A" })).toBeVisible();
+      expect(signals).toHaveLength(1);
+      expect(signals[0].aborted).toBe(false);
+    });
+
+    it("switches between light and dark mode before and after connecting", async () => {
+      mockDashboard();
+      const user = userEvent.setup();
+      renderWithProviders(<App />);
+      await user.click(await screen.findByRole("button", { name: "Switch to dark mode" }));
+      expect(document.documentElement).toHaveClass("dark");
+      expect(window.localStorage.getItem("codex-lb-theme")).toBe("dark");
+      await connect(user);
+      await user.click(screen.getByRole("button", { name: "Switch to light mode" }));
+      expect(document.documentElement).not.toHaveClass("dark");
+      expect(window.localStorage.getItem("codex-lb-theme")).toBe("light");
+    });
+  });
+
+  it("preselects the detected platform and keeps a manual choice", async () => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+    );
+    mockDashboard();
+    const requests: string[] = [];
+    server.use(http.get("/api/key-dashboard/install-script", ({ request }) => {
+      requests.push(new URL(request.url).searchParams.get("platform")!);
+      return HttpResponse.text(`# script\n${TEST_KEY}\n`);
+    }));
+    const user = userEvent.setup();
+    renderWithProviders(<App />);
+    await connect(user);
+    await user.click(screen.getByRole("tab", { name: "Install" }));
+    await screen.findByRole("button", { name: "Copy command" });
+    expect(screen.getByRole("radio", { name: "Windows" })).toBeChecked();
+    expect(screen.getByRole("group", { name: "Operating system" })).toHaveAccessibleDescription(/We detected Windows/);
+    expect(requests).toEqual(["windows"]);
+
+    await user.click(screen.getByRole("radio", { name: "Linux" }));
+    await user.click(screen.getByRole("checkbox", { name: "Keep Codex account login session" }));
+    await screen.findByRole("button", { name: "Copy command" });
+    expect(screen.getByRole("radio", { name: "Linux" })).toBeChecked();
+    expect(requests).toEqual(["windows", "linux", "linux"]);
+  });
+
   it("supports keyboard platform selection and shows setup guidance outside the preview", async () => {
     mockDashboard();
     server.use(http.get("/api/key-dashboard/install-script", ({ request }) => {
@@ -346,6 +507,8 @@ describe("API key dashboard integration", () => {
     const windows = within(group).getByRole("radio", { name: "Windows" });
     macos.focus();
     expect(macos).toBeChecked();
+    expect(group).toHaveAccessibleDescription(/couldn’t detect your computer’s system/);
+    expect(screen.getByText(/type “Terminal”/)).toBeVisible();
     await user.keyboard("{ArrowRight}");
     expect(linux).toHaveFocus();
     expect(linux).toBeChecked();
@@ -364,18 +527,32 @@ describe("API key dashboard integration", () => {
     expect(within(prerequisite).getByText(/Install the Codex client first/)).toBeVisible();
     expect(screen.getByText("Works with Codex App, Codex CLI and the IDE extension.")).toBeVisible();
     const optionsStep = screen.getByRole("heading", { name: "Setup options" });
-    const commandStep = screen.getByRole("heading", { name: "Run in your terminal" });
+    const commandStep = screen.getByRole("heading", { name: "Copy the setup command" });
+    const terminalStep = screen.getByRole("heading", { name: "Paste it in your terminal" });
+    const restartStep = screen.getByRole("heading", { name: "Restart Codex" });
+    expect(screen.getByText(/type “PowerShell”/)).toBeVisible();
+    expect(screen.queryByText(/type “Terminal”/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Codex configured\./)).toBeVisible();
     const otherWays = screen.getByRole("heading", { name: "Other ways to set up" });
     expect(follows(prerequisite, group)).toBe(true);
     expect(follows(group, optionsStep)).toBe(true);
     expect(follows(optionsStep, commandStep)).toBe(true);
-    expect(follows(commandStep, otherWays)).toBe(true);
-    expect(follows(otherWays, screen.getByRole("heading", { name: "Prefer a script file?" }))).toBe(true);
+    expect(follows(commandStep, terminalStep)).toBe(true);
+    expect(follows(terminalStep, restartStep)).toBe(true);
+    expect(follows(restartStep, otherWays)).toBe(true);
+    const scriptFile = screen.getByText("Prefer a script file?");
+    expect(follows(otherWays, scriptFile)).toBe(true);
+    expect(scriptFile.closest("details")).not.toHaveAttribute("open");
+    expect(screen.getByText("codex-lb-windows.ps1", { exact: true })).toBeVisible();
+    await user.click(scriptFile);
+    expect(screen.getByRole("button", { name: "Download script" })).toBeVisible();
     const guidance = screen.getByRole("complementary", { name: "Good to know" });
     expect(within(guidance).getByText(/Backs up and replaces/)).toBeVisible();
     expect(within(guidance).getByText(/commands may remain in shell history/)).toBeVisible();
-    expect(screen.getByRole("heading", { name: "Restore previous setup" })).toBeVisible();
-    expect(screen.getByText(/Restores the files saved before the first install with uninstall support/)).toBeVisible();
+    const uninstallNotice = screen.getByText(/Restores the files saved before the first install with uninstall support/);
+    expect(uninstallNotice).not.toBeVisible();
+    await user.click(screen.getByText("Restore previous setup"));
+    expect(uninstallNotice).toBeVisible();
     expect(screen.getByText(/-File \(Join-Path \$codexDir 'codex-lb-uninstall.ps1'\)/)).toBeVisible();
     const preview = screen.getByText("Preview script", { selector: "summary" });
     expect(preview.closest("details")).not.toHaveAttribute("open");
@@ -419,7 +596,7 @@ describe("API key dashboard integration", () => {
     await user.click(screen.getByRole("tab", { name: "Install" }));
     expect(screen.queryByRole("heading", { name: "Recent requests" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("checkbox", { name: "Keep Codex account login session" }));
-    expect(screen.queryByText(/CẢNH BÁO/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/WARNING/)).not.toBeInTheDocument();
     for (const [platform, label] of [["macos", "macOS"], ["linux", "Linux"], ["windows", "Windows"]]) {
       await user.click(screen.getByRole("radio", { name: label }));
       await user.click(await screen.findByRole("button", { name: "Copy script" }));
@@ -454,7 +631,7 @@ describe("API key dashboard integration", () => {
     expect(screen.queryByRole("button", { name: "Copy script" })).not.toBeInTheDocument();
   });
 
-  it("defaults to keep-login exports behind a highlighted Vietnamese confirmation", async () => {
+  it("defaults to keep-login exports behind a highlighted confirmation", async () => {
     mockDashboard();
     const keepLogin: (string | null)[] = [];
     server.use(http.get("/api/key-dashboard/install-script", ({ request }) => {
@@ -474,10 +651,10 @@ describe("API key dashboard integration", () => {
     await user.click(screen.getByRole("tab", { name: "Install" }));
 
     expect(screen.getByRole("checkbox", { name: "Keep Codex account login session" })).toBeChecked();
-    expect(screen.getByRole("note")).toHaveTextContent("CẢNH BÁO: Access token đăng nhập sẽ được gửi lên server");
+    expect(screen.getByRole("note")).toHaveTextContent("WARNING: Your login access token will be sent to the server");
     await user.click(await screen.findByRole("button", { name: "Copy script" }));
-    const dialog = await screen.findByRole("alertdialog", { name: "Xác nhận gửi access token lên server" });
-    expect(within(dialog).getByText(/gửi kèm access token đăng nhập lên server codex-lb/)).toBeVisible();
+    const dialog = await screen.findByRole("alertdialog", { name: "Confirm sending your access token to the server" });
+    expect(within(dialog).getByText(/send your login access token to the codex-lb server/)).toBeVisible();
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     expect(clipboard).not.toHaveBeenCalled();
@@ -504,16 +681,42 @@ describe("API key dashboard integration", () => {
       http.get("/api/key-dashboard/install-script", () => HttpResponse.json({ error: { message: "failed" } }, { status })),
     );
     const user = userEvent.setup();
+    const clipboard = vi.spyOn(navigator.clipboard, "writeText");
+    vi.stubGlobal("isSecureContext", true);
     renderWithProviders(<App />);
     await connect(user);
     await user.click(screen.getByRole("tab", { name: "Install" }));
     expect(await screen.findByText("Could not load the setup script. Please try again.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Copy script" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Paste it in your terminal" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Restart Codex" })).toBeVisible();
+    await user.click(screen.getByText("Restore previous setup"));
+    const uninstall = screen.getByRole("button", { name: "Copy uninstall command" });
+    expect(uninstall).toBeVisible();
+    await user.click(uninstall);
+    expect(clipboard).toHaveBeenLastCalledWith('bash "${CODEX_HOME:-$HOME/.codex}/codex-lb-uninstall.sh"');
     status = 401;
     await user.click(screen.getAllByRole("button", { name: "Refresh" }).at(-1)!);
     expect(await screen.findByRole("button", { name: "Open dashboard" })).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Install" })).not.toBeInTheDocument();
     expect(adminAuth).not.toHaveBeenCalled();
+  });
+
+  it("restores exports after retrying a failed installer", async () => {
+    mockDashboard();
+    let status = 500;
+    server.use(http.get("/api/key-dashboard/install-script", () => status === 500
+      ? HttpResponse.json({ error: { message: "failed" } }, { status })
+      : HttpResponse.text(`# macos\n${TEST_KEY}\n`)));
+    const user = userEvent.setup();
+    renderWithProviders(<App />);
+    await connect(user);
+    await user.click(screen.getByRole("tab", { name: "Install" }));
+    await screen.findByText("Could not load the setup script. Please try again.");
+    status = 200;
+    await user.click(screen.getAllByRole("button", { name: "Refresh" }).at(-1)!);
+    expect(await screen.findByRole("button", { name: "Copy command" })).toBeVisible();
+    expect(screen.getByText("codex-lb-macos.sh", { exact: true })).toBeVisible();
   });
 
   it("discards stale platform responses and exports only the new key after reconnecting", async () => {
@@ -701,11 +904,12 @@ describe("API key dashboard integration", () => {
       await connect(user);
       status = 500;
       await tick();
-      expect(await screen.findByText("Usage unavailable")).toBeInTheDocument();
+      expect(await screen.findByText(LOAD_FAILED)).toBeInTheDocument();
+      expect(screen.queryByText(/unavailable/)).not.toBeInTheDocument();
       expect(screen.getByText("777")).toBeInTheDocument();
       status = 200;
       await tick();
-      await waitFor(() => expect(screen.queryByText("Usage unavailable")).not.toBeInTheDocument());
+      await waitFor(() => expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument());
       status = 401;
       await tick();
       expect(await screen.findByRole("button", { name: "Open dashboard" })).toBeInTheDocument();
@@ -788,7 +992,8 @@ describe("API key dashboard integration", () => {
       expect(screen.getByRole("checkbox", { name: "Alice · sk-clb-alice…" })).toBeChecked();
       status = 500;
       await tick();
-      expect(await screen.findByText("Group unavailable")).toBeInTheDocument();
+      expect(await screen.findByText(LOAD_FAILED)).toBeInTheDocument();
+      expect(screen.queryByText(/unavailable/)).not.toBeInTheDocument();
       expect(within(table).getByText("70")).toBeInTheDocument();
       status = 200;
       hold = true;
@@ -798,7 +1003,7 @@ describe("API key dashboard integration", () => {
       expect(groupCalls).toBe(4);
       hold = false;
       await act(async () => { release?.(); });
-      await waitFor(() => expect(screen.queryByText("Group unavailable")).not.toBeInTheDocument());
+      await waitFor(() => expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument());
       expect(within(table).getByText("70")).toBeInTheDocument();
     });
 
@@ -815,7 +1020,8 @@ describe("API key dashboard integration", () => {
       expect(await screen.findByText("No key group yet")).toBeInTheDocument();
       status = 500;
       await tick();
-      expect(await screen.findByText("Group unavailable")).toBeInTheDocument();
+      expect(await screen.findByText(LOAD_FAILED)).toBeInTheDocument();
+      expect(screen.queryByText(/unavailable/)).not.toBeInTheDocument();
       expect(screen.getByText("No key group yet")).toBeInTheDocument();
     });
 
@@ -863,10 +1069,11 @@ describe("API key dashboard integration", () => {
       await connect(user);
       failing = true;
       await tick();
-      expect(await screen.findByText("Usage unavailable")).toBeInTheDocument();
+      expect(await screen.findByText(LOAD_FAILED)).toBeInTheDocument();
+      expect(screen.queryByText(/unavailable/)).not.toBeInTheDocument();
       failing = false;
       await tick();
-      await waitFor(() => expect(screen.queryByText("Usage unavailable")).not.toBeInTheDocument());
+      await waitFor(() => expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument());
       expect(calls.usage).toBe(3);
     });
 
@@ -882,10 +1089,11 @@ describe("API key dashboard integration", () => {
       await connect(user);
       failing = true;
       await tick();
-      expect(await screen.findByText("Usage unavailable")).toBeInTheDocument();
+      expect(await screen.findByText(LOAD_FAILED)).toBeInTheDocument();
+      expect(screen.queryByText(/unavailable/)).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "Disconnect" }));
       expect(await screen.findByRole("button", { name: "Open dashboard" })).toBeInTheDocument();
-      expect(screen.queryByText("Usage unavailable")).not.toBeInTheDocument();
+      expect(screen.queryByText(LOAD_FAILED)).not.toBeInTheDocument();
     });
 
     it("never refreshes the Install tab automatically", async () => {

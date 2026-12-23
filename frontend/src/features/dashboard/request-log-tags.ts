@@ -1,7 +1,8 @@
 const NEUTRAL_TAG_CLASS = "bg-zinc-500/12 text-zinc-700 dark:text-zinc-300";
 const PI_TAG_CLASS = "bg-pink-500/15 text-pink-800 dark:text-pink-300";
 
-type RequestLogTag = { label: string; className: string };
+/** `labelKey` is set when the label is a description to translate, not a product name. */
+type RequestLogTag = { label: string; labelKey?: string; className: string };
 
 /** Keys are the closed `clientApp` codes returned by the request-log APIs. */
 const CLIENT_APP_TAGS: Record<string, RequestLogTag> = {
@@ -19,9 +20,9 @@ const CLIENT_APP_TAGS: Record<string, RequestLogTag> = {
   pi_linux: { label: "Pi Linux", className: PI_TAG_CLASS },
   claude_code: { label: "Claude Code", className: "bg-orange-500/15 text-orange-800 dark:text-orange-300" },
   opencode: { label: "OpenCode", className: "bg-lime-500/15 text-lime-800 dark:text-lime-300" },
-  browser: { label: "Browser", className: "bg-yellow-500/15 text-yellow-800 dark:text-yellow-300" },
-  api_client: { label: "API client", className: "bg-slate-500/20 text-slate-800 dark:text-slate-200" },
-  other: { label: "Other", className: NEUTRAL_TAG_CLASS },
+  browser: { label: "Browser", labelKey: "dashboard.requests.clientApp.browser", className: "bg-yellow-500/15 text-yellow-800 dark:text-yellow-300" },
+  api_client: { label: "API client", labelKey: "dashboard.requests.clientApp.api_client", className: "bg-slate-500/20 text-slate-800 dark:text-slate-200" },
+  other: { label: "Other", labelKey: "dashboard.requests.clientApp.other", className: NEUTRAL_TAG_CLASS },
 };
 
 // hole-d's effort palette. Low, medium, xhigh and ultra are slightly darker on

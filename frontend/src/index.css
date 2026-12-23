@@ -154,6 +154,32 @@
   --sidebar-ring: oklch(0.556 0 0);
 }
 
+/* Key dashboard Install tab: its own palette, set through the shared tokens. */
+.install-surface {
+  --primary: oklch(0.46 0.09 172);
+  --ring: oklch(0.46 0.09 172);
+  --terminal: oklch(0.24 0.02 185);
+  --terminal-action: oklch(0.85 0.12 172);
+  --destructive: oklch(0.50 0.20 27);
+}
+
+.dark .install-surface {
+  --card: oklch(0.225 0.012 185);
+  --card-foreground: oklch(0.96 0.008 185);
+  --foreground: oklch(0.96 0.008 185);
+  --muted: oklch(0.30 0.016 185);
+  --muted-foreground: oklch(0.80 0.015 185);
+  --accent: oklch(0.34 0.02 185);
+  --accent-foreground: oklch(0.96 0.008 185);
+  --border: oklch(0.38 0.018 185);
+  --input: oklch(0.52 0.03 185);
+  --primary: oklch(0.83 0.12 172);
+  --primary-foreground: oklch(0.20 0.03 180);
+  --ring: oklch(0.83 0.12 172);
+  --destructive: oklch(0.76 0.14 22);
+  --terminal: oklch(0.15 0.012 185);
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;

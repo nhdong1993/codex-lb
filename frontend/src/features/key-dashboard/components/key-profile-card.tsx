@@ -131,7 +131,7 @@ export function KeyProfileCard({ profile, limits }: KeyProfileCardProps) {
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <div className="text-sm font-medium">
-                        {formatSlug(limit.limit_type)} · {formatSlug(limit.limit_window)}
+                        {t(`keyDashboard.limitType.${limit.limit_type}`, { defaultValue: formatSlug(limit.limit_type) })} · {t(`keyDashboard.limitWindow.${limit.limit_window}`, { defaultValue: formatSlug(limit.limit_window) })}
                       </div>
                       <div className="mt-0.5 text-xs text-muted-foreground">
                         {limit.model_filter ?? allModels}

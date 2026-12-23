@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CopyButton } from "@/components/copy-button";
+import i18n from "@/i18n";
 
 const { toastSuccess, toastError } = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
@@ -51,6 +52,29 @@ describe("CopyButton", () => {
       vi.advanceTimersByTime(1_200);
     });
     expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["success", toastSuccess, "components.copyButton.toasts.copied"],
+    ["failure", toastError, "components.copyButton.toasts.failed"],
+  ] as const)("reports a late %s in the language selected meanwhile", async (outcome, toastMock, key) => {
+    let finish: () => void = () => {};
+    const writeText = vi.fn(() => new Promise<void>((resolve, reject) => {
+      finish = outcome === "success" ? resolve : () => reject(new Error("denied"));
+    }));
+    Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+
+    render(<CopyButton value="secret-value" />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+      await i18n.changeLanguage("ko");
+      finish();
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    });
+    expect(toastMock).toHaveBeenCalledWith(i18n.t(key));
+    expect(i18n.t(key)).not.toBe(i18n.t(key, { lng: "en" }));
+    await act(async () => { await i18n.changeLanguage("en"); });
   });
 
   it("clears the feedback timer when unmounted", async () => {
