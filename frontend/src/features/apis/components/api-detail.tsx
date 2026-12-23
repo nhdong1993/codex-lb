@@ -1,4 +1,5 @@
 import {
+	ChartNoAxesColumn,
 	Ellipsis,
 	KeyRound,
 	Pencil,
@@ -8,6 +9,7 @@ import {
 } from "lucide-react";
 import { lazy, Suspense, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
 import { AlertMessage } from "@/components/alert-message";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,6 +21,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import type { ApiKey } from "@/features/api-keys/schemas";
 import type { AccountCostDonutProps } from "@/features/apis/components/account-cost-donut";
+import { isSignedInAdmin, useAuthStore } from "@/features/auth/hooks/use-auth";
 import { ApiKeyInfo } from "@/features/apis/components/api-key-info";
 import type { ApiTrendChartProps } from "@/features/apis/components/api-trend-chart";
 import type { ApiKeyUsage7DayResponse } from "@/features/apis/schemas";
@@ -73,6 +76,7 @@ export function ApiDetail({
 	onToggleActive,
 }: ApiDetailProps) {
 	const { t } = useTranslation();
+	const isAdmin = useAuthStore(isSignedInAdmin);
 	const [showAccumulated, setShowAccumulated] = useState(false);
 
 	const chartData = useMemo(() => {
@@ -125,31 +129,41 @@ export function ApiDetail({
 			key={apiKey.id}
 			className="animate-fade-in-up space-y-4 rounded-xl border bg-card p-5"
 		>
-			<div className="flex items-start justify-between">
-				<h2 className="text-base font-semibold">{apiKey.name}</h2>
-				<DropdownMenu>
-					<DropdownMenuTrigger asChild>
-						<Button
-							type="button"
-							size="icon-sm"
-							variant="ghost"
-							disabled={busy}
-						>
-							<Ellipsis className="size-4" />
-							<span className="sr-only">{t("apiKeys.table.actions")}</span>
+			<div className="flex items-start justify-between gap-3">
+				<h2 className="min-w-0 break-words text-base font-semibold">{apiKey.name}</h2>
+				<div className="flex shrink-0 items-center gap-2">
+					{isAdmin ? (
+						<Button asChild size="sm" variant="outline" className="h-8 gap-1.5 text-xs">
+							<Link to={`/apis/${encodeURIComponent(apiKey.id)}/dashboard`}>
+								<ChartNoAxesColumn className="h-3.5 w-3.5" aria-hidden="true" />
+								{t("apis.keyDashboard.open")}
+							</Link>
 						</Button>
-					</DropdownMenuTrigger>
-					<DropdownMenuContent align="end">
-						<DropdownMenuItem onClick={() => onEdit(apiKey)}>
-							<Pencil className="size-4" />
-							{t("common.actions.edit")}
-						</DropdownMenuItem>
-						<DropdownMenuItem onClick={() => onRegenerate(apiKey)}>
-							<RefreshCw className="size-4" />
-							{t("common.actions.regenerate")}
-						</DropdownMenuItem>
-					</DropdownMenuContent>
-				</DropdownMenu>
+					) : null}
+					<DropdownMenu>
+						<DropdownMenuTrigger asChild>
+							<Button
+								type="button"
+								size="icon-sm"
+								variant="ghost"
+								disabled={busy}
+							>
+								<Ellipsis className="size-4" />
+								<span className="sr-only">{t("apiKeys.table.actions")}</span>
+							</Button>
+						</DropdownMenuTrigger>
+						<DropdownMenuContent align="end">
+							<DropdownMenuItem onClick={() => onEdit(apiKey)}>
+								<Pencil className="size-4" />
+								{t("common.actions.edit")}
+							</DropdownMenuItem>
+							<DropdownMenuItem onClick={() => onRegenerate(apiKey)}>
+								<RefreshCw className="size-4" />
+								{t("common.actions.regenerate")}
+							</DropdownMenuItem>
+						</DropdownMenuContent>
+					</DropdownMenu>
+				</div>
 			</div>
 
 			{hasDonutData || hasTrends ? (

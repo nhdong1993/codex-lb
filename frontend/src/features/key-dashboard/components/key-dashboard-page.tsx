@@ -1,6 +1,6 @@
-import { Activity, Coins, Database, DollarSign, KeyRound, LogOut, Moon, RefreshCw, Sun } from "lucide-react";
+import { KeyRound, LogOut, Moon, RefreshCw, Sun } from "lucide-react";
 import { Tabs } from "radix-ui";
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -9,20 +9,17 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Spinner, SpinnerBlock } from "@/components/ui/spinner";
-import { RecentRequestsTable } from "@/features/dashboard/components/recent-requests-table";
-import { StatsGrid } from "@/features/dashboard/components/stats-grid";
-import type { RequestLogColumnWidths } from "@/features/dashboard/request-log-columns";
-import type { DashboardStat } from "@/features/dashboard/utils";
-import { getKeyDashboardData } from "@/features/key-dashboard/api";
-import { KeyProfileCard } from "@/features/key-dashboard/components/key-profile-card";
+import { Spinner } from "@/components/ui/spinner";
+import { getKeyDashboardData, getKeyDashboardGroup } from "@/features/key-dashboard/api";
+import { KeyDashboardOverview } from "@/features/key-dashboard/components/key-dashboard-overview";
+import { KeyDashboardTabList } from "@/features/key-dashboard/components/key-dashboard-tab-list";
 import { KeyGroupPanel } from "@/features/key-dashboard/components/key-group-panel";
 import { KeyInstallPanel } from "@/features/key-dashboard/components/key-install-panel";
-import {
-  toDashboardRequestLog,
-  type KeyDashboardProfile,
-  type KeyDashboardRequestLogsResponse,
-  type KeyUsage,
+import { useVisibleRefresh } from "@/features/key-dashboard/hooks/use-visible-refresh";
+import type {
+  KeyDashboardProfile,
+  KeyDashboardRequestLogsResponse,
+  KeyUsage,
 } from "@/features/key-dashboard/schemas";
 import {
   forgetRememberedApiKey,
@@ -31,29 +28,12 @@ import {
 } from "@/features/key-dashboard/storage";
 import { useThemeStore } from "@/hooks/use-theme";
 import { ApiError } from "@/lib/api-client";
-import { formatCompactNumber, formatCurrency } from "@/utils/formatters";
 
 const LANGUAGES = [
   { value: "vi", short: "VI", name: "Tiếng Việt" },
   { value: "en", short: "EN", name: "English" },
 ] as const;
 const DEFAULT_LIMIT = 25;
-const AUTO_REFRESH_MS = 30_000;
-const SAFE_COLUMNS = ["time", "app", "model", "effort", "transport", "status", "ttft", "tps", "tokens", "cost", "details"] as const;
-const SAFE_COLUMN_WIDTHS: RequestLogColumnWidths = {
-  time: 136,
-  app: 144,
-  model: 232,
-  effort: 112,
-  transport: 112,
-  status: 104,
-  ttft: 80,
-  tps: 80,
-  tokens: 104,
-  cost: 88,
-  details: 192,
-};
-
 export function KeyDashboardPage() {
   const { t } = useTranslation();
   const requestGenerationRef = useRef(0);
@@ -75,48 +55,6 @@ export function KeyDashboardPage() {
   const [groupReloadSignal, setGroupReloadSignal] = useState(0);
 
   const connected = profile !== null && usage !== null && logs !== null;
-  const requests = useMemo(
-    () => logs?.requests.map(toDashboardRequestLog) ?? [],
-    [logs],
-  );
-  const stats = useMemo<DashboardStat[]>(
-    () => usage ? [
-      {
-        label: t("keyDashboard.stats.requests"),
-        value: formatCompactNumber(usage.request_count),
-        icon: Activity,
-        trend: [],
-        trendColor: "#0ea5e9",
-        accentClassName: "bg-sky-500/10 text-sky-700 dark:text-sky-400",
-      },
-      {
-        label: t("keyDashboard.stats.totalTokens"),
-        value: formatCompactNumber(usage.total_tokens),
-        icon: Coins,
-        trend: [],
-        trendColor: "#8b5cf6",
-        accentClassName: "bg-violet-500/10 text-violet-700 dark:text-violet-400",
-      },
-      {
-        label: t("keyDashboard.stats.cachedTokens"),
-        value: formatCompactNumber(usage.cached_input_tokens),
-        icon: Database,
-        trend: [],
-        trendColor: "#10b981",
-        accentClassName: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
-      },
-      {
-        label: t("keyDashboard.stats.cost"),
-        value: formatCurrency(usage.total_cost_usd),
-        icon: DollarSign,
-        trend: [],
-        trendColor: "#f59e0b",
-        accentClassName: "bg-amber-500/10 text-amber-700 dark:text-amber-400",
-      },
-    ] : [],
-    [t, usage],
-  );
-
   const clearConnection = useCallback(() => {
     requestGenerationRef.current += 1;
     inFlightRef.current = false;
@@ -179,20 +117,13 @@ export function KeyDashboardPage() {
     }
   }, [clearConnection]);
 
-  useEffect(() => {
-    if (!connectedKey || activeTab === "install") return;
-    const refresh = () => {
-      if (document.visibilityState !== "visible") return;
-      if (activeTab === "group") setGroupReloadSignal((value) => value + 1);
-      else if (!inFlightRef.current) void load(connectedKey, limit, offset, { silent: true });
-    };
-    const timer = window.setInterval(refresh, AUTO_REFRESH_MS);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-    };
+  const refreshActiveTab = useCallback(() => {
+    if (activeTab === "group") setGroupReloadSignal((value) => value + 1);
+    else if (!inFlightRef.current) void load(connectedKey, limit, offset, { silent: true });
   }, [activeTab, connectedKey, limit, load, offset]);
+  useVisibleRefresh(refreshActiveTab, connectedKey !== "" && activeTab !== "install");
+
+  const loadGroup = useCallback((signal: AbortSignal) => getKeyDashboardGroup(connectedKey, signal), [connectedKey]);
 
   useEffect(() => {
     if (!initialRememberedKey) return;
@@ -314,50 +245,21 @@ export function KeyDashboardPage() {
             </div>
             {error ? <AlertMessage variant="error">{t(error)}</AlertMessage> : null}
             <Tabs.Root value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-              <Tabs.List aria-label={t("keyDashboard.title")} className="flex gap-1 border-b">
-                {(["overview", "group", "install"] as const).map((tab) => (
-                  <Tabs.Trigger
-                    key={tab}
-                    value={tab}
-                    className="border-b-2 border-transparent px-5 py-3 text-sm font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:border-primary data-[state=active]:text-foreground"
-                  >
-                    {t(`keyDashboard.tabs.${tab}`)}
-                  </Tabs.Trigger>
-                ))}
-              </Tabs.List>
+              <KeyDashboardTabList tabs={["overview", "group", "install"]} />
               <Tabs.Content value="overview" className="space-y-8 outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                <KeyProfileCard profile={profile} limits={usage.limits} />
-                <StatsGrid stats={stats} />
-                <section className="space-y-4" aria-labelledby="key-dashboard-recent-requests">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h2 id="key-dashboard-recent-requests" className="text-lg font-semibold">
-                        {t("keyDashboard.recentRequests")}
-                      </h2>
-                      <p className="text-sm text-muted-foreground">{t("keyDashboard.recentRequestsDescription")}</p>
-                    </div>
-                  </div>
-                  {isLoading && !logs ? <SpinnerBlock /> : (
-                    <RecentRequestsTable
-                      requests={requests}
-                      accounts={[]}
-                      total={logs.total}
-                      limit={limit}
-                      offset={offset}
-                      hasMore={logs.hasMore}
-                      visibleColumns={SAFE_COLUMNS}
-                      columnWidths={SAFE_COLUMN_WIDTHS}
-                      allowSensitiveDetails={false}
-                      onLimitChange={(nextLimit) => handlePageChange(nextLimit, 0)}
-                      onOffsetChange={(nextOffset) => handlePageChange(limit, nextOffset)}
-                    />
-                  )}
-                </section>
+                <KeyDashboardOverview
+                  profile={profile}
+                  usage={usage}
+                  logs={logs}
+                  limit={limit}
+                  offset={offset}
+                  onPageChange={handlePageChange}
+                />
               </Tabs.Content>
               <Tabs.Content value="group" className="min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring">
                 <KeyGroupPanel
                   key={groupRefreshVersion}
-                  apiKey={connectedKey}
+                  loadGroup={loadGroup}
                   reloadSignal={groupReloadSignal}
                   onUnauthorized={handleInstallUnauthorized}
                 />

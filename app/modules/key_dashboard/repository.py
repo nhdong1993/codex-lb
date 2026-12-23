@@ -37,6 +37,9 @@ class KeyDashboardRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
+    async def key_exists(self, key_id: str) -> bool:
+        return await self._session.scalar(select(ApiKey.id).where(ApiKey.id == key_id)) is not None
+
     async def group_usage(self, key_id: str, since: datetime, until: datetime) -> KeyGroupUsage:
         # Read membership from persistence, never the authentication cache.
         group = await self._session.scalar(select(ApiKey.usage_group).where(ApiKey.id == key_id))

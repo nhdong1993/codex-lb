@@ -41,6 +41,12 @@ The period is the preceding 30 days at refresh time. Statistics use retained hou
 
 The key is sent only as a Bearer header and stays in the current tab's memory by default. Enable **Remember on this browser** to store it in browser-local storage after successful authentication; use this only on a trusted device. Disconnecting or an invalid-key response removes the stored credential. The page intentionally omits the raw key, key database ID/hash, account/source assignments, pooled account data, client metadata, conversation/archive identifiers, routing identifiers, and detailed failure text.
 
+### Open a key's dashboard as an administrator
+
+Select a key on the **APIs** page and click **Open key dashboard** to see its Overview and Group keys tabs without the key itself. This also works for disabled and expired keys, whose holders can no longer sign in to `/key-dashboard`. There is no Install tab: setup scripts contain the raw key, and codex-lb stores only its hash.
+
+Only administrators can open this view; guests and API key holders are refused by the server. It shows the same privacy-safe fields the holder sees and changes nothing: limits, last-used time, and any key remembered on `/key-dashboard` in the same browser stay as they are.
+
 ## Reserved accounts
 
 **Reserved accounts (preferred)** dedicate accounts to one key: that key uses them first and falls back to its normal pool only while they are unusable, and no other key (nor a keyless request) can use them, including for `/v1/reset-credit`, `/v1/warmup`, a keyed quota-planner warm-now and automation jobs scoped to all accounts (a job that selects the account explicitly still runs on it). An account belongs to at most one key: reserving an account another key holds returns `409 account_reserved_by_other_key`. For a key scoped to assigned accounts, its reserved accounts are added to the assignment. Deleting the key (or the account) releases the reservation. Reserved accounts also serve their key for models restricted under *Subscription model plans*. See [Routing](routing.md#reserved-accounts) for how selection treats them.

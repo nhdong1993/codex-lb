@@ -2254,11 +2254,18 @@ async def v1_models(
 async def v1_usage(
     api_key: ApiKeyData = Security(validate_usage_api_key),
 ) -> V1UsageResponse | JSONResponse:
+    usage = await build_key_usage_response(api_key)
+    if usage is None:
+        raise ProxyAuthError("Invalid API key")
+    return usage
+
+
+async def build_key_usage_response(api_key: ApiKeyData, *, persist_resets: bool = True) -> V1UsageResponse | None:
     usage_sections = _parse_usage_sections(api_key.usage_sections)
     hide_upstream_limits = await _hide_upstream_quota_for_api_key_clients(api_key)
     async with get_background_session() as session:
         service = ApiKeysService(ApiKeysRepository(session), usage_repository=UsageRepository(session))
-        usage = await service.get_key_usage_summary_for_self(api_key.id)
+        usage = await service.get_key_usage_summary_for_self(api_key.id, persist_resets=persist_resets)
         aggregate_limits = (
             await _build_aggregate_credit_limits(session)
             if "upstream_limits" in usage_sections and not hide_upstream_limits
@@ -2275,7 +2282,7 @@ async def v1_usage(
         )
 
     if usage is None:
-        raise ProxyAuthError("Invalid API key")
+        return None
 
     own_limits = [_to_v1_usage_limit_response(limit) for limit in usage.limits]
     upstream_limits = _ordered_aggregate_limits(aggregate_limits)

@@ -40,6 +40,9 @@ const ApisPage = lazy(() => import("@/features/apis/components/apis-page").then(
 const KeyDashboardPage = lazy(() =>
   import("@/features/key-dashboard/components/key-dashboard-page").then((m) => ({ default: m.KeyDashboardPage })),
 );
+const AdminKeyDashboardPage = lazy(() =>
+  import("@/features/key-dashboard/components/admin-key-dashboard-page").then((m) => ({ default: m.AdminKeyDashboardPage })),
+);
 const SettingsPage = lazy(() =>
   import("@/features/settings/components/settings-page").then((m) => ({ default: m.SettingsPage })),
 );
@@ -98,6 +101,7 @@ function AdministratorApp() {
           <Route path="/accounts" element={<AccountsPage />} />
           <Route path="/automations" element={<AutomationsPage />} />
           <Route path="/apis" element={<ApisPage />} />
+          <Route path="/apis/:keyId/dashboard" element={<AdminKeyDashboardPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/firewall" element={<Navigate to="/settings?advanced=1#firewall" replace />} />
           <Route path="*" element={<NotFoundPage />} />

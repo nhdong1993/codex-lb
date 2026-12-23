@@ -4,6 +4,14 @@
 
 `/key-dashboard` is a self-service surface for an API key holder, not an alternate administrator dashboard. It lets a key holder inspect that key's lifetime usage and recent request activity, plus shared aggregate usage when an administrator assigns a usage group, without receiving a dashboard password or learning anything about the backing account pool.
 
+## Administrator view
+
+Administrators open any key's dashboard from the APIs page at `/apis/{key_id}/dashboard`. It has its own endpoints under `/api/api-keys/{key_id}/dashboard` instead of a selector on the Bearer endpoints, so a key holder's request can never name another key and an administrator session is never accepted where a credential is expected. There is no impersonation: the raw key is not recoverable, no token is minted, and Install stays with the holder.
+
+Example: Alice reports that her expired key stopped working. The administrator selects it on the APIs page, clicks Open key dashboard, and sees the Expired label, her last requests, and her limits, while Alice's own sign-in is still refused.
+
+Two details are deliberate. Request logs outlive their key, so every endpoint checks that the key exists before reading; otherwise a deleted key would still show its history. The usage read reports an elapsed limit as reset but does not store the reset, because a reset that lands between a proxy request's limit load and its reservation makes that request fail with a false 429, and a page that refreshes every 30 seconds should not add to that race.
+
 ## Usage groups
 
 An optional Usage group field in the administrator key creation/edit forms enables mutual aggregate visibility. Set Alice's and Bob's keys to `Team A`, then either holder can open Group keys to compare both keys' request counts, tokens, cached tokens, and cost for the preceding 30 days. This shares the full recent window, including activity before joining. Clear the field to remove membership; exact case-sensitive names are compared after trimming surrounding whitespace. Empty groups have no independent lifecycle.

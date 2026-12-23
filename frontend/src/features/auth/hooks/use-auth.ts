@@ -178,6 +178,10 @@ export const useAuthStore = create<AuthState>((set) => ({
   },
 }));
 
+/** The store starts as `admin` and keeps that role when the session cannot be loaded, so the role alone proves nothing. */
+export const isSignedInAdmin = (state: AuthState): boolean =>
+  state.initialized && state.authenticated && state.role === "admin";
+
 setUnauthorizedHandler(() => {
   if (isAdminLoginInProgress || useAuthStore.getState().adminLoginRequested) {
     useAuthStore.setState({ initialized: true });
