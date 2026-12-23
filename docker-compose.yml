@@ -50,7 +50,8 @@ services:
         COPY . .
         CMD ["bun", "run", "dev", "--host", "0.0.0.0"]
     ports:
-      - "5173:5173"
+      # Loopback only: a Vite dev server must not be reachable from the network.
+      - "127.0.0.1:5173:5173"
     environment:
       API_PROXY_TARGET: http://server:2455
     develop:
