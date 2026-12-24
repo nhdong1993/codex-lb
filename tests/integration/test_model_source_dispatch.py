@@ -787,6 +787,62 @@ async def test_client_leaving_during_delayed_headers_abandons_the_open(async_cli
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source_answers", [True, False])
+async def test_large_request_outlives_the_twenty_second_header_deadline(
+    async_client, source_upstream, monkeypatch, source_answers, virtual_time
+) -> None:
+    """A 45 MB ``/v1/responses`` request is served past 20 s; a hung source fails with the applied deadline."""
+
+    clock, scheduler = virtual_time
+    monkeypatch.setattr(proxy_api, "scheduler_for", lambda _owner: scheduler)
+    monkeypatch.setattr(proxy_api, "clock_for", lambda _owner: clock)
+    uploaded = asyncio.Event()
+    release_headers = asyncio.Event()
+
+    async def slow_headers(request: web.Request) -> web.StreamResponse:
+        async for _chunk in request.content.iter_any():
+            pass
+        uploaded.set()
+        await release_headers.wait()
+        return web.Response(body=_created() + _completed(_USAGE), content_type="text/event-stream")
+
+    await _enable_api_key_auth(async_client)
+    base_url = await source_upstream(slow_headers, handler_cancellation=True, shutdown_timeout=1.0)
+    model = f"dispatch-large-{source_answers}".lower()
+    source_id = await _create_model_source(
+        async_client, name=model, model=model, base_url=base_url, supports_responses=True
+    )
+    key, _key_id = await _create_unlimited_key(async_client, source_id, name=f"{model}-key")
+    stream = _AsgiStream(
+        app=_app(async_client),
+        path="/v1/responses",
+        headers={"authorization": f"Bearer {key}"},
+        body=json.dumps({"model": model, "input": "a" * 45_100_000, "stream": True}).encode(),
+    )
+    runner = scheduler.create_task(stream.run())
+    await asyncio.wait_for(uploaded.wait(), timeout=60)
+
+    await scheduler.advance(62.5)
+    if source_answers:
+        release_headers.set()
+    else:
+        await scheduler.advance(0.5)
+    await asyncio.wait_for(runner, timeout=30)
+    await _drain(async_client)
+
+    text = stream.received().decode()
+    if source_answers:
+        assert stream.status == 200
+        assert "response.completed" in text
+    else:
+        assert stream.status == 504
+        error = json.loads(text)["error"]
+        assert error["code"] == "model_source_timeout"
+        assert error["message"].endswith("within 63s")
+    assert get_source_bulkhead().in_flight(source_id) == 0
+
+
+@pytest.mark.asyncio
 async def test_disconnect_before_the_body_starts_finalizes_the_transport(async_client, source_upstream) -> None:
     """(b) an ASGI ``http.disconnect`` before Starlette iterates the body still reaches one ``finish()``."""
 

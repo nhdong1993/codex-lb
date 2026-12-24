@@ -20,6 +20,7 @@ from aiohttp import web
 
 import app.core.clients.http as http_module
 from app.core.clients.http import HttpClient
+from app.core.types import JsonValue
 from app.db.models import ModelSource
 from app.modules.model_sources import forwarding as forwarding_module
 from app.modules.model_sources.forwarding import (
@@ -172,6 +173,46 @@ async def test_header_deadline_fires_at_twenty_virtual_seconds_on_a_silent_sourc
         await stub.wait_eof(1)
         assert _acquired(http_client, model_source=True) == 0
     await scheduler.cancel_owned_tasks()
+
+
+@pytest.mark.asyncio
+async def test_large_body_gets_headers_after_twenty_virtual_seconds(
+    http_client: HttpClient, source_upstream, virtual_time: tuple[VirtualClock, VirtualScheduler]
+) -> None:
+    """A 45 MB upload outlives the 20 s base, and the source receives the same bytes and headers as with ``json=``."""
+
+    uploaded = asyncio.Event()
+    release_headers = asyncio.Event()
+    received: list[tuple[bytes, dict[str, str]]] = []
+    frame = _sse({"type": "response.created", "response": {"id": "resp_large"}})
+
+    async def slow_headers(request: web.Request) -> web.StreamResponse:
+        # ``request.read()`` rejects a body over the stub application's 1 MiB limit.
+        body = b"".join([chunk async for chunk in request.content.iter_any()])
+        received.append((body, dict(request.headers)))
+        uploaded.set()
+        await release_headers.wait()
+        return web.Response(body=frame, content_type="text/event-stream")
+
+    base_url = await source_upstream(slow_headers, handler_cancellation=True, shutdown_timeout=1.0)
+    payload: dict[str, JsonValue] = {"model": "m", "stream": True, "input": "é" + "a" * 45_100_000}
+    clock, scheduler = virtual_time
+    task = scheduler.create_task(
+        forwarding_module.stream_responses(_source(base_url), payload, scheduler=scheduler, clock=clock)
+    )
+    await asyncio.wait_for(uploaded.wait(), timeout=30)
+    await scheduler.advance(SOURCE_HEADER_DEADLINE_SECONDS + 40)
+    assert not task.done()
+
+    release_headers.set()
+    stream = await asyncio.wait_for(task, timeout=5)
+    assert b"".join([chunk async for chunk in stream.body]) == frame
+    body, headers = received[0]
+    assert body == json.dumps(payload).encode()
+    assert headers["Content-Type"] == "application/json"
+    assert headers["Content-Length"] == str(len(body))
+    assert headers["Accept"] == "text/event-stream"
+    assert _acquired(http_client, model_source=True) == 0
 
 
 @pytest.mark.asyncio
