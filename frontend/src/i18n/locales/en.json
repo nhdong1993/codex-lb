@@ -1978,6 +1978,7 @@
   "dashboard.overview.apiKeys.visibleRange": "Showing {{shown}} of {{total}}",
   "dashboard.overview.apiKeys.showMore": "Show +{{count}} more",
   "dashboard.overview.apiKeys.columns.key": "Key",
+  "dashboard.overview.apiKeys.columns.apps": "Apps",
   "dashboard.overview.apiKeys.columns.lastUsed": "Last used",
   "dashboard.overview.apiKeys.columns.requests": "Requests",
   "dashboard.overview.apiKeys.columns.tokens": "Tokens",

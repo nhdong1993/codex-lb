@@ -333,7 +333,7 @@ describe("DashboardOverviewPage", () => {
       modelFilter,
       resetAt: "2026-12-31T00:00:00Z",
     });
-    const row = (apiKeyId: string, limits: ReturnType<typeof limit>[]) => ({
+    const row = (apiKeyId: string, limits: ReturnType<typeof limit>[], clientApps?: string[]) => ({
       apiKeyId,
       name: `${apiKeyId}-name`,
       requestCount: 1_234,
@@ -342,14 +342,15 @@ describe("DashboardOverviewPage", () => {
       cachedInputTokens: 0,
       lastRequestAt: new Date(Date.now() - 5 * 60_000).toISOString(),
       limits,
+      clientApps,
     });
     const rows = [
       row("hot", [
         limit(1, "total_tokens", "weekly", 40, 100),
         limit(2, "total_tokens", "daily", 95, 100, "gpt-5.1"),
-      ]),
+      ], ["pi_windows", "codex_app", "api_client"]),
       row("tiny", [limit(3, "cost_usd", "daily", 19, 20)]),
-      row("open", []),
+      row("open", [], []),
       row("edge", [limit(4, "total_tokens", "daily", 896, 1_000)]),
       row("warm", [limit(5, "total_tokens", "weekly", 696, 1_000)]),
       row("exact", [limit(6, "total_tokens", "daily", 58, 100)]),
@@ -367,13 +368,23 @@ describe("DashboardOverviewPage", () => {
     const keysSection = await screen.findByRole("region", { name: "API keys in use" });
     await waitFor(() => expect(within(keysSection).getAllByRole("listitem")).toHaveLength(7));
     const header = within(keysSection).getByTestId("api-keys-columns");
-    for (const label of ["Key", "Last used", "Requests", "Tokens", "Errors", "Limit"]) {
+    for (const label of ["Key", "Apps", "Last used", "Requests", "Tokens", "Errors", "Limit"]) {
       expect(within(header).getByText(label)).toBeInTheDocument();
     }
     const [hot, tiny, open, edge, warm, exact, forever] = within(keysSection).getAllByRole("listitem");
     expect(within(hot).getByText("1.23K")).toBeInTheDocument();
     expect(within(hot).getByText("4.64M")).toBeInTheDocument();
     expect(within(hot).getByText("3")).toBeInTheDocument();
+
+    // App tags keep the server order; no apps or an older backend without the field reads as a dash.
+    const apps = (item: HTMLElement) => within(item).getByTestId("api-key-apps");
+    expect(Array.from(apps(hot).querySelectorAll("[data-slot=badge]"), (tag) => tag.textContent)).toEqual([
+      "Pi Windows",
+      "Codex App",
+      "API client",
+    ]);
+    expect(apps(open)).toHaveTextContent("Apps: —");
+    expect(apps(tiny)).toHaveTextContent("Apps: —");
 
     // The worst rule (95% daily) drives the bar; details stay hidden until opened.
     const hotLimit = within(hot).getByRole("button", { name: /95%/ });
@@ -395,7 +406,7 @@ describe("DashboardOverviewPage", () => {
     expect(within(tiny).getByText(/\$0\.000019 \/ \$0\.00002/)).toBeInTheDocument();
 
     expect(within(open).queryByRole("button")).not.toBeInTheDocument();
-    expect(within(open).getByText("—")).toBeInTheDocument();
+    expect(within(open).getAllByText("—")).toHaveLength(2);
 
     // Colors follow the raw ratio: 89.6% stays orange and 69.6% stays primary; labels never round up.
     const barFill = (item: HTMLElement) => within(item).getByRole("progressbar").firstElementChild as HTMLElement;

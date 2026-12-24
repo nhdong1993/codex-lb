@@ -186,6 +186,8 @@ export const DashboardApiKeyUsageRowSchema = z.object({
   // Live account stream slots; optional so older backends still parse.
   streamSlots: z.number().int().nonnegative().optional(),
   oldestSlotAcquiredAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  // App codes used in the window, most used first; optional so older backends still parse.
+  clientApps: z.array(z.string()).optional(),
 });
 
 export const DashboardApiKeyStreamSlotsSchema = z.object({

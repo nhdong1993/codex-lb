@@ -1,0 +1,4 @@
+- [x] Return `clientApps` per key row and test window, ordering, exclusions, and fold parity.
+- [x] Add the Apps column with the shared tags and test it.
+- [x] Update `docs/usage-reporting.md`.
+- [x] Check rendering at desktop, tablet, and mobile widths in light and dark themes.

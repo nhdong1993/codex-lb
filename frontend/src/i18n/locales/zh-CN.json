@@ -1978,6 +1978,7 @@
   "dashboard.overview.apiKeys.visibleRange": "已显示 {{shown}} / {{total}}",
   "dashboard.overview.apiKeys.showMore": "展开其余 {{count}} 个",
   "dashboard.overview.apiKeys.columns.key": "密钥",
+  "dashboard.overview.apiKeys.columns.apps": "应用",
   "dashboard.overview.apiKeys.columns.lastUsed": "最近使用",
   "dashboard.overview.apiKeys.columns.requests": "请求",
   "dashboard.overview.apiKeys.columns.tokens": "令牌",
