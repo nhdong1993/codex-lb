@@ -43,6 +43,10 @@ SOURCE_CONNECT_DEADLINE_SECONDS = 10.0
 # as before the hardening and the body reads the first token under the
 # source's total budget alone.
 SOURCE_HEADER_DEADLINE_SECONDS = 20.0
+# The header wait also covers the upload, so it grows by 1 s per whole MiB of
+# body, about twice the time measured for 30-40 MB requests. With the
+# first-frame wait on top, the cap answers before Cloudflare's 524 at ~120 s.
+SOURCE_HEADER_DEADLINE_CAP_SECONDS = 80.0
 # Time from response headers to the first body chunk.
 SOURCE_FIRST_FRAME_DEADLINE_SECONDS = 30.0
 # Mid-stream silence cap; ``source_stream_idle_seconds()`` takes the minimum
@@ -807,8 +811,9 @@ async def _open_source_stream(
     failures and a source that accepts the request but never produces a frame
     map to a proper OpenAI error response instead of a truncated stream. The
     open is bounded per phase (design v3 §8.2): connect establishment by
-    ``ClientTimeout``, the header wait by ``header_deadline_seconds`` and the
-    first body chunk by ``first_frame_deadline_seconds``, both through
+    ``ClientTimeout``, the header wait by ``header_deadline_seconds`` plus an
+    allowance for the size of the request body, and the first body chunk by
+    ``first_frame_deadline_seconds``, both through
     ``scheduler.fail_after`` so virtual time can expire them. ``None`` leaves
     the header wait to the source's total budget; ``None`` for the first-frame
     deadline means the open does not read the first chunk at all and returns
@@ -827,13 +832,21 @@ async def _open_source_stream(
     opened_at = clock.monotonic()
     try:
         session = await stack.enter_async_context(lease_model_source_session())
+        # The bytes ``json=payload`` would send, serialized here to know their size.
+        body = json.dumps(payload).encode()
+        if header_deadline_seconds is not None:
+            header_deadline_seconds = min(
+                header_deadline_seconds + len(body) // (1024 * 1024),
+                SOURCE_HEADER_DEADLINE_CAP_SECONDS,
+                _source_timeout_seconds(source),
+            )
         try:
             with _phase_deadline(scheduler, header_deadline_seconds):
                 response = await stack.enter_async_context(
                     session.post(
                         _source_url(source, path),
                         headers=_source_headers(source, encryptor=encryptor, stream=True),
-                        json=payload,
+                        data=body,
                         timeout=_source_client_timeout(source),
                     )
                 )
@@ -847,7 +860,10 @@ async def _open_source_stream(
             if header_deadline_seconds is None:
                 # Only the source's total budget was armed: the pre-hardening verdict.
                 raise _unreachable_error(exc) from exc
-            raise _timeout_error("header", source, elapsed=clock.monotonic() - opened_at) from exc
+            raise _timeout_error(
+                "header", source, deadline=header_deadline_seconds, elapsed=clock.monotonic() - opened_at
+            ) from exc
+        del body  # tens of MB that must not outlive the upload
         if response.status >= 400:
             if recode_credential_failures and response.status in _CREDENTIAL_REJECTION_STATUSES:
                 raise _credentials_rejected_error(response, source)
@@ -862,7 +878,9 @@ async def _open_source_stream(
             # anyio's deadline (or the source's total budget, a ``TimeoutError``
             # too) -- either way the source accepted the request and produced
             # nothing.
-            raise _timeout_error("first_frame", source, elapsed=clock.monotonic() - opened_at) from exc
+            raise _timeout_error(
+                "first_frame", source, deadline=first_frame_deadline_seconds, elapsed=clock.monotonic() - opened_at
+            ) from exc
         except aiohttp.ClientError as exc:
             raise _unreachable_error(exc) from exc
         if not first_chunk:
@@ -973,8 +991,9 @@ def _credentials_rejected_error(response: aiohttp.ClientResponse, source: ModelS
     )
 
 
-def _timeout_error(phase: TimeoutPhase, source: ModelSource, *, elapsed: float) -> ModelSourceForwardingError:
-    deadline = SOURCE_HEADER_DEADLINE_SECONDS if phase == "header" else SOURCE_FIRST_FRAME_DEADLINE_SECONDS
+def _timeout_error(
+    phase: TimeoutPhase, source: ModelSource, *, deadline: float, elapsed: float
+) -> ModelSourceForwardingError:
     logger.warning(
         "OpenAI-compatible model source %s exceeded the %s deadline (%.0fs) after %.1fs",
         source.id,

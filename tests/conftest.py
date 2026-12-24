@@ -42,6 +42,7 @@ from app.db.session import engine  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.modules.auth_providers.seed import seed_default_auth_providers  # noqa: E402
 from app.modules.dashboard_roles.seed import seed_preset_dashboard_roles  # noqa: E402
+from tests.simulation.virtual_time import VirtualClock, VirtualScheduler  # noqa: E402
 
 
 class _NoopScheduler:
@@ -818,3 +819,12 @@ def isolated_ring(_reset_db_state, monkeypatch):
     monkeypatch.setattr(RingMembershipService, "register", _silent)
     monkeypatch.setattr(RingMembershipService, "heartbeat", _silent)
     return real_heartbeat
+
+
+@pytest_asyncio.fixture
+async def virtual_time():
+    """A virtual clock and its scheduler; tasks the test left on it are cancelled even when the test fails."""
+    clock = VirtualClock()
+    scheduler = VirtualScheduler(clock)
+    yield clock, scheduler
+    await scheduler.cancel_owned_tasks()
