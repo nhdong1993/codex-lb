@@ -272,3 +272,11 @@ Example: the source sends `created`, an output item, a delta and `completed`, th
 Source-routed Responses (HTTP and WebSocket, native and bridged, including compaction) and Chat Completions record `reasoning_effort` read-only from the final outbound payload, after shaping, source overrides, API-key enforcement and sanitization, so the request log shows what the provider received. No effort in the final payload means an empty value; nothing is inferred from the model, and a later WebSocket turn does not inherit the previous one. An explicit `null` canonical effort does not hide a forwarded alias, and an effort PostgreSQL text cannot store (NUL, lone surrogate) is logged empty so the row survives. Reasoning-token parsing is unchanged.
 
 Example: a client sends `reasoning.effort = "minimal"` to a source whose model override sets `high`; the row and `GET /api/request-logs` report `reasoningEffort: "high"`. See the change `record-source-reasoning-effort`.
+
+## Header deadline and request size
+
+The header wait of a streaming Responses open also covers uploading the body, so a fixed 20 seconds cut 30-45 MB requests that were still being served, and clients resent the same body in a loop. The deadline is `min(20 + whole MiB of the body, 80, source total budget)` seconds: 45,100,000 bytes get 63 seconds.
+
+- One second per MiB is about twice the time measured for successful 30-40 MB requests. That sample was cut off by the old limit, so treat the coefficient as a starting policy and revisit it if large requests still time out.
+- The client receives no byte before the first source frame. The 80 second ceiling plus the 30 second first-frame wait stays below the roughly 120 seconds after which Cloudflare answers 524.
+- The cost is that a large request to a hung source fails later, after up to 80 seconds.

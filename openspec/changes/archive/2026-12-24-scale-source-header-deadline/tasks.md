@@ -1,0 +1,2 @@
+- [x] Cover the size boundaries, the ceiling, the source budget, the reported figure and body release with unit tests, and a 45 MB upload with a real socket and through `/v1/responses`.
+- [x] Derive the header deadline from the outbound body size and report the applied value.

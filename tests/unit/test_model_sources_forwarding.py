@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import math
+import tracemalloc
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from types import SimpleNamespace
 from typing import cast
@@ -493,12 +494,20 @@ class _FakeSession:
         url: str,
         *,
         headers: dict[str, str],
-        json: object,
         timeout: aiohttp.ClientTimeout,
+        json: object = None,
+        data: bytes | None = None,
         allow_redirects: bool = True,
     ) -> _PostContext:
         self.calls.append(
-            {"url": url, "headers": headers, "json": json, "timeout": timeout, "allow_redirects": allow_redirects}
+            {
+                "url": url,
+                "headers": headers,
+                "json": json,
+                "data": data,
+                "timeout": timeout,
+                "allow_redirects": allow_redirects,
+            }
         )
         return self._context
 
@@ -976,6 +985,120 @@ async def test_open_source_stream_header_deadline_expires_at_twenty_virtual_seco
     assert lease.released == 1
     assert context.exited == 0  # the request context was never entered
     await scheduler.cancel_owned_tasks()
+
+
+_MIB = 1024 * 1024
+_LARGE_BODY_BYTES = 45_100_000
+
+
+def _payload_of(body_bytes: int) -> dict[str, JsonValue]:
+    """A payload whose serialized form is exactly ``body_bytes`` long."""
+
+    overhead = len(json.dumps({"model": "m", "input": ""}))
+    return {"model": "m", "input": "a" * (body_bytes - overhead)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body_bytes", "source_budget", "deadline"),
+    [
+        pytest.param(_MIB - 1, None, 20, id="below-one-mib"),
+        pytest.param(_MIB, None, 21, id="one-mib"),
+        pytest.param(_LARGE_BODY_BYTES, None, 63, id="large"),
+        pytest.param(61 * _MIB, None, 80, id="ceiling"),
+        pytest.param(_LARGE_BODY_BYTES, 40, 40, id="large-short-budget"),
+        pytest.param(100, 7, 7, id="small-short-budget"),
+    ],
+)
+async def test_open_source_stream_header_deadline_scales_with_the_body(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    body_bytes: int,
+    source_budget: int | None,
+    deadline: int,
+    virtual_time: tuple[VirtualClock, VirtualScheduler],
+) -> None:
+    _session, _context, lease = _install_session(monkeypatch, _FakeResponse(), enter_gate=_forever)
+    clock, scheduler = virtual_time
+    source = _responses_source()
+    source.timeout_seconds = source_budget
+
+    task = scheduler.create_task(
+        forwarding_module.stream_responses(source, _payload_of(body_bytes), scheduler=scheduler, clock=clock)
+    )
+    await scheduler.advance(deadline - 0.1)
+    assert not task.done()
+
+    with caplog.at_level(logging.WARNING, logger=forwarding_module.__name__):
+        await scheduler.advance(0.1)
+    assert task.done()
+    with pytest.raises(ModelSourceForwardingError) as excinfo:
+        task.result()
+
+    error = cast(dict[str, object], excinfo.value.payload["error"])
+    assert excinfo.value.status_code == 504
+    assert excinfo.value.timeout_phase == "header"
+    assert error["code"] == "model_source_timeout"
+    assert error["message"] == f"OpenAI-compatible model source did not send response headers within {deadline}s"
+    assert f"exceeded the header deadline ({deadline}s) after {deadline}.0s" in caplog.text
+    assert lease.released == 1
+
+
+@pytest.mark.asyncio
+async def test_open_source_stream_large_body_outlives_twenty_seconds_and_is_serialized_once(
+    monkeypatch: pytest.MonkeyPatch, virtual_time: tuple[VirtualClock, VirtualScheduler]
+) -> None:
+    clock, scheduler = virtual_time
+    response = _FakeResponse(content=_FakeContent(b"data: late\n\n"))
+    session, _context, _lease = _install_session(monkeypatch, response, enter_gate=lambda: scheduler.sleep(62))
+    payload = _payload_of(_LARGE_BODY_BYTES)
+    expected = json.dumps(payload).encode()
+    serialized = 0
+    real_dumps = json.dumps
+
+    def counting_dumps(value: object) -> str:
+        nonlocal serialized
+        serialized += 1
+        return real_dumps(value)
+
+    monkeypatch.setattr(forwarding_module.json, "dumps", counting_dumps)
+    task = scheduler.create_task(
+        forwarding_module.stream_responses(_responses_source(), payload, scheduler=scheduler, clock=clock)
+    )
+    await scheduler.advance(62)
+
+    stream = task.result()
+    assert session.calls[0]["data"] == expected
+    assert serialized == 1
+    await stream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_open_source_stream_drops_the_serialized_body_before_the_first_frame_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    freed: list[int] = []
+
+    async def measure() -> None:
+        # The fake holds the last reference: dropping it must free the whole body.
+        before = tracemalloc.get_traced_memory()[0]
+        session.calls.clear()
+        freed.append(before - tracemalloc.get_traced_memory()[0])
+
+    response = _FakeResponse(content=_FakeContent(b"data: x\n\n", first_gate=measure))
+    session, _context, _lease = _install_session(monkeypatch, response)
+    payload = _payload_of(_LARGE_BODY_BYTES)
+
+    was_tracing = tracemalloc.is_tracing()
+    tracemalloc.start()
+    try:
+        stream = await forwarding_module.stream_responses(_responses_source(), payload)
+    finally:
+        if not was_tracing:
+            tracemalloc.stop()
+
+    assert freed[0] >= _LARGE_BODY_BYTES
+    await stream.aclose()
 
 
 @pytest.mark.asyncio
