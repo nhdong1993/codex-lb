@@ -17,6 +17,7 @@ import {
   YAxis,
 } from "@/components/lazy-recharts";
 import type { SparklineChartProps } from "@/components/sparkline-chart";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -36,6 +37,7 @@ import {
   type ActivityPoint,
   type RequestStatusFilter,
 } from "@/features/dashboard/overview";
+import { clientAppTag } from "@/features/dashboard/request-log-tags";
 import {
   ApiKeyUsageWindowSchema,
   DEFAULT_API_KEY_USAGE_WINDOW,
@@ -747,8 +749,9 @@ function ApiKeysUsageSection({
 }
 
 // Phones: name and age on the first line, metric columns below; from sm every cell joins one row grid.
+// App tags take a last full-width line and get their own column only from lg, where they fit unclipped.
 const API_KEY_ROW_GRID =
-  "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 sm:grid-cols-[minmax(0,1fr)_4rem_4.5rem_4.5rem_3.25rem_minmax(7rem,9rem)] sm:gap-x-3";
+  "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 sm:grid-cols-[minmax(0,1fr)_4rem_4.5rem_4.5rem_3.25rem_minmax(7rem,9rem)] sm:gap-x-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_4rem_4.5rem_4.5rem_3.25rem_minmax(7rem,9rem)]";
 const API_KEY_METRIC_GRID =
   "col-span-2 grid grid-cols-[3.5rem_4rem_2.75rem_minmax(0,1fr)] items-center gap-x-2 sm:contents";
 
@@ -779,6 +782,7 @@ function ApiKeyUsageRowItem({ row, showSlots }: { row: DashboardApiKeyUsageRow; 
   const [showLimits, setShowLimits] = useState(false);
   const detailsId = useId();
   const limits = row.limits ?? [];
+  const appTags = (row.clientApps ?? []).map((code) => ({ code, ...clientAppTag(code) }));
   const worst = limits.reduce<ApiKeyLimitRule | null>(
     (top, rule) => (top === null || limitPercent(rule) > limitPercent(top) ? rule : top),
     null,
@@ -811,6 +815,22 @@ function ApiKeyUsageRowItem({ row, showSlots }: { row: DashboardApiKeyUsageRow; 
               <StreamSlotBadge count={row.streamSlots} oldestSlotAcquiredAt={row.oldestSlotAcquiredAt} />
             ) : null}
           </span>
+        </span>
+        <span
+          data-testid="api-key-apps"
+          className={cn(
+            "order-last col-span-full min-w-0 flex-wrap gap-1 pl-3.5 text-[11px] text-muted-foreground lg:order-none lg:col-span-1 lg:flex lg:pl-0",
+            appTags.length > 0 ? "flex" : "hidden",
+          )}
+        >
+          {srLabel("apps")}
+          {appTags.length > 0
+            ? appTags.map((tag) => (
+                <Badge key={tag.code} variant="outline" className={cn("border-transparent px-1.5 py-0 text-[10px]", tag.className)}>
+                  {tag.labelKey ? t(tag.labelKey) : tag.label}
+                </Badge>
+              ))
+            : "—"}
         </span>
         <span className="text-right text-[11px] tabular-nums text-muted-foreground">
           {row.lastRequestAt ? (
@@ -983,6 +1003,7 @@ function ApiKeysChipCard({
               )}
             >
               <span className="hidden pl-3.5 sm:block">{t("dashboard.overview.apiKeys.columns.key")}</span>
+              <span className="hidden lg:block">{t("dashboard.overview.apiKeys.columns.apps")}</span>
               <span className="hidden text-right sm:block">{t("dashboard.overview.apiKeys.columns.lastUsed")}</span>
               <div className={API_KEY_METRIC_GRID}>
                 <span className="text-right">{t("dashboard.overview.apiKeys.columns.requests")}</span>

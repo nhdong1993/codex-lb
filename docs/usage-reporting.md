@@ -11,6 +11,8 @@ For direct Codex traffic over HTTP or WebSocket, the reported buckets have these
 
 ## Dashboard
 
+On Overview, the **Apps** column of **API keys in use** shows the applications each key was used from in the selected window, most used first, with the same tags as the request-log App column described next.
+
 The **Request Logs** App column shows which application made the call, recognized from its user agent: Codex App, Codex TUI, Codex VS Code, Pi, and others. SDKs and HTTP libraries appear as **API client**, and unrecognized applications as **Other**. The Effort column shows the recorded reasoning effort; when a policy or model source overrides the effort a client asked for, it is the overridden value. Codex sends its persistent mode as `disabled`, so the column shows those requests as **persistent**.
 
 The **Request Logs** token cell shows total tokens, with reported cached-input and reasoning counts underneath. Open **Details** to see the exact reported reasoning count and its relationship to output tokens.

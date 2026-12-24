@@ -1959,6 +1959,7 @@ async def test_dashboard_overview_api_key_usage_top_25_ordering_filters_and_time
         "limits",
         "streamSlots",
         "oldestSlotAcquiredAt",
+        "clientApps",
     }
 
     assert rows_8h[0] == {
@@ -1972,6 +1973,7 @@ async def test_dashboard_overview_api_key_usage_top_25_ordering_filters_and_time
         "limits": [],
         "streamSlots": 0,
         "oldestSlotAcquiredAt": None,
+        "clientApps": [],
     }
     assert [r["apiKeyId"] for r in rows_8h[1:5]] == [
         "key_02_tie_high_tok",
@@ -1993,6 +1995,7 @@ async def test_dashboard_overview_api_key_usage_top_25_ordering_filters_and_time
         "limits": [],
         "streamSlots": 0,
         "oldestSlotAcquiredAt": None,
+        "clientApps": [],
     }
     assert "deleted_key_missing" not in by_id_8h
     assert "key_27_old_30d" not in by_id_8h
@@ -2130,6 +2133,7 @@ async def test_dashboard_overview_e2e_model_source_request_appears_in_logs_and_k
                 "limits": [],
                 "streamSlots": 0,
                 "oldestSlotAcquiredAt": None,
+                "clientApps": ["api_client"],
             }
         ],
         "streamSlots": {"status": "unavailable", "slotCount": 0, "keyCount": 0, "unlistedKeys": []},
@@ -2343,6 +2347,7 @@ async def test_dashboard_overview_api_key_usage_clamps_negative_cached_and_total
                 "limits": [],
                 "streamSlots": 0,
                 "oldestSlotAcquiredAt": None,
+                "clientApps": [],
             },
             {
                 "apiKeyId": "ku_ctrl_total",
@@ -2355,6 +2360,7 @@ async def test_dashboard_overview_api_key_usage_clamps_negative_cached_and_total
                 "limits": [],
                 "streamSlots": 0,
                 "oldestSlotAcquiredAt": None,
+                "clientApps": [],
             },
             {
                 "apiKeyId": "ku_neg_total",
@@ -2367,6 +2373,7 @@ async def test_dashboard_overview_api_key_usage_clamps_negative_cached_and_total
                 "limits": [],
                 "streamSlots": 0,
                 "oldestSlotAcquiredAt": None,
+                "clientApps": [],
             },
         ],
         "streamSlots": {"status": "unavailable", "slotCount": 0, "keyCount": 0, "unlistedKeys": []},
@@ -2502,7 +2509,7 @@ async def test_dashboard_overview_api_key_usage_drops_key_without_qualifying_raw
     assert usage["rows"][0]["lastRequestAt"] == "2026-04-15T05:45:00Z"
 
 
-async def _overview_with_limit_selects(async_client, params: dict[str, str]) -> tuple[dict, int]:
+async def _overview_with_selects(async_client, params: dict[str, str], column: str) -> tuple[dict, int]:
     from sqlalchemy import event
 
     from app.db.session import engine
@@ -2518,8 +2525,8 @@ async def _overview_with_limit_selects(async_client, params: dict[str, str]) -> 
     finally:
         event.remove(engine.sync_engine, "before_cursor_execute", _capture)
     assert response.status_code == 200, response.text
-    limit_selects = [s for s in statements if s.lstrip().upper().startswith("SELECT") and "api_key_limits" in s]
-    return response.json(), len(limit_selects)
+    selects = [s for s in statements if s.lstrip().upper().startswith("SELECT") and column in s]
+    return response.json(), len(selects)
 
 
 @pytest.mark.asyncio
@@ -2537,7 +2544,7 @@ async def test_dashboard_overview_api_key_usage_rows_carry_limits(
     params = {"weeklyPace": "false", "apiKeyWindow": "1h"}
 
     # No traffic: the limits table is never read.
-    payload, limit_selects = await _overview_with_limit_selects(async_client, params)
+    payload, limit_selects = await _overview_with_selects(async_client, params, "api_key_limits")
     assert payload["apiKeyUsage"]["rows"] == []
     assert limit_selects == 0
 
@@ -2574,7 +2581,7 @@ async def test_dashboard_overview_api_key_usage_rows_carry_limits(
         )
         await session.commit()
 
-    payload, limit_selects = await _overview_with_limit_selects(async_client, params)
+    payload, limit_selects = await _overview_with_selects(async_client, params, "api_key_limits")
     assert limit_selects == 1
     rows = {row["apiKeyId"]: row for row in payload["apiKeyUsage"]["rows"]}
     assert list(rows) == ["limited", "filtered", "open"]
@@ -2595,6 +2602,77 @@ async def test_dashboard_overview_api_key_usage_rows_carry_limits(
         stored = (await session.execute(select(ApiKeyLimit).where(ApiKeyLimit.api_key_id == "limited"))).scalars().all()
         assert sorted(limit.current_value for limit in stored) == [70, 95]
         assert fixed_now - timedelta(seconds=1) in {limit.reset_at for limit in stored}
+
+
+def _app_log(req_id: str, api_key_id: str, requested_at: datetime, useragent: str | None, **overrides) -> RequestLog:
+    log = _recency_log(req_id, api_key_id, requested_at, **overrides)
+    log.useragent = useragent
+    return log
+
+
+@pytest.mark.asyncio
+async def test_dashboard_overview_api_key_usage_rows_carry_client_apps(
+    async_client,
+    db_setup,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    fixed_now = datetime(2026, 4, 15, 10, 45, 0)
+    since = fixed_now - timedelta(hours=1)
+    monkeypatch.setattr("app.modules.dashboard.service.utcnow", lambda: fixed_now)
+    params = {"weeklyPace": "false", "apiKeyWindow": "1h"}
+
+    # No listed key: request logs are not searched for apps.
+    payload, app_selects = await _overview_with_selects(async_client, params, "request_logs.useragent")
+    assert payload["apiKeyUsage"]["rows"] == []
+    assert app_selects == 0
+
+    phone = "Codex Desktop/0.179.0 (Mac OS 27.2.1; arm64) unknown (codex_chatgpt_ios_remote; 1.2026.342)"
+    desktop_old = "Codex Desktop/0.178.0 (Windows 10.0.1; x86_64) unknown (Codex Desktop; 1.0)"
+    desktop_new = "Codex Desktop/0.179.0 (Windows 10.0.1; x86_64) unknown (Codex Desktop; 1.1)"
+    recent = fixed_now - timedelta(minutes=5)
+    source_log = _app_log("mixed_source", "mixed", recent, phone)
+    source_log.model_source_id = "src_1"
+
+    async with SessionLocal() as session:
+        session.add_all(
+            [
+                ApiKey(id=key_id, name=key_id, key_hash=f"h_{key_id}", key_prefix=key_id[:5], is_active=True)
+                for key_id in ("mixed", "tied", "silent")
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
+                # Two versions of one app merge, and the window includes its first instant.
+                _app_log("mixed_d1", "mixed", recent, desktop_old),
+                _app_log("mixed_d2", "mixed", recent, desktop_new),
+                _app_log("mixed_start", "mixed", since, "Mozilla/5.0"),
+                source_log,
+                *[_app_log(f"mixed_p{i}", "mixed", recent, phone) for i in range(3)],
+                # Outside the half-open window, or never counted as usage.
+                _app_log("mixed_before", "mixed", since - timedelta(seconds=1), "opencode/1.0"),
+                _app_log("mixed_end", "mixed", fixed_now, "claude-cli/2.0"),
+                _app_log("mixed_warm", "mixed", recent, "curl/8.0", request_kind="warmup"),
+                _app_log("mixed_deleted", "mixed", recent, "codex-tui/1.0", deleted_at=fixed_now),
+                # Equal counts fall back to the code.
+                _app_log("tied_vs", "tied", recent, "codex_vscode/1.0 (Windows 10; x86_64) unknown (VS Code; 1.0)"),
+                _app_log("tied_other", "tied", recent, "secret-tool/9.9 (host-42)"),
+                _app_log("tied_curl", "tied", recent, "curl/8.0"),
+                _app_log("silent_null", "silent", recent, None),
+                _app_log("silent_blank", "silent", recent, "  "),
+            ]
+        )
+        await session.commit()
+
+    payload, app_selects = await _overview_with_selects(async_client, params, "request_logs.useragent")
+    assert app_selects == 1
+    apps = {row["apiKeyId"]: row["clientApps"] for row in payload["apiKeyUsage"]["rows"]}
+    assert apps == {
+        "mixed": ["codex_mobile", "codex_app", "browser"],
+        "tied": ["api_client", "codex_vscode", "other"],
+        "silent": [],
+    }
+    assert "secret-tool" not in str(payload)
 
 
 # --- API key stream slots (live, ring-heartbeat aggregated) ---

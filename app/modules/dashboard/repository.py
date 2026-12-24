@@ -20,6 +20,7 @@ from app.db.models import (
     UsageHistory,
 )
 from app.modules.accounts.repository import AccountsRepository
+from app.modules.accounts.usage_time_rollup import WARMUP_REQUEST_KINDS
 from app.modules.accounts.usage_time_rollup_read import ApiKeyUsageAggregateRow, aggregate_api_key_usage_window
 from app.modules.limit_warmup.repository import LimitWarmupRepository
 from app.modules.request_logs.repository import RequestLogsRepository
@@ -215,6 +216,25 @@ class DashboardRepository:
             select(ApiKeyLimit).where(ApiKeyLimit.api_key_id.in_(api_key_ids)).order_by(ApiKeyLimit.id)
         )
         return list(result.scalars().all())
+
+    async def api_key_useragent_counts(
+        self, api_key_ids: list[str], since: datetime, until: datetime
+    ) -> list[tuple[str, str, int]]:
+        """``(api_key_id, useragent, requests)`` over the raw requests the key usage summary counts."""
+        # Rollups cannot answer this: they only keep useragent_group, which model-source requests lack.
+        result = await self._session.execute(
+            select(RequestLog.api_key_id, RequestLog.useragent, func.count(RequestLog.id))
+            .where(
+                RequestLog.api_key_id.in_(api_key_ids),
+                RequestLog.requested_at >= since,
+                RequestLog.requested_at < until,
+                RequestLog.deleted_at.is_(None),
+                RequestLog.request_kind.not_in(WARMUP_REQUEST_KINDS),
+                RequestLog.useragent.is_not(None),
+            )
+            .group_by(RequestLog.api_key_id, RequestLog.useragent)
+        )
+        return [(str(key_id), str(useragent), int(count)) for key_id, useragent, count in result.tuples().all()]
 
     async def top_api_key_attribution_since(
         self,

@@ -808,6 +808,7 @@ async def test_dashboard_overview_api_key_usage_rollup_parity(async_client, db_s
                 request_id_suffix="p_mix_neg_cache",
                 account_id="acc_par_ku",
                 api_key_id="ku_par_mixed",
+                useragent="codex-tui/1.0",
                 status="success",
                 input_tokens=50,
                 output_tokens=10,
@@ -818,6 +819,7 @@ async def test_dashboard_overview_api_key_usage_rollup_parity(async_client, db_s
                 request_id_suffix="p_mix_2",
                 account_id="acc_par_ku",
                 api_key_id="ku_par_mixed",
+                useragent="codex-tui/1.1",
                 status="cancelled",
                 error_code="client_disconnected",
                 input_tokens=60,
@@ -839,6 +841,7 @@ async def test_dashboard_overview_api_key_usage_rollup_parity(async_client, db_s
                 request_id_suffix="p_mix_3",
                 account_id="acc_par_ku",
                 api_key_id="ku_par_mixed",
+                useragent="curl/8.0",
                 status="error",
                 error_code="upstream_error",
                 input_tokens=30,
@@ -1022,6 +1025,7 @@ async def test_dashboard_overview_api_key_usage_rollup_parity(async_client, db_s
         "limits": [],
         "streamSlots": 0,
         "oldestSlotAcquiredAt": None,
+        "clientApps": ["codex_tui", "api_client"],
     }
     assert before_by_id["ku_par_null_cached"]["cachedInputTokens"] == 0
     assert before_by_id["ku_par_neg_total"] == {
@@ -1035,6 +1039,7 @@ async def test_dashboard_overview_api_key_usage_rollup_parity(async_client, db_s
         "limits": [],
         "streamSlots": 0,
         "oldestSlotAcquiredAt": None,
+        "clientApps": [],
     }
     assert before_by_id[sentinel_key_id]["requestCount"] == 2
     assert before_by_id[sentinel_key_id]["cachedInputTokens"] == 20

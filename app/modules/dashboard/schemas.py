@@ -156,6 +156,7 @@ class DashboardApiKeyUsageRow(DashboardModel):
     limits: list[LimitRuleResponse] = Field(default_factory=list)
     stream_slots: int = 0
     oldest_slot_acquired_at: datetime | None = None
+    client_apps: list[str] = Field(default_factory=list)
 
 
 class DashboardApiKeyStreamSlotKey(DashboardModel):

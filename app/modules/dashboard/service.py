@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from app.core import usage as usage_core
@@ -35,6 +36,7 @@ from app.modules.dashboard.schemas import (
 from app.modules.dashboard.weekly_pace import DEMAND_WINDOW, FLEET_BURN_WINDOW, build_weekly_credit_pace
 from app.modules.proxy.api_key_stream_slots import StreamSlotUsage, merge_stream_slot_samples
 from app.modules.proxy.ring_membership import RING_STALE_THRESHOLD_SECONDS
+from app.modules.request_logs.client_app import classify_client_app
 from app.modules.usage import plan_checks
 from app.modules.usage.builders import (
     align_bucket_window_start,
@@ -253,9 +255,14 @@ class DashboardService:
             api_key_since = api_key_usage_since(api_key_window, now, api_key_timezone)
             used_key_count, key_usage_rows = await self._repo.aggregate_api_key_usage_between(api_key_since, now)
             limits_by_key: dict[str, list[LimitRuleResponse]] = {}
+            apps_by_key: dict[str, list[str]] = {}
             if key_usage_rows:
-                for limit in await self._repo.api_key_limits_for([row.api_key_id for row in key_usage_rows]):
+                key_ids = [row.api_key_id for row in key_usage_rows]
+                for limit in await self._repo.api_key_limits_for(key_ids):
                     limits_by_key.setdefault(limit.api_key_id, []).append(_limit_rule_view(limit, now))
+                apps_by_key = _client_apps_by_key(
+                    await self._repo.api_key_useragent_counts(key_ids, api_key_since, now)
+                )
             slots, stream_slots = await self._api_key_stream_slots({row.api_key_id for row in key_usage_rows}, now)
             api_key_usage = DashboardApiKeyUsageSummary(
                 window=api_key_window,
@@ -274,6 +281,7 @@ class DashboardService:
                         oldest_slot_acquired_at=(
                             _slot_time(slots[row.api_key_id], now) if row.api_key_id in slots else None
                         ),
+                        client_apps=apps_by_key.get(row.api_key_id, []),
                     )
                     for row in key_usage_rows
                 ],
@@ -367,6 +375,15 @@ class DashboardService:
             depletion_secondary=sec_depletion,
             weekly_credit_pace=weekly_credit_pace,
         )
+
+
+def _client_apps_by_key(useragent_counts: list[tuple[str, str, int]]) -> dict[str, list[str]]:
+    """Distinct app codes per key, most used first."""
+    counts: dict[str, Counter[str]] = {}
+    for key_id, useragent, count in useragent_counts:
+        if app := classify_client_app(useragent):
+            counts.setdefault(key_id, Counter())[app] += count
+    return {key_id: sorted(apps, key=lambda app: (-apps[app], app)) for key_id, apps in counts.items()}
 
 
 def _limit_rule_view(limit: ApiKeyLimit, now: datetime) -> LimitRuleResponse:
