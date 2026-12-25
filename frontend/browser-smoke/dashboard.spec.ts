@@ -456,6 +456,18 @@ test("deactivated account actions stay inside list cells and responsive cards", 
   }
 });
 
+// Zero-padded because the API lists a source's models alphabetically.
+const smokeModels = Array.from({ length: 26 }, (_, index) => `smoke-model-${String(index + 1).padStart(2, "0")}`);
+
+function countVerticalScrollers(dialog: Locator) {
+  return dialog.evaluate(
+    (element) =>
+      [element, ...element.querySelectorAll("*")].filter((node) =>
+        ["auto", "scroll"].includes(getComputedStyle(node).overflowY),
+      ).length,
+  );
+}
+
 test("the model source dialogs stay inside supported viewports", async ({ page }) => {
   const viewportSizes = [
     { width: 320, height: 568 },
@@ -480,18 +492,16 @@ test("the model source dialogs stay inside supported viewports", async ({ page }
     await page.setViewportSize(size);
     await openDialogButton.click();
 
-    // Enabling Reasoning reveals the effort fields, which is what pushed the
-    // form past the viewport: with the capability off the default form still
-    // fits on a desktop viewport. The capability checkboxes are Radix buttons
-    // with no accessible name, so drive the wrapping label instead. The draft
-    // survives closing the dialog, so toggle only when it is actually off.
-    const reasoningToggle = dialog.locator("label", { hasText: /^Reasoning$/ });
-    const reasoningCheckbox = reasoningToggle.locator('[role="checkbox"]');
+    // Enabling Reasoning reveals the model's effort fields, which is what pushed
+    // the form past the viewport: with it off the default form still fits on a
+    // desktop viewport. The form keeps its values when the dialog closes, so
+    // toggle only when it is actually off.
+    await dialog.getByLabel("Models", { exact: true }).fill(smokeModels.join(", "));
+    const reasoningCheckbox = dialog.getByRole("checkbox", { name: `Reasoning: ${smokeModels[0]}`, exact: true });
     if ((await reasoningCheckbox.getAttribute("data-state")) !== "checked") {
-      await reasoningToggle.click();
+      await reasoningCheckbox.click();
     }
-    await expect(reasoningCheckbox).toHaveAttribute("data-state", "checked");
-    await expect(dialog.locator("#model-source-reasoning-efforts")).toBeVisible();
+    await expect(dialog.getByLabel(`Supported reasoning efforts: ${smokeModels[0]}`, { exact: true })).toBeVisible();
 
     // The regression this covers: the dialog rendered taller than the viewport
     // with no scroll container, so the submit button was unreachable. These are
@@ -503,6 +513,7 @@ test("the model source dialogs stay inside supported viewports", async ({ page }
     }
 
     await expect(dialog).toHaveCSS("overflow-y", "clip");
+    expect(await countVerticalScrollers(dialog)).toBe(1);
 
     const scrollRegion = dialog.getByTestId("model-source-create-scroll-region");
     await expect(scrollRegion).toHaveCount(1);
@@ -546,7 +557,7 @@ test("the model source edit dialog keeps Save visible in compact viewports", asy
       baseUrl: "http://127.0.0.1:9/v1",
       models: [{
         model: "viewport-regression-model",
-        rawMetadataJson: JSON.stringify({ supports_reasoning: true, reasoning_efforts: ["low", "high"] }),
+        rawMetadataJson: JSON.stringify({ supports_reasoning: true, supported_reasoning_levels: ["low", "high"] }),
       }],
     },
   });
@@ -564,6 +575,7 @@ test("the model source edit dialog keeps Save visible in compact viewports", asy
       const title = dialog.getByRole("heading", { name: "Edit model source" });
       const close = dialog.getByRole("button", { name: "Close" });
       await expect(dialog).toHaveCSS("overflow-y", "clip");
+      expect(await countVerticalScrollers(dialog)).toBe(1);
       const scroll = dialog.getByTestId("model-source-edit-scroll-region");
       await expect(scroll).toHaveCount(1);
       await expect(scroll).toHaveCSS("overflow-y", "auto");
@@ -580,6 +592,53 @@ test("the model source edit dialog keeps Save visible in compact viewports", asy
       for (const control of [title, close, save]) await expect(control).toBeInViewport({ ratio: 1 });
       await page.keyboard.press("Escape");
       await expect(dialog).toBeHidden();
+    }
+  } finally {
+    expect((await request.delete(`/api/model-sources/${source.id}`)).ok()).toBe(true);
+  }
+});
+
+test("reasoning efforts are saved per model across pages", async ({ page, request }) => {
+  const metadata = JSON.stringify({ supports_reasoning: true, supported_reasoning_levels: ["none", "max"], default_reasoning_level: "max" });
+  const created = await request.post("/api/model-sources/", {
+    data: {
+      name: "Per-model reasoning source",
+      baseUrl: "http://127.0.0.1:9/v1",
+      models: smokeModels.map((model) => ({ model, rawMetadataJson: metadata })),
+    },
+  });
+  expect(created.ok()).toBe(true);
+  const source = await created.json() as { id: string };
+  try {
+    await page.goto("/settings", { waitUntil: "domcontentloaded" });
+    await acceptTelemetryConsentIfShown(page);
+    await page.getByRole("link", { name: "Models", exact: true }).click();
+    const edit = page.getByRole("button", { name: "Edit Per-model reasoning source model source", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Edit model source" });
+    const efforts = (model: string) => dialog.getByLabel(`Supported reasoning efforts: ${model}`, { exact: true });
+
+    await edit.click();
+    await efforts("smoke-model-01").fill("low, high");
+    await dialog.getByRole("button", { name: "Next page" }).click();
+    await efforts("smoke-model-26").fill("none, ultra");
+    await dialog.getByRole("button", { name: "Previous page" }).click();
+    await expect(efforts("smoke-model-01")).toHaveValue("low, high");
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(dialog).toBeHidden();
+
+    await edit.click();
+    await expect(efforts("smoke-model-01")).toHaveValue("low, high");
+    await expect(efforts("smoke-model-02")).toHaveValue("none, max");
+    await dialog.getByRole("button", { name: "Next page" }).click();
+    await expect(efforts("smoke-model-26")).toHaveValue("none, ultra");
+
+    type StoredModel = { model: string; displayName: string | null; rawMetadataJson: string };
+    const listed = await (await request.get("/api/model-sources/")).json() as { sources: { id: string; models: StoredModel[] }[] };
+    const models = listed.sources.find((entry) => entry.id === source.id)?.models ?? [];
+    expect(models).toHaveLength(26);
+    for (const { model, displayName, rawMetadataJson } of models) {
+      if (model === "smoke-model-01" || model === "smoke-model-26") continue;
+      expect({ displayName, metadata: JSON.parse(rawMetadataJson) }).toEqual({ displayName: null, metadata: JSON.parse(metadata) });
     }
   } finally {
     expect((await request.delete(`/api/model-sources/${source.id}`)).ok()).toBe(true);

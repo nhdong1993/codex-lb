@@ -1932,7 +1932,7 @@
   "upstreamProxy.validation.nameRequired": "名称必填",
   "upstreamProxy.validation.portInvalid": "请输入 1 到 65535 之间的端口",
   "modelSources.fields.reasoningEfforts": "支持的推理级别",
-  "modelSources.fields.reasoningEffortsDescription": "填写这个模型源接受的推理级别标识，并选择默认值。",
+  "modelSources.fields.reasoningEffortsDescription": "为上面的每个模型分别启用推理，填写它接受的推理级别标识，并选择默认值。",
   "modelSources.fields.reasoningEffortsPlaceholder": "none, low, provider-specific",
   "modelSources.fields.defaultReasoningEffort": "默认推理级别",
   "auth.login.continueWith": "使用 {{provider}} 继续",

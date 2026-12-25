@@ -1932,7 +1932,7 @@
   "upstreamProxy.validation.nameRequired": "이름은 필수입니다",
   "upstreamProxy.validation.portInvalid": "1부터 65535 사이의 port를 입력하세요",
   "modelSources.fields.reasoningEfforts": "지원되는 추론 수준",
-  "modelSources.fields.reasoningEffortsDescription": "이 모델 소스가 허용하는 추론 수준 슬러그를 적고 기본값을 고르세요.",
+  "modelSources.fields.reasoningEffortsDescription": "위에 입력한 모델마다 추론을 켜고, 허용하는 추론 수준 슬러그를 적은 뒤 기본값을 고르세요.",
   "modelSources.fields.reasoningEffortsPlaceholder": "none, low, provider-specific",
   "modelSources.fields.defaultReasoningEffort": "기본 추론 수준",
   "auth.login.continueWith": "{{provider}}(으)로 계속",

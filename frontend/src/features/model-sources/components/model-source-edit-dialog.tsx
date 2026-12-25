@@ -17,9 +17,10 @@ import { ModelSourceFormFields } from "@/features/model-sources/components/model
 import {
   createModelSourceFormSchema,
   draftFromSource,
-  mergeReasoningMetadata,
   modelIdsToInput,
   modelSourceDraftReducer,
+  reasoningMetadataForModel,
+  splitModelIds,
   type ModelSourceDraft,
   type ModelSourceFormValues,
 } from "@/features/model-sources/components/model-source-form";
@@ -40,7 +41,6 @@ type ModelDraftChangeFlags = {
   supportsStreaming: boolean;
   supportsTools: boolean;
   supportsVision: boolean;
-  supportsReasoning: boolean;
 };
 
 function parsePositiveInt(value: string): number | null {
@@ -55,13 +55,6 @@ function parseNonNegativeFloat(value: string): number | null {
   if (!trimmed) return null;
   const parsed = Number.parseFloat(trimmed);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
-}
-
-function splitModelIds(value: string): string[] {
-  return value
-    .split(/[\n,]/)
-    .map((model) => model.trim())
-    .filter(Boolean);
 }
 
 function modelIdsMatch(left: string[], right: string[]): boolean {
@@ -83,10 +76,6 @@ function getModelDraftChangeFlags(
     supportsStreaming: draft.supportsStreaming !== initialDraft.supportsStreaming,
     supportsTools: draft.supportsTools !== initialDraft.supportsTools,
     supportsVision: draft.supportsVision !== initialDraft.supportsVision,
-    supportsReasoning:
-      draft.supportsReasoning !== initialDraft.supportsReasoning ||
-      JSON.stringify(draft.reasoningEfforts) !== JSON.stringify(initialDraft.reasoningEfforts) ||
-      draft.defaultReasoningEffort !== initialDraft.defaultReasoningEffort,
   };
 }
 
@@ -105,7 +94,7 @@ function buildModelInputs(
 
     return {
       model,
-      displayName: existingModel?.displayName ?? model,
+      displayName: existingModel ? existingModel.displayName : model,
       contextWindow: draftChangeFlags.contextWindow
         ? parsePositiveInt(draft.contextWindow)
         : existingModel?.contextWindow ?? null,
@@ -133,14 +122,10 @@ function buildModelInputs(
       audioPerMinute: draftChangeFlags.audioPerMinute
         ? parseNonNegativeFloat(draft.audioPerMinute)
         : existingModel?.audioPerMinute ?? null,
-      rawMetadataJson: draftChangeFlags.supportsReasoning
-        ? mergeReasoningMetadata(
-            existingModel?.rawMetadataJson,
-            draft.supportsReasoning,
-            draft.reasoningEfforts,
-            draft.defaultReasoningEffort,
-          )
-        : existingModel?.rawMetadataJson ?? null,
+      rawMetadataJson: reasoningMetadataForModel(
+        existingModel?.rawMetadataJson ?? null,
+        draft.reasoningByModel.get(model),
+      ),
       isEnabled: existingModel?.isEnabled ?? true,
     };
   });
@@ -190,14 +175,13 @@ function ModelSourceEditForm({ source, busy, onSubmit, onClose }: ModelSourceEdi
       supportsEmbeddings: draft.supportsEmbeddings,
     };
 
-    if (modelIdsChanged || hasAnyModelDraftChange(draftChangeFlags)) {
-      const existingModelsByName = new Map(source.models.map((model) => [model.model, model]));
-      payload.models = buildModelInputs(
-        modelNames,
-        draft,
-        draftChangeFlags,
-        existingModelsByName,
-      );
+    const existingModelsByName = new Map(source.models.map((model) => [model.model, model]));
+    const models = buildModelInputs(modelNames, draft, draftChangeFlags, existingModelsByName);
+    const reasoningChanged = models.some(
+      (model) => model.rawMetadataJson !== existingModelsByName.get(model.model)?.rawMetadataJson,
+    );
+    if (modelIdsChanged || reasoningChanged || hasAnyModelDraftChange(draftChangeFlags)) {
+      payload.models = models;
     }
 
     // The stored key is never returned, so a blank field means "keep it";

@@ -281,8 +281,8 @@ describe("ModelSourceEditDialog", () => {
       />,
     );
 
-    expect(screen.getByRole("checkbox", { name: "Reasoning" })).not.toBeChecked();
-    await user.click(screen.getByRole("checkbox", { name: "Reasoning" }));
+    expect(screen.getByRole("checkbox", { name: "Reasoning: Qwen/Qwen3.6-27B-FP8" })).not.toBeChecked();
+    await user.click(screen.getByRole("checkbox", { name: "Reasoning: Qwen/Qwen3.6-27B-FP8" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => {
@@ -320,11 +320,11 @@ describe("ModelSourceEditDialog", () => {
       />,
     );
 
-    expect(screen.getByRole("checkbox", { name: "Reasoning" })).toBeChecked();
-    expect(screen.getByLabelText("Supported reasoning efforts")).toHaveValue(
+    expect(screen.getByRole("checkbox", { name: "Reasoning: Qwen/Qwen3.6-27B-FP8" })).toBeChecked();
+    expect(screen.getByLabelText("Supported reasoning efforts: Qwen/Qwen3.6-27B-FP8")).toHaveValue(
       "none, provider-specific, ultra",
     );
-    expect(screen.getByRole("combobox", { name: "Default reasoning effort" })).toHaveTextContent(
+    expect(screen.getByRole("combobox", { name: "Default reasoning effort: Qwen/Qwen3.6-27B-FP8" })).toHaveTextContent(
       "provider-specific",
     );
   });
@@ -349,7 +349,7 @@ describe("ModelSourceEditDialog", () => {
       />,
     );
 
-    const reasoningEfforts = screen.getByLabelText("Supported reasoning efforts");
+    const reasoningEfforts = screen.getByLabelText("Supported reasoning efforts: Qwen/Qwen3.6-27B-FP8");
     await user.clear(reasoningEfforts);
     await user.type(reasoningEfforts, "none, custom-tier");
     await user.click(screen.getByRole("button", { name: "Save" }));
@@ -364,6 +364,130 @@ describe("ModelSourceEditDialog", () => {
       supported_reasoning_levels: ["none", "custom-tier"],
       default_reasoning_level: "none",
     });
+  });
+
+  function createTwoModelSource(): ModelSource {
+    const [model] = createModelSource().models;
+    return createModelSource({
+      models: [
+        {
+          ...model,
+          model: "m-one",
+          displayName: "m-one",
+          rawMetadataJson:
+            '{"supports_reasoning": true, "supported_reasoning_levels": [{"effort": "low", "description": "Quick"}, "HIGH"], "default_reasoning_level": "high"}',
+        },
+        {
+          ...model,
+          id: 2,
+          model: "m-two",
+          displayName: null,
+          contextWindow: 4096,
+          supportsTools: false,
+          inputPer1M: null,
+          outputPer1M: 9,
+          isEnabled: false,
+          rawMetadataJson:
+            '{ "supported_reasoning_levels": ["none", "max"], "default_reasoning_level": "max", "supports_reasoning": true }',
+        },
+      ],
+    });
+  }
+
+  function renderEditDialog(source: ModelSource) {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    renderWithProviders(
+      <ModelSourceEditDialog open busy={false} source={source} onOpenChange={vi.fn()} onSubmit={onSubmit} />,
+    );
+    return { onSubmit, user: userEvent.setup() };
+  }
+
+  it("prefills each model's own reasoning efforts and default", () => {
+    renderEditDialog(createTwoModelSource());
+
+    expect(screen.getByLabelText("Supported reasoning efforts: m-one")).toHaveValue("low, HIGH");
+    // The catalog matches the default case-insensitively, so "high" is "HIGH" here.
+    expect(screen.getByRole("combobox", { name: "Default reasoning effort: m-one" })).toHaveTextContent("HIGH");
+    expect(screen.getByLabelText("Supported reasoning efforts: m-two")).toHaveValue("none, max");
+    expect(screen.getByRole("combobox", { name: "Default reasoning effort: m-two" })).toHaveTextContent("max");
+  });
+
+  it("changes only the edited model and keeps retained level descriptions", async () => {
+    const source = createTwoModelSource();
+    const { onSubmit, user } = renderEditDialog(source);
+
+    await user.type(screen.getByLabelText("Supported reasoning efforts: m-one"), ", ultra");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+
+    const [edited, untouched] = onSubmit.mock.calls[0][1].models;
+    expect(JSON.parse(edited.rawMetadataJson)).toEqual({
+      supports_reasoning: true,
+      supported_reasoning_levels: [{ effort: "low", description: "Quick" }, "HIGH", "ultra"],
+      default_reasoning_level: "HIGH",
+    });
+    expect(source.models[1]).toMatchObject(untouched);
+  });
+
+  it("turns reasoning off for one model only", async () => {
+    const source = createTwoModelSource();
+    const { onSubmit, user } = renderEditDialog(source);
+
+    await user.click(screen.getByRole("checkbox", { name: "Reasoning: m-one" }));
+    expect(screen.queryByLabelText("Supported reasoning efforts: m-one")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+
+    const { models } = onSubmit.mock.calls[0][1];
+    expect(models[0].rawMetadataJson).toBeNull();
+    expect(models[1].rawMetadataJson).toBe(source.models[1].rawMetadataJson);
+  });
+
+  it("sends no model rows when a reasoning edit is reverted", async () => {
+    const { onSubmit, user } = renderEditDialog(createModelSource());
+    const reasoning = screen.getByRole("checkbox", { name: "Reasoning: Qwen/Qwen3.6-27B-FP8" });
+
+    await user.click(reasoning);
+    await user.click(reasoning);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+
+    expect(onSubmit.mock.calls[0][1].models).toBeUndefined();
+  });
+
+  it("shows an empty effort list when reasoning is on without declared levels", () => {
+    const source = createModelSource();
+    source.models[0].rawMetadataJson = '{"supports_reasoning": true}';
+    renderEditDialog(source);
+
+    expect(screen.getByLabelText("Supported reasoning efforts: Qwen/Qwen3.6-27B-FP8")).toHaveValue("");
+  });
+
+  it("keeps reasoning edits made on another page of models", async () => {
+    const [model] = createModelSource().models;
+    const { onSubmit, user } = renderEditDialog(
+      createModelSource({
+        models: Array.from({ length: 26 }, (_, index) => ({
+          ...model,
+          id: index + 1,
+          model: `m-${index + 1}`,
+          displayName: `m-${index + 1}`,
+        })),
+      }),
+    );
+
+    await user.click(screen.getByRole("checkbox", { name: "Reasoning: m-1" }));
+    await user.click(screen.getByRole("button", { name: "Next page" }));
+    await user.click(screen.getByRole("checkbox", { name: "Reasoning: m-26" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+
+    const { models } = onSubmit.mock.calls[0][1];
+    expect(models).toHaveLength(26);
+    expect(
+      models.filter((row: { rawMetadataJson: string | null }) => row.rawMetadataJson !== null)
+        .map((row: { model: string }) => row.model),
+    ).toEqual(["m-1", "m-26"]);
   });
 
   it("sends the api key only when the field is filled", async () => {
