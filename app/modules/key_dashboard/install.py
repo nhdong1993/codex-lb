@@ -48,7 +48,9 @@ def build_install_script(
         'name = "openai"\n'
         f"base_url = {_toml_string(base_url)}\n"
         # An explicit URL lets Codex fetch the full live catalog; implicit discovery caps it at 1 MiB.
-        f"model_catalog_url = {_toml_string(base_url + '/models')}\n"
+        # Temporary: tool_mode=direct keeps Codex out of code mode, where it can loop on empty exec calls.
+        # Config feature flags cannot do this because the catalog's tool_mode wins over them.
+        f"model_catalog_url = {_toml_string(base_url + '/models?tool_mode=direct')}\n"
         'wire_api = "responses"\n'
         "requires_openai_auth = true\n"
         f"supports_websockets = {str(supports_websockets).lower()}\n"

@@ -2216,9 +2216,11 @@ async def v1_responses_websocket(
 
 @router.get("/models", response_model=CodexModelsResponse)
 async def models(
+    tool_mode: str | None = None,
     api_key: ApiKeyData | None = Security(validate_proxy_api_key),
 ) -> Response:
-    return await _build_codex_models_response(api_key)
+    # Exported installers opt out of code mode with ?tool_mode=direct; any other value changes nothing.
+    return await _build_codex_models_response(api_key, direct_tools=tool_mode == "direct")
 
 
 @key_catalog_router.get("/models", response_model=CodexModelsResponse)
@@ -4342,14 +4344,14 @@ async def _image_response_with_keepalive(
     )
 
 
-async def _build_codex_models_response(api_key: ApiKeyData | None) -> Response:
+async def _build_codex_models_response(api_key: ApiKeyData | None, *, direct_tools: bool = False) -> Response:
     reservation = await _enforce_request_limits(
         api_key,
         request_model=None,
         request_service_tier=None,
     )
     try:
-        return await _build_codex_models_response_body(api_key)
+        return await _build_codex_models_response_body(api_key, direct_tools=direct_tools)
     finally:
         if reservation is not None:
             await _release_reservation_deferring_cancellation(reservation)
@@ -4357,6 +4359,8 @@ async def _build_codex_models_response(api_key: ApiKeyData | None) -> Response:
 
 async def _build_codex_models_response_body(
     api_key: ApiKeyData | None,
+    *,
+    direct_tools: bool = False,
 ) -> Response:
 
     allowed_models = _allowed_models_for_api_key(api_key)
@@ -4462,7 +4466,11 @@ async def _build_codex_models_response_body(
         seen_slugs.add(model.slug)
         if model.supported_in_api and entry.visibility == "list":
             data.append(_to_model_list_item(model.slug, model, created=_model_list_created_at(model)))
-    return JSONResponse(content=CodexModelsResponse(models=entries, data=data).model_dump(mode="json"))
+    content = CodexModelsResponse(models=entries, data=data).model_dump(mode="json")
+    if direct_tools:
+        for dumped in content["models"]:
+            dumped["tool_mode"] = "direct"
+    return JSONResponse(content=content)
 
 
 async def _build_models_response(api_key: ApiKeyData | None) -> Response:

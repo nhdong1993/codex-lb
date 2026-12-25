@@ -111,7 +111,7 @@ def test_installer_writes_safe_private_files_and_recoverable_backups(
     assert config["model_providers"]["codex-lb"] == {
         "name": "openai",
         "base_url": endpoint,
-        "model_catalog_url": endpoint + "/models",
+        "model_catalog_url": endpoint + "/models?tool_mode=direct",
         "wire_api": "responses",
         "supports_websockets": True,
         "requires_openai_auth": True,
@@ -348,7 +348,10 @@ def test_powershell_catalog_program(tmp_path: Path, catalog_server: _CatalogServ
     config = tomllib.loads(output["config"])
     assert config["model"] == model
     assert "model_catalog_json" not in config
-    assert config["model_providers"]["codex-lb"]["model_catalog_url"] == catalog_server.base_url + "/models"
+    assert (
+        config["model_providers"]["codex-lb"]["model_catalog_url"]
+        == catalog_server.base_url + "/models?tool_mode=direct"
+    )
     assert config["model_providers"]["codex-lb"]["supports_websockets"] is True
     assert json.loads(output["catalog"]) == {"models": [native, custom]}
 
@@ -1348,7 +1351,7 @@ def test_windows_installer_configures_live_catalog_url_without_static_pin(keep_l
     )
     start = script.index("$config = @'\n") + len("$config = @'\n")
     config = tomllib.loads(script[start : script.index("\n'@", start)])
-    assert config["model_providers"]["codex-lb"]["model_catalog_url"] == base_url + "/models"
+    assert config["model_providers"]["codex-lb"]["model_catalog_url"] == base_url + "/models?tool_mode=direct"
     assert "model_catalog_json" not in script
 
 
@@ -1382,7 +1385,10 @@ def test_live_installer_upgrades_managed_static_install_and_preserves_restore_ba
 
     config = tomllib.loads(config_path.read_text())
     assert "model_catalog_json" not in config
-    assert config["model_providers"]["codex-lb"]["model_catalog_url"] == catalog_server.base_url + "/models"
+    assert (
+        config["model_providers"]["codex-lb"]["model_catalog_url"]
+        == catalog_server.base_url + "/models?tool_mode=direct"
+    )
     assert json.loads(catalog_path.read_text()) == {"models": [updated_entry]}
     assert json.loads((tmp_path / ".codex-lb-install-state.json").read_text()) == state
 
