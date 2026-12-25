@@ -84,3 +84,5 @@ Checkpoint: `/ponytail-review` → `/review-impl`
 - 2026-12-25: Lỗi nền: smoke "the built dashboard accepts real backend responses" đỏ cả trên 2f49cfd12 (ERR_ABORTED /api/dashboard/overview).
 - 2026-12-25: ponytail-review: Ship lượt 1. review-impl: APPROVE vòng 1, 0 issue.
 - 2026-12-25: Accepted (user, 2026-12-25): yêu cầu commit và push trước, deploy chung với task khác sau.
+- 2026-12-25: Đã deploy trong 55a4bd0b5 (do phiên "Tắt code mode trong lệnh install Codex"); ba node healthy, bản build có form mới. Chưa thử thao tác form trên production.
+- 2026-12-25: OpenSpec change đã sync và archive.
