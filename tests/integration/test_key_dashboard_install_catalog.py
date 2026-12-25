@@ -148,7 +148,10 @@ async def test_exported_installer_downloads_scoped_aliases_and_preserves_agent_m
     assert config["model"] == public
     assert config["openai_base_url"] == origin + "/backend-api/codex"
     assert "model_catalog_json" not in config
-    assert config["model_providers"]["codex-lb"]["model_catalog_url"] == origin + "/backend-api/codex/models"
+    assert (
+        config["model_providers"]["codex-lb"]["model_catalog_url"]
+        == origin + "/backend-api/codex/models?tool_mode=direct"
+    )
     assert config["model_providers"]["codex-lb"]["supports_websockets"] is False
     catalog_text = (tmp_path / "codex-lb-models.json").read_text()
     models = json.loads(catalog_text)["models"]
@@ -245,6 +248,34 @@ async def test_exported_installer_websockets_follow_key_assignments(
     config = tomllib.loads((tmp_path / "config.toml").read_text())
     assert config["model_providers"]["codex-lb"]["supports_websockets"] is expected_websockets
     assert json.loads((tmp_path / "codex-lb-models.json").read_text())["models"] == expected_models
+
+
+@pytest.mark.asyncio
+async def test_direct_tool_mode_catalog_is_opt_in(async_client):
+    for model, metadata in (("custom/code", {"tool_mode": "code_mode_only"}), ("custom/plain", {})):
+        await _create_model_source(
+            async_client,
+            name=model,
+            model=model,
+            base_url="https://upstream.invalid/v1",
+            supports_responses=True,
+            raw_metadata_json=json.dumps(metadata),
+        )
+
+    async def catalog(query: str) -> dict:
+        response = await async_client.get("/backend-api/codex/models" + query)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    default = await catalog("")
+    modes = {entry["slug"]: entry.get("tool_mode") for entry in default["models"]}
+    assert modes["custom/code"] == "code_mode_only"
+    assert modes["custom/plain"] is None
+
+    direct = await catalog("?tool_mode=direct&client_version=0.179.0")
+    assert direct == {**default, "models": [{**entry, "tool_mode": "direct"} for entry in default["models"]]}
+    assert await catalog("?tool_mode=other") == default
+    assert await catalog("") == default
 
 
 @pytest.mark.asyncio
@@ -375,7 +406,10 @@ async def test_codex_resumes_old_chat_with_new_endpoint_key_and_offline_restore(
         await run("bash", stdin=exported.content)
         installed = tomllib.loads((home / "config.toml").read_text())
         assert "model_catalog_json" not in installed
-        assert installed["model_providers"]["codex-lb"]["model_catalog_url"] == origin + "/backend-api/codex/models"
+        assert (
+            installed["model_providers"]["codex-lb"]["model_catalog_url"]
+            == origin + "/backend-api/codex/models?tool_mode=direct"
+        )
         assert project_config.read_text() == 'openai_base_url = "http://project.invalid"\n'
         for provider in ([], ["-c", 'model_provider="openai"']):
             requests.clear()
