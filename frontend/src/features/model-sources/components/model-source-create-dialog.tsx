@@ -59,7 +59,19 @@ export function ModelSourceCreateDialog({
       supportsEmbeddings: draft.supportsEmbeddings,
       models: modelInputsFromForm(values, draft),
     };
-    await onSubmit(payload);
+    try {
+      await onSubmit(payload);
+    } catch {
+      return;
+    }
+    // The form keeps its values between sources; a model removed from it must not
+    // bring its reasoning settings back when the ID is typed again later.
+    const createdModels = new Set(payload.models.map((model) => model.model));
+    updateDraft({
+      reasoningByModel: new Map(
+        [...draft.reasoningByModel].filter(([model]) => createdModels.has(model)),
+      ),
+    });
     onOpenChange(false);
   };
 

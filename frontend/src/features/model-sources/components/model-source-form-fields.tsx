@@ -1,15 +1,21 @@
-import type { Control } from "react-hook-form";
+import { useWatch, type Control } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 
 import { Checkbox } from "@/components/ui/checkbox";
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import type {
-  ModelSourceDraft,
-  ModelSourceFormValues,
+import { PaginationControls } from "@/features/dashboard/components/filters/pagination-controls";
+import {
+  emptyReasoningDraft,
+  normalizeDefaultReasoningEffort,
+  parseReasoningEffortsInput,
+  splitModelIds,
+  type ModelSourceDraft,
+  type ModelSourceFormValues,
+  type ReasoningDraft,
 } from "@/features/model-sources/components/model-source-form";
-import { parseReasoningEffortsInput } from "@/features/model-sources/components/model-source-form";
+import { usePagedRows } from "@/hooks/use-paged-rows";
 
 type ModelSourceFormFieldsProps = {
   control: Control<ModelSourceFormValues>;
@@ -27,10 +33,7 @@ const CAPABILITY_TOGGLES = [
   ["supportsStreaming", "modelSources.capabilities.streaming"] as const,
   ["supportsTools", "modelSources.capabilities.tools"] as const,
   ["supportsVision", "modelSources.capabilities.vision"] as const,
-  ["supportsReasoning", "modelSources.capabilities.reasoning"] as const,
 ];
-
-const DEFAULT_REASONING_EFFORTS = ["low", "medium", "high"];
 
 export function ModelSourceFormFields({
   control,
@@ -180,91 +183,116 @@ export function ModelSourceFormFields({
           <label key={key} className="flex items-center gap-2 rounded-md border p-2 text-sm">
             <Checkbox
               checked={draft[key]}
-              onCheckedChange={(checked) =>
-                updateDraft({
-                  [key]: checked === true,
-                  ...(key === "supportsReasoning" && checked === true
-                    ? {
-                        reasoningEffortsInput:
-                          draft.reasoningEffortsInput || DEFAULT_REASONING_EFFORTS.join(", "),
-                        reasoningEfforts:
-                          draft.reasoningEfforts.length > 0
-                            ? draft.reasoningEfforts
-                            : DEFAULT_REASONING_EFFORTS,
-                        defaultReasoningEffort: draft.defaultReasoningEffort || "medium",
-                      }
-                    : {}),
-                })
-              }
+              onCheckedChange={(checked) => updateDraft({ [key]: checked === true })}
             />
 	            {t(labelKey)}
           </label>
         ))}
       </div>
 
-      {draft.supportsReasoning ? (
-        <div className="space-y-3 rounded-md border p-3">
-          <div>
-            <div className="text-sm font-medium">{t("modelSources.fields.reasoningEfforts")}</div>
-            <p className="text-xs text-muted-foreground">
-              {t("modelSources.fields.reasoningEffortsDescription")}
-            </p>
-          </div>
+      <ModelReasoningFields control={control} draft={draft} updateDraft={updateDraft} />
+    </>
+  );
+}
 
-          <div className="space-y-1">
-            <label className="text-xs text-muted-foreground" htmlFor="model-source-reasoning-efforts">
-              {t("modelSources.fields.reasoningEfforts")}
-            </label>
-            <Input
-              id="model-source-reasoning-efforts"
-              aria-label={t("modelSources.fields.reasoningEfforts")}
-              value={draft.reasoningEffortsInput}
-              onChange={(event) => {
-                const reasoningEffortsInput = event.target.value;
-                const reasoningEfforts = parseReasoningEffortsInput(reasoningEffortsInput);
+function ModelReasoningFields({
+  control,
+  draft,
+  updateDraft,
+}: Pick<ModelSourceFormFieldsProps, "control" | "draft" | "updateDraft">) {
+  const { t } = useTranslation();
+  const models = useWatch({ control, name: "models" });
+  const { rows, pagination } = usePagedRows([...new Set(splitModelIds(models))]);
+  const reasoningLabel = t("modelSources.capabilities.reasoning");
+  const effortsLabel = t("modelSources.fields.reasoningEfforts");
+  const defaultLabel = t("modelSources.fields.defaultReasoningEffort");
+  const columns = "sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_9rem] sm:items-center sm:gap-3";
+
+  return (
+    <div className="space-y-2">
+      <div>
+        <div className="text-sm font-medium">{effortsLabel}</div>
+        <p className="text-xs text-muted-foreground">
+          {t("modelSources.fields.reasoningEffortsDescription")}
+        </p>
+      </div>
+      {rows.length > 0 ? (
+        <div className="rounded-md border">
+          <div
+            aria-hidden="true"
+            className={`sticky top-0 z-10 hidden rounded-t-md border-b bg-background px-3 py-2 text-xs text-muted-foreground ${columns}`}
+          >
+            <span>{reasoningLabel}</span>
+            <span>{effortsLabel}</span>
+            <span>{defaultLabel}</span>
+          </div>
+          <ul className="divide-y">
+            {rows.map((model) => {
+              const reasoning = draft.reasoningByModel.get(model) ?? emptyReasoningDraft;
+              const efforts = parseReasoningEffortsInput(reasoning.effortsInput);
+              const update = (patch: Partial<ReasoningDraft>) =>
                 updateDraft({
-                  reasoningEffortsInput,
-                  reasoningEfforts,
-                  defaultReasoningEffort: reasoningEfforts.includes(draft.defaultReasoningEffort)
-                    ? draft.defaultReasoningEffort
-                    : (reasoningEfforts[0] ?? ""),
+                  reasoningByModel: new Map(draft.reasoningByModel).set(model, { ...reasoning, ...patch }),
                 });
-              }}
-              placeholder={t("modelSources.fields.reasoningEffortsPlaceholder")}
-              autoComplete="off"
-            />
-          </div>
-
-          <div className="space-y-1">
-            <label
-              className="text-xs text-muted-foreground"
-              htmlFor="model-source-default-reasoning-effort"
-            >
-              {t("modelSources.fields.defaultReasoningEffort")}
-            </label>
-            <Select
-              value={draft.defaultReasoningEffort}
-              onValueChange={(value) => updateDraft({ defaultReasoningEffort: value })}
-              disabled={draft.reasoningEfforts.length === 0}
-            >
-              <SelectTrigger
-                id="model-source-default-reasoning-effort"
-                aria-label={t("modelSources.fields.defaultReasoningEffort")}
-                className="w-full"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {draft.reasoningEfforts.map((effort) => (
-                  <SelectItem key={effort} value={effort}>
-                    {effort}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+              return (
+                <li key={model} className={`space-y-2 px-3 py-2 sm:min-h-13 sm:space-y-0 ${columns}`}>
+                  <label className="flex items-center gap-2 text-sm">
+                    <Checkbox
+                      aria-label={`${reasoningLabel}: ${model}`}
+                      checked={reasoning.supportsReasoning}
+                      onCheckedChange={(checked) =>
+                        update({
+                          supportsReasoning: checked === true,
+                          ...(checked === true && efforts.length === 0
+                            ? { effortsInput: "low, medium, high", defaultEffort: "medium" }
+                            : {}),
+                        })
+                      }
+                    />
+                    <span className="min-w-0 break-all">{model}</span>
+                  </label>
+                  {reasoning.supportsReasoning ? (
+                    <>
+                      <Input
+                        aria-label={`${effortsLabel}: ${model}`}
+                        value={reasoning.effortsInput}
+                        onChange={(event) =>
+                          update({
+                            effortsInput: event.target.value,
+                            defaultEffort: normalizeDefaultReasoningEffort(
+                              parseReasoningEffortsInput(event.target.value),
+                              reasoning.defaultEffort,
+                            ),
+                          })
+                        }
+                        placeholder={t("modelSources.fields.reasoningEffortsPlaceholder")}
+                        autoComplete="off"
+                      />
+                      <Select
+                        value={reasoning.defaultEffort}
+                        onValueChange={(value) => update({ defaultEffort: value })}
+                        disabled={efforts.length === 0}
+                      >
+                        <SelectTrigger aria-label={`${defaultLabel}: ${model}`} className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {efforts.map((effort) => (
+                            <SelectItem key={effort} value={effort}>
+                              {effort}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
         </div>
       ) : null}
-    </>
+      {pagination ? <PaginationControls {...pagination} /> : null}
+    </div>
   );
 }

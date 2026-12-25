@@ -24,9 +24,21 @@ export const modelSourceFormSchema = z.object({
 
 export type ModelSourceFormValues = z.infer<typeof modelSourceFormSchema>;
 
+export type ReasoningDraft = {
+  supportsReasoning: boolean;
+  effortsInput: string;
+  defaultEffort: string;
+};
+
+export const emptyReasoningDraft: ReasoningDraft = {
+  supportsReasoning: false,
+  effortsInput: "",
+  defaultEffort: "",
+};
+
 // Per-model settings the dialogs apply uniformly across every model ID entered
-// for the source. Pricing is USD per 1M tokens; blank means "unknown" (cost
-// settles at $0 for that model).
+// for the source, except reasoning, which is keyed by model ID. Pricing is USD
+// per 1M tokens; blank means "unknown" (cost settles at $0 for that model).
 export type ModelSourceDraft = {
   supportsChatCompletions: boolean;
   supportsResponses: boolean;
@@ -35,10 +47,7 @@ export type ModelSourceDraft = {
   supportsStreaming: boolean;
   supportsTools: boolean;
   supportsVision: boolean;
-  supportsReasoning: boolean;
-  reasoningEffortsInput: string;
-  reasoningEfforts: string[];
-  defaultReasoningEffort: string;
+  reasoningByModel: Map<string, ReasoningDraft>;
   contextWindow: string;
   maxOutputTokens: string;
   inputPer1M: string;
@@ -55,10 +64,7 @@ export const initialModelSourceDraft: ModelSourceDraft = {
   supportsStreaming: true,
   supportsTools: false,
   supportsVision: false,
-  supportsReasoning: false,
-  reasoningEffortsInput: "",
-  reasoningEfforts: [],
-  defaultReasoningEffort: "",
+  reasoningByModel: new Map(),
   contextWindow: "",
   maxOutputTokens: "",
   inputPer1M: "",
@@ -88,12 +94,6 @@ function parseNonNegativeFloat(value: string): number | undefined {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
-// The backend has no first-class reasoning column; the flag lives in the
-// model's raw metadata JSON, which the proxy reads to pass reasoning fields
-// through and to advertise supports_reasoning in /v1/models. Merge it into
-// any raw metadata the model already carries so other keys survive edits.
-const DEFAULT_REASONING_EFFORTS = ["low", "medium", "high"];
-
 function normalizeReasoningEffort(value: string): string {
   return value.trim();
 }
@@ -114,17 +114,36 @@ export function parseReasoningEffortsInput(value: string): string[] {
   return dedupeReasoningEfforts(value.split(/[\n,]/));
 }
 
-function normalizeDefaultReasoningEffort(
+// The catalog trims and lowercases both sides when it matches the default.
+function findReasoningEffort(reasoningEfforts: string[], effort: string): string | undefined {
+  const wanted = effort.trim().toLowerCase();
+  return reasoningEfforts.find((candidate) => candidate.toLowerCase() === wanted);
+}
+
+export function normalizeDefaultReasoningEffort(
   reasoningEfforts: string[],
   defaultReasoningEffort: string,
 ): string {
-  const normalizedDefault = normalizeReasoningEffort(defaultReasoningEffort);
-  if (normalizedDefault && reasoningEfforts.includes(normalizedDefault)) {
-    return normalizedDefault;
-  }
-  return reasoningEfforts[0] ?? "";
+  return findReasoningEffort(reasoningEfforts, defaultReasoningEffort) ?? reasoningEfforts[0] ?? "";
 }
 
+function reasoningEffortOf(level: unknown): string {
+  const effort =
+    typeof level === "object" && level !== null ? (level as Record<string, unknown>).effort : level;
+  return typeof effort === "string" ? normalizeReasoningEffort(effort) : "";
+}
+
+export function splitModelIds(value: string): string[] {
+  return value
+    .split(/[\n,]/)
+    .map((model) => model.trim())
+    .filter(Boolean);
+}
+
+// The backend has no first-class reasoning column; the flag lives in the
+// model's raw metadata JSON, which the proxy reads to pass reasoning fields
+// through and to advertise supports_reasoning in /v1/models. Merge it into
+// any raw metadata the model already carries so other keys survive edits.
 export function mergeReasoningMetadata(
   existing: string | null | undefined,
   supportsReasoning: boolean,
@@ -145,7 +164,13 @@ export function mergeReasoningMetadata(
   if (supportsReasoning) {
     metadata.supports_reasoning = true;
     if (reasoningEfforts.length > 0) {
-      metadata.supported_reasoning_levels = reasoningEfforts;
+      const declaredLevels: unknown[] = Array.isArray(metadata.supported_reasoning_levels)
+        ? metadata.supported_reasoning_levels
+        : [];
+      // Keep a retained level as stored, so its description survives the edit.
+      metadata.supported_reasoning_levels = reasoningEfforts.map(
+        (effort) => declaredLevels.find((level) => reasoningEffortOf(level) === effort) ?? effort,
+      );
       metadata.default_reasoning_level = normalizeDefaultReasoningEffort(
         reasoningEfforts,
         defaultReasoningEffort,
@@ -165,8 +190,6 @@ export function mergeReasoningMetadata(
 export function modelInputsFromForm(
   values: ModelSourceFormValues,
   draft: ModelSourceDraft,
-  existingRawMetadata: Record<string, string | null> = {},
-  existingEnabledByModel: Record<string, boolean> = {},
 ): ModelSourceModelInput[] {
   const contextWindow = parsePositiveInt(draft.contextWindow);
   const maxOutputTokens = parsePositiveInt(draft.maxOutputTokens);
@@ -174,91 +197,73 @@ export function modelInputsFromForm(
   const cachedInputPer1M = parseNonNegativeFloat(draft.cachedInputPer1M);
   const outputPer1M = parseNonNegativeFloat(draft.outputPer1M);
   const audioPerMinute = parseNonNegativeFloat(draft.audioPerMinute);
-  return values.models
-    .split(/[\n,]/)
-    .map((model) => model.trim())
-    .filter(Boolean)
-    .map((model) => ({
-      model,
-      displayName: model,
-      contextWindow,
-      maxOutputTokens,
-      supportsStreaming: draft.supportsStreaming,
-      supportsTools: draft.supportsTools,
-      supportsVision: draft.supportsVision,
-      inputPer1M: inputPer1M ?? null,
-      cachedInputPer1M: cachedInputPer1M ?? null,
-      outputPer1M: outputPer1M ?? null,
-      audioPerMinute: audioPerMinute ?? null,
-      rawMetadataJson: mergeReasoningMetadata(
-        existingRawMetadata[model],
-        draft.supportsReasoning,
-        draft.reasoningEfforts,
-        draft.defaultReasoningEffort,
-      ),
-      isEnabled: existingEnabledByModel[model] ?? true,
-    }));
+  return splitModelIds(values.models).map((model) => ({
+    model,
+    displayName: model,
+    contextWindow,
+    maxOutputTokens,
+    supportsStreaming: draft.supportsStreaming,
+    supportsTools: draft.supportsTools,
+    supportsVision: draft.supportsVision,
+    inputPer1M: inputPer1M ?? null,
+    cachedInputPer1M: cachedInputPer1M ?? null,
+    outputPer1M: outputPer1M ?? null,
+    audioPerMinute: audioPerMinute ?? null,
+    rawMetadataJson: reasoningMetadataForModel(null, draft.reasoningByModel.get(model)),
+    isEnabled: true,
+  }));
 }
 
 function numberToInput(value: number | null | undefined): string {
   return value === null || value === undefined ? "" : String(value);
 }
 
-// Derive the shared draft from an existing source. The create UI applies one
-// set of per-model settings to every model, so editing mirrors that by reading
-// the first model's values as the representative settings.
-function parseReasoningMetadata(rawMetadataJson: string | null | undefined): {
-  supportsReasoning: boolean;
-  reasoningEffortsInput: string;
-  reasoningEfforts: string[];
-  defaultReasoningEffort: string;
-} {
-  const fallback = {
-    supportsReasoning: false,
-    reasoningEffortsInput: "",
-    reasoningEfforts: [],
-    defaultReasoningEffort: "",
-  };
-  if (!rawMetadataJson) return fallback;
+function parseReasoningMetadata(rawMetadataJson: string | null): ReasoningDraft {
+  if (!rawMetadataJson) return emptyReasoningDraft;
   try {
     const parsed: unknown = JSON.parse(rawMetadataJson);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      return fallback;
+      return emptyReasoningDraft;
     }
     const metadata = parsed as Record<string, unknown>;
-    const supportsReasoning = metadata.supports_reasoning === true;
-    const declaredLevels = Array.isArray(metadata.supported_reasoning_levels)
-      ? dedupeReasoningEfforts(
-          metadata.supported_reasoning_levels.flatMap((value): string[] => {
-            if (typeof value === "string") return [value];
-            if (typeof value !== "object" || value === null || Array.isArray(value)) return [];
-            const effort = (value as Record<string, unknown>).effort;
-            return typeof effort === "string" ? [effort] : [];
-          }),
-        )
+    const efforts = Array.isArray(metadata.supported_reasoning_levels)
+      ? dedupeReasoningEfforts(metadata.supported_reasoning_levels.map(reasoningEffortOf))
       : [];
-    const reasoningEfforts =
-      supportsReasoning && declaredLevels.length === 0 ? DEFAULT_REASONING_EFFORTS : declaredLevels;
-
+    const storedDefault = metadata.default_reasoning_level;
     return {
-      supportsReasoning,
-      reasoningEffortsInput: reasoningEfforts.join(", "),
-      reasoningEfforts,
-      defaultReasoningEffort: normalizeDefaultReasoningEffort(
-        reasoningEfforts,
-        typeof metadata.default_reasoning_level === "string"
-          ? metadata.default_reasoning_level
-          : "",
-      ),
+      supportsReasoning: metadata.supports_reasoning === true,
+      effortsInput: efforts.join(", "),
+      defaultEffort:
+        (typeof storedDefault === "string" && findReasoningEffort(efforts, storedDefault)) || "",
     };
   } catch {
-    return fallback;
+    return emptyReasoningDraft;
   }
 }
 
+// Returns the stored string itself when the draft holds what is already stored,
+// so saving one model never rewrites another model's metadata.
+export function reasoningMetadataForModel(
+  stored: string | null,
+  draft: ReasoningDraft = emptyReasoningDraft,
+): string | null {
+  const initial = parseReasoningMetadata(stored);
+  const efforts = parseReasoningEffortsInput(draft.effortsInput);
+  const unchanged = draft.supportsReasoning
+    ? initial.supportsReasoning &&
+      initial.defaultEffort === draft.defaultEffort &&
+      parseReasoningEffortsInput(initial.effortsInput).join() === efforts.join()
+    : !initial.supportsReasoning;
+  return unchanged
+    ? stored
+    : mergeReasoningMetadata(stored, draft.supportsReasoning, efforts, draft.defaultEffort);
+}
+
+// Derive the draft from an existing source. Apart from reasoning, the create UI
+// applies one set of per-model settings to every model, so editing mirrors that
+// by reading the first model's values as the representative settings.
 export function draftFromSource(source: ModelSource): ModelSourceDraft {
   const firstModel = source.models[0];
-  const reasoningMetadata = parseReasoningMetadata(firstModel?.rawMetadataJson);
   return {
     supportsChatCompletions: source.supportsChatCompletions,
     supportsResponses: source.supportsResponses,
@@ -267,10 +272,9 @@ export function draftFromSource(source: ModelSource): ModelSourceDraft {
     supportsStreaming: firstModel?.supportsStreaming ?? true,
     supportsTools: firstModel?.supportsTools ?? false,
     supportsVision: firstModel?.supportsVision ?? false,
-    supportsReasoning: reasoningMetadata.supportsReasoning,
-    reasoningEffortsInput: reasoningMetadata.reasoningEffortsInput,
-    reasoningEfforts: reasoningMetadata.reasoningEfforts,
-    defaultReasoningEffort: reasoningMetadata.defaultReasoningEffort,
+    reasoningByModel: new Map(
+      source.models.map((model) => [model.model, parseReasoningMetadata(model.rawMetadataJson)]),
+    ),
     contextWindow: numberToInput(firstModel?.contextWindow),
     maxOutputTokens: numberToInput(firstModel?.maxOutputTokens),
     inputPer1M: numberToInput(firstModel?.inputPer1M),
@@ -282,12 +286,4 @@ export function draftFromSource(source: ModelSource): ModelSourceDraft {
 
 export function modelIdsToInput(source: ModelSource): string {
   return source.models.map((model) => model.model).join(", ");
-}
-
-export function rawMetadataByModel(source: ModelSource): Record<string, string | null> {
-  return Object.fromEntries(source.models.map((model) => [model.model, model.rawMetadataJson]));
-}
-
-export function enabledByModel(source: ModelSource): Record<string, boolean> {
-  return Object.fromEntries(source.models.map((model) => [model.model, model.isEnabled]));
 }
