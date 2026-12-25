@@ -25,14 +25,26 @@ export function modelsMissingContextWindow(
 // added in the form have no origin. ``subagentsAllowed`` mirrors the absence of
 // the proxy's ``block_subagents`` metadata flag; ``fastMode`` mirrors whether
 // the model's catalog metadata advertises the priority (Fast) service tier.
+// ``reasoning`` holds the operator's choice for this model only.
 export type ModelRow = {
   model: string;
   upstreamModel: string;
   isEnabled: boolean;
   subagentsAllowed: boolean;
   fastMode: boolean;
+  reasoning: RowReasoning;
   originModel: string | null;
 };
+
+// ``auto`` stores no reasoning keys, so a matching registry model is inherited.
+// The effort text and default only count while the state is ``on``.
+export type RowReasoning = {
+  state: "auto" | "on" | "off";
+  effortsInput: string;
+  defaultEffort: string;
+};
+
+const AUTO_REASONING: RowReasoning = { state: "auto", effortsInput: "", defaultEffort: "" };
 
 export function createModelSourceFormSchema(t: TFunction) {
   return z.object({
@@ -47,6 +59,11 @@ export function createModelSourceFormSchema(t: TFunction) {
           isEnabled: z.boolean(),
           subagentsAllowed: z.boolean(),
           fastMode: z.boolean(),
+          reasoning: z.object({
+            state: z.enum(["auto", "on", "off"]),
+            effortsInput: z.string(),
+            defaultEffort: z.string(),
+          }),
           originModel: z.string().nullable(),
         }),
       )
@@ -82,8 +99,16 @@ export type ModelSourceFormValues = z.infer<ReturnType<typeof createModelSourceF
 
 export type ModelEntry = { model: string; upstreamModel?: string };
 
-export function newModelRow(model = "", upstreamModel = ""): ModelRow {
-  return { model, upstreamModel, isEnabled: true, subagentsAllowed: true, fastMode: false, originModel: null };
+export function newModelRow(model = "", upstreamModel = "", reasoning = AUTO_REASONING): ModelRow {
+  return { model, upstreamModel, isEnabled: true, subagentsAllowed: true, fastMode: false, reasoning, originModel: null };
+}
+
+// The reasoning every row has in common, else Auto.
+export function sharedReasoning(rows: ModelRow[]): RowReasoning {
+  const [first, ...rest] = rows;
+  return first && rest.every((row) => reasoningKey(row.reasoning) === reasoningKey(first.reasoning))
+    ? first.reasoning
+    : AUTO_REASONING;
 }
 
 // Bulk paste keeps the original text syntax: ``model`` or ``alias=upstream``
@@ -106,12 +131,22 @@ export function parseBulkModelEntries(value: string): ModelEntry[] | null {
   return new Set(entries.map((entry) => entry.model)).size === entries.length ? entries : null;
 }
 
-// Rows for pasted entries whose public ID is not already listed.
-export function bulkModelRows(existing: ModelRow[], entries: ModelEntry[]): ModelRow[] {
+// Rows for pasted entries whose public ID is not already listed. Saving matches
+// them to the ``stored`` models by ID, then by upstream target, so they start
+// with that model's reasoning even when its row was removed or renamed.
+export function bulkModelRows(existing: ModelRow[], entries: ModelEntry[], stored: ModelRow[] = []): ModelRow[] {
   const present = new Set(existing.map((row) => row.model.trim()));
+  const shared = sharedReasoning(existing);
   return entries
     .filter((entry) => !present.has(entry.model))
-    .map((entry) => newModelRow(entry.model, entry.upstreamModel ?? ""));
+    .map(({ model, upstreamModel = "" }) => {
+      const source =
+        stored.find((row) => row.model === model) ??
+        (upstreamModel
+          ? [...existing, ...stored].find((row) => row.model.trim() === upstreamModel)
+          : undefined);
+      return newModelRow(model, upstreamModel, source?.reasoning ?? shared);
+    });
 }
 
 export function modelRowsFromSource(source: ModelSource): ModelRow[] {
@@ -124,6 +159,7 @@ export function modelRowsFromSource(source: ModelSource): ModelRow[] {
       isEnabled: model.isEnabled,
       subagentsAllowed: metadata.block_subagents !== true,
       fastMode: advertisesFastMode(metadata),
+      reasoning: rowReasoningFromMetadata(metadata),
       originModel: model.model,
     };
   });
@@ -481,8 +517,7 @@ export function mergeToolTypeMetadata(
   return serializeMetadata(metadata);
 }
 
-// Per-model settings the dialogs apply uniformly across every model of the
-// source. Pricing is USD per 1M tokens; blank means "unknown" (cost settles
+// Settings the dialogs apply uniformly across every model of the source. Pricing is USD per 1M tokens; blank means "unknown" (cost settles
 // at $0 for that model).
 export type ModelSourceDraft = {
   supportsChatCompletions: boolean;
@@ -493,12 +528,6 @@ export type ModelSourceDraft = {
   supportsStreaming: boolean;
   supportsTools: boolean;
   supportsVision: boolean;
-  supportsReasoning: boolean;
-  reasoningState: CapabilityOverrideState;
-  reasoningTouched: boolean;
-  reasoningEffortsInput: string;
-  reasoningEfforts: string[];
-  defaultReasoningEffort: string;
   toolTypes: SourceToolTypeFlags;
   toolTypeStates: SourceToolTypeOverrideStates;
   toolTypesTouched: SourceToolTypeFlags;
@@ -519,12 +548,6 @@ export const initialModelSourceDraft: ModelSourceDraft = {
   supportsStreaming: true,
   supportsTools: false,
   supportsVision: false,
-  supportsReasoning: false,
-  reasoningState: "inherit",
-  reasoningTouched: false,
-  reasoningEffortsInput: "",
-  reasoningEfforts: [],
-  defaultReasoningEffort: "",
   toolTypes: NO_SOURCE_TOOL_TYPES,
   toolTypeStates: INHERIT_SOURCE_TOOL_TYPE_STATES,
   toolTypesTouched: NO_SOURCE_TOOL_TYPES,
@@ -541,14 +564,6 @@ export function modelSourceDraftReducer(
   patch: Partial<ModelSourceDraft>,
 ): ModelSourceDraft {
   const next: ModelSourceDraft = { ...state, ...patch };
-  if ("supportsReasoning" in patch && patch.supportsReasoning !== undefined) {
-    if (!("reasoningTouched" in patch)) {
-      next.reasoningTouched = true;
-    }
-    if (!("reasoningState" in patch)) {
-      next.reasoningState = patch.supportsReasoning ? "enabled" : "disabled";
-    }
-  }
   if ("toolTypes" in patch && patch.toolTypes !== undefined) {
     const nextTouched = { ...state.toolTypesTouched, ...(patch.toolTypesTouched ?? {}) };
     const nextStates = { ...state.toolTypeStates, ...(patch.toolTypeStates ?? {}) };
@@ -582,12 +597,6 @@ export function parseNonNegativeFloat(value: string): number | null {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
 }
 
-// The backend has no first-class reasoning column; the flag lives in the
-// model's raw metadata JSON, which the proxy reads to pass reasoning fields
-// through and to advertise supports_reasoning in /v1/models. Merge it into
-// any raw metadata the model already carries so other keys survive edits.
-const DEFAULT_REASONING_EFFORTS = ["low", "medium", "high"];
-
 function normalizeReasoningEffort(value: string): string {
   return value.trim();
 }
@@ -608,51 +617,55 @@ export function parseReasoningEffortsInput(value: string): string[] {
   return dedupeReasoningEfforts(value.split(/[\n,]/));
 }
 
-function normalizeDefaultReasoningEffort(
-  reasoningEfforts: string[],
-  defaultReasoningEffort: string,
-): string {
-  const normalizedDefault = normalizeReasoningEffort(defaultReasoningEffort);
-  if (normalizedDefault && reasoningEfforts.includes(normalizedDefault)) {
-    return normalizedDefault;
-  }
-  return reasoningEfforts[0] ?? "";
+// The catalog trims and lowercases both sides when it matches the default.
+export function findReasoningEffort(reasoningEfforts: string[], effort: string): string | undefined {
+  const wanted = effort.trim().toLowerCase();
+  return reasoningEfforts.find((candidate) => candidate.toLowerCase() === wanted);
 }
 
-export function mergeReasoningMetadata(
-  existing: string | null | undefined,
-  supportsReasoning: boolean,
-  reasoningEfforts: string[] = [],
-  defaultReasoningEffort = "",
-  options?: { explicitDisable?: boolean; resetToInherit?: boolean },
-): string | null {
+function reasoningEffortOf(level: unknown): string {
+  const effort =
+    typeof level === "object" && level !== null ? (level as Record<string, unknown>).effort : level;
+  return typeof effort === "string" ? normalizeReasoningEffort(effort) : "";
+}
+
+function rowReasoningFromMetadata(metadata: Record<string, unknown>): RowReasoning {
+  const flag = metadata.supports_reasoning;
+  const storedDefault = metadata.default_reasoning_level;
+  return {
+    state: flag === true ? "on" : flag === false ? "off" : "auto",
+    effortsInput: dedupeReasoningEfforts(
+      listValue(metadata, "supported_reasoning_levels").map(reasoningEffortOf),
+    ).join(", "),
+    defaultEffort: typeof storedDefault === "string" ? storedDefault : "",
+  };
+}
+
+// Equal keys mean the same saved reasoning; text left over from On is ignored
+// while the state is Auto or Off.
+export function reasoningKey({ state, effortsInput, defaultEffort }: RowReasoning): string {
+  return JSON.stringify(state === "on" ? [state, parseReasoningEffortsInput(effortsInput), defaultEffort] : [state]);
+}
+
+// The backend has no first-class reasoning column; the flag lives in the
+// model's raw metadata JSON, which the proxy reads to pass reasoning fields
+// through and to advertise supports_reasoning in /v1/models. An unchanged row
+// keeps its stored string, and other metadata keys survive edits.
+export function mergeReasoningMetadata(existing: string | null | undefined, reasoning: RowReasoning): string | null {
   const metadata = parseMetadata(existing);
-  if (options?.resetToInherit) {
-    delete metadata.supports_reasoning;
-    delete metadata.supported_reasoning_levels;
-    delete metadata.default_reasoning_level;
-    return serializeMetadata(metadata);
-  }
-  if (supportsReasoning) {
-    metadata.supports_reasoning = true;
-    if (reasoningEfforts.length > 0) {
-      metadata.supported_reasoning_levels = reasoningEfforts;
-      metadata.default_reasoning_level = normalizeDefaultReasoningEffort(
-        reasoningEfforts,
-        defaultReasoningEffort,
-      );
-    } else {
-      delete metadata.supported_reasoning_levels;
-      delete metadata.default_reasoning_level;
-    }
-  } else {
-    if (options?.explicitDisable || metadata.supports_reasoning === true) {
-      metadata.supports_reasoning = false;
-    } else if (metadata.supports_reasoning !== false) {
-      delete metadata.supports_reasoning;
-    }
-    delete metadata.supported_reasoning_levels;
-    delete metadata.default_reasoning_level;
+  if (reasoningKey(reasoning) === reasoningKey(rowReasoningFromMetadata(metadata))) return existing ?? null;
+  const declaredLevels = listValue(metadata, "supported_reasoning_levels");
+  delete metadata.supports_reasoning;
+  delete metadata.supported_reasoning_levels;
+  delete metadata.default_reasoning_level;
+  if (reasoning.state !== "auto") metadata.supports_reasoning = reasoning.state === "on";
+  const efforts = reasoning.state === "on" ? parseReasoningEffortsInput(reasoning.effortsInput) : [];
+  if (efforts.length > 0) {
+    // Keep a retained level as stored, so its description survives the edit.
+    metadata.supported_reasoning_levels = efforts.map(
+      (effort) => declaredLevels.find((level) => reasoningEffortOf(level) === effort) ?? effort,
+    );
+    metadata.default_reasoning_level = findReasoningEffort(efforts, reasoning.defaultEffort) ?? efforts[0];
   }
   return serializeMetadata(metadata);
 }
@@ -685,15 +698,7 @@ export function modelInputsFromForm(
         mergeFastModeMetadata(
           mergeSubagentMetadata(
             mergeToolTypeMetadata(
-              mergeReasoningMetadata(
-                null,
-                draft.supportsReasoning,
-                draft.reasoningEfforts,
-                draft.defaultReasoningEffort,
-                {
-                  explicitDisable: !draft.supportsReasoning && draft.reasoningState === "disabled",
-                },
-              ),
+              mergeReasoningMetadata(null, row.reasoning),
               draft.toolTypes,
               {
                 explicitDisable: {
@@ -721,60 +726,8 @@ function numberToInput(value: number | null | undefined): string {
 // Derive the shared draft from an existing source. The create UI applies one
 // set of per-model settings to every model, so editing mirrors that by reading
 // the first model's values as the representative settings.
-function parseReasoningMetadata(rawMetadataJson: string | null | undefined): {
-  supportsReasoning: boolean;
-  reasoningState: CapabilityOverrideState;
-  reasoningEffortsInput: string;
-  reasoningEfforts: string[];
-  defaultReasoningEffort: string;
-} {
-  const metadata = parseMetadata(rawMetadataJson);
-  const supportsReasoning = metadata.supports_reasoning === true;
-  const reasoningState: CapabilityOverrideState =
-    metadata.supports_reasoning === true
-      ? "enabled"
-      : metadata.supports_reasoning === false
-        ? "disabled"
-        : "inherit";
-  const declaredLevels = Array.isArray(metadata.supported_reasoning_levels)
-    ? dedupeReasoningEfforts(
-        metadata.supported_reasoning_levels.flatMap((value): string[] => {
-          if (typeof value === "string") return [value];
-          if (typeof value !== "object" || value === null || Array.isArray(value)) return [];
-          const effort = (value as Record<string, unknown>).effort;
-          return typeof effort === "string" ? [effort] : [];
-        }),
-      )
-    : [];
-  const reasoningEfforts =
-    supportsReasoning && declaredLevels.length === 0 ? DEFAULT_REASONING_EFFORTS : declaredLevels;
-
-  return {
-    supportsReasoning,
-    reasoningState,
-    reasoningEffortsInput: reasoningEfforts.join(", "),
-    reasoningEfforts,
-    defaultReasoningEffort: normalizeDefaultReasoningEffort(
-      reasoningEfforts,
-      typeof metadata.default_reasoning_level === "string" ? metadata.default_reasoning_level : "",
-    ),
-  };
-}
-
 export function draftFromSource(source: ModelSource): ModelSourceDraft {
   const firstModel = source.models[0];
-  const reasoningMetadata = parseReasoningMetadata(firstModel?.rawMetadataJson);
-  const reasoningStates = source.models.map((model) => parseReasoningMetadata(model.rawMetadataJson).reasoningState);
-  const allReasoningEnabled = reasoningStates.length > 0 && reasoningStates.every((state) => state === "enabled");
-  const allReasoningDisabled = reasoningStates.length > 0 && reasoningStates.every((state) => state === "disabled");
-  const allReasoningInherit = reasoningStates.length === 0 || reasoningStates.every((state) => state === "inherit");
-  const aggregatedReasoningState: CapabilityOverrideState = allReasoningEnabled
-    ? "enabled"
-    : allReasoningDisabled
-      ? "disabled"
-      : allReasoningInherit
-        ? "inherit"
-        : "mixed";
   const toolStates = sourceToolTypeStates(source.models);
   return {
     supportsChatCompletions: source.supportsChatCompletions,
@@ -785,12 +738,6 @@ export function draftFromSource(source: ModelSource): ModelSourceDraft {
     supportsStreaming: firstModel?.supportsStreaming ?? true,
     supportsTools: firstModel?.supportsTools ?? false,
     supportsVision: firstModel?.supportsVision ?? false,
-    supportsReasoning: aggregatedReasoningState === "enabled",
-    reasoningState: aggregatedReasoningState,
-    reasoningTouched: false,
-    reasoningEffortsInput: aggregatedReasoningState === "enabled" ? reasoningMetadata.reasoningEffortsInput : "",
-    reasoningEfforts: aggregatedReasoningState === "enabled" ? reasoningMetadata.reasoningEfforts : [],
-    defaultReasoningEffort: aggregatedReasoningState === "enabled" ? reasoningMetadata.defaultReasoningEffort : "",
     toolTypes: toolStates.enabled,
     toolTypeStates: toolStates.states,
     toolTypesTouched: { ...NO_SOURCE_TOOL_TYPES },

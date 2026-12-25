@@ -615,6 +615,59 @@ test("the model source edit dialog keeps tool forwarding and save reachable", as
   }
 });
 
+test("the model source editor saves reasoning per model", async ({ page }) => {
+  const reasoning = (levels: unknown[], defaultLevel: string) => ({
+    supports_reasoning: true,
+    supported_reasoning_levels: levels,
+    default_reasoning_level: defaultLevel,
+  });
+  const relayA = reasoning([{ effort: "low", description: "Quick" }, "max"], "max");
+  const relayB = reasoning(["none", "high"], "high");
+  const created = await page.request.post("/api/model-sources/", {
+    data: {
+      name: "smoke-reasoning",
+      baseUrl: "http://127.0.0.1:9/v1",
+      models: [
+        { model: "relay/a", rawMetadataJson: JSON.stringify(relayA) },
+        { model: "relay/b", rawMetadataJson: JSON.stringify(relayB) },
+        { model: "relay/c" },
+      ],
+    },
+  });
+  expect(created.ok()).toBe(true);
+  const sourceId = ((await created.json()) as { id: string }).id;
+
+  await page.goto("/settings?section=models", { waitUntil: "domcontentloaded" });
+  await acceptTelemetryConsentIfShown(page);
+  const edit = page.getByRole("button", { name: "Edit smoke-reasoning model source" });
+  const dialog = page.getByRole("dialog", { name: "Edit model source" });
+  const state = (model: string) => dialog.getByRole("combobox", { name: `Reasoning on ${model}`, exact: true });
+  const efforts = (model: string) => dialog.getByLabel(`Supported reasoning efforts on ${model}`);
+  await edit.click();
+  // Mistyping and restoring the list must keep the default in a real browser too.
+  await efforts("relay/a").fill("low, maxx");
+  await efforts("relay/a").fill("low, max, ultra");
+  await state("relay/c").click();
+  await page.getByRole("option", { name: "Off", exact: true }).click();
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toBeHidden();
+
+  await edit.click();
+  await expect(efforts("relay/a")).toHaveValue("low, max, ultra");
+  await expect(efforts("relay/b")).toHaveValue("none, high");
+  await expect(state("relay/c")).toHaveText("Off");
+
+  const listed = (await (await page.request.get("/api/model-sources/")).json()) as {
+    sources: { id: string; models: { model: string; rawMetadataJson: string }[] }[];
+  };
+  const models = listed.sources.find((source) => source.id === sourceId)?.models ?? [];
+  expect(Object.fromEntries(models.map((model) => [model.model, JSON.parse(model.rawMetadataJson)]))).toEqual({
+    "relay/a": reasoning([{ effort: "low", description: "Quick" }, "max", "ultra"], "max"),
+    "relay/b": relayB,
+    "relay/c": { supports_reasoning: false },
+  });
+});
+
 test("long Settings lists scroll inside a bounded frame instead of lengthening the page", async ({ page }) => {
   const longLists = (count: number): Record<string, unknown> => {
     const rows = Array.from({ length: count }, (_, index) => String(index + 1).padStart(3, "0"));

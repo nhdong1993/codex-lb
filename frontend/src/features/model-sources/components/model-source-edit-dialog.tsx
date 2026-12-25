@@ -27,6 +27,7 @@ import {
   modelSourceDraftReducer,
   parseNonNegativeFloat,
   parsePositiveInt,
+  reasoningKey,
   sourceToolTypeStates,
   unanimousExtraExperimentalTools,
   type ModelRow,
@@ -51,7 +52,6 @@ type ModelDraftChangeFlags = {
   supportsStreaming: boolean;
   supportsTools: boolean;
   supportsVision: boolean;
-  supportsReasoning: boolean;
   toolTypes: Partial<SourceToolTypeFlags>;
 };
 
@@ -69,12 +69,6 @@ function getModelDraftChangeFlags(
     supportsStreaming: draft.supportsStreaming !== initialDraft.supportsStreaming,
     supportsTools: draft.supportsTools !== initialDraft.supportsTools,
     supportsVision: draft.supportsVision !== initialDraft.supportsVision,
-    supportsReasoning:
-      draft.supportsReasoning !== initialDraft.supportsReasoning ||
-      draft.reasoningState !== initialDraft.reasoningState ||
-      draft.reasoningTouched ||
-      JSON.stringify(draft.reasoningEfforts) !== JSON.stringify(initialDraft.reasoningEfforts) ||
-      draft.defaultReasoningEffort !== initialDraft.defaultReasoningEffort,
     toolTypes: Object.fromEntries(
       SOURCE_TOOL_TYPES.filter(
         (type) =>
@@ -102,7 +96,6 @@ function newRowChangeFlags(draft: ModelSourceDraft): ModelDraftChangeFlags {
     supportsStreaming: true,
     supportsTools: true,
     supportsVision: true,
-    supportsReasoning: draft.reasoningState !== "mixed",
     toolTypes: Object.fromEntries(
       SOURCE_TOOL_TYPES.filter(
         (type) => draft.toolTypeStates[type] === "enabled" || draft.toolTypeStates[type] === "disabled",
@@ -140,6 +133,7 @@ function rowSignature(rows: ModelRow[]): string {
       row.isEnabled,
       row.subagentsAllowed,
       row.fastMode,
+      reasoningKey(row.reasoning),
       row.originModel,
     ]),
   );
@@ -178,20 +172,10 @@ function buildModelInputs(
       (upstreamModel ? existingModelsByName.get(upstreamModel) : undefined);
     const flags = existingModel ? draftChangeFlags : getNewRowFlags();
 
-    let rawMetadataJson = existingModel ? (existingModel.rawMetadataJson ?? null) : getNewRowSeed();
-    if (flags.supportsReasoning) {
-      const resetReasoningToInherit = draft.reasoningState === "inherit" && draft.reasoningTouched;
-      rawMetadataJson = mergeReasoningMetadata(
-        rawMetadataJson,
-        draft.supportsReasoning,
-        draft.reasoningEfforts,
-        draft.defaultReasoningEffort,
-        {
-          resetToInherit: resetReasoningToInherit,
-          explicitDisable: !resetReasoningToInherit && !draft.supportsReasoning && draft.reasoningState === "disabled",
-        },
-      );
-    }
+    let rawMetadataJson = mergeReasoningMetadata(
+      existingModel ? existingModel.rawMetadataJson : getNewRowSeed(),
+      row.reasoning,
+    );
     const resetToolsToInherit: Partial<SourceToolTypeFlags> = {};
     const explicitDisableTools: Partial<SourceToolTypeFlags> = {};
     for (const type of SOURCE_TOOL_TYPES) {

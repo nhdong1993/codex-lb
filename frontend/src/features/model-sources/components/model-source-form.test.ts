@@ -31,58 +31,37 @@ describe("model-source-form reasoning effort normalization", () => {
   });
 
   it("preserves casing for declared default reasoning effort", () => {
-    const metadata = mergeReasoningMetadata(
-      null,
-      true,
-      ["Ultra", "provider-specific", "xhigh"],
-      "  provider-specific  ",
+    const parsed = JSON.parse(
+      mergeReasoningMetadata(null, {
+        state: "on",
+        effortsInput: "Ultra, provider-specific, xhigh",
+        defaultEffort: "  Provider-Specific  ",
+      })!,
     );
-    const parsed = JSON.parse(metadata ?? "{}");
 
     expect(parsed.supported_reasoning_levels).toEqual(["Ultra", "provider-specific", "xhigh"]);
     expect(parsed.default_reasoning_level).toBe("provider-specific");
   });
 
-  it("persists explicit supports_reasoning: false when turning reasoning off", () => {
-    const disabled = mergeReasoningMetadata(
-      JSON.stringify({
-        supports_reasoning: true,
-        supported_reasoning_levels: ["low", "high"],
-        default_reasoning_level: "high",
-        custom_key: "kept",
-      }),
-      false,
-    );
-    expect(JSON.parse(disabled ?? "{}")).toEqual({
+  it("stores Off explicitly, clears Auto, and keeps unrelated keys", () => {
+    const stored = JSON.stringify({
+      supports_reasoning: true,
+      supported_reasoning_levels: ["low", "high"],
+      default_reasoning_level: "high",
+      custom_key: "kept",
+    });
+    const leftover = { effortsInput: "low, high", defaultEffort: "high" };
+    expect(JSON.parse(mergeReasoningMetadata(stored, { state: "off", ...leftover })!)).toEqual({
       custom_key: "kept",
       supports_reasoning: false,
     });
-
-    const explicitlyDisabledFromAbsent = mergeReasoningMetadata(null, false, [], "", { explicitDisable: true });
-    expect(JSON.parse(explicitlyDisabledFromAbsent ?? "{}")).toEqual({ supports_reasoning: false });
-
-    // Untouched brand-new row without explicitDisable keeps metadata null so matched models inherit.
-    expect(mergeReasoningMetadata(null, false)).toBeNull();
+    expect(JSON.parse(mergeReasoningMetadata(stored, { state: "auto", ...leftover })!)).toEqual({ custom_key: "kept" });
+    expect(mergeReasoningMetadata(null, { state: "auto", ...leftover })).toBeNull();
   });
 
-  it("carries touched reasoning opt-out through reducer and modelInputsFromForm", () => {
-    const parsed = schema.parse({
-      name: "source",
-      baseUrl: "https://example.test/v1",
-      apiKey: "",
-      models: [newModelRow("vip/gpt-6.2-astra")],
-    });
-    // Untouched create keeps metadata null so matched models inherit.
-    const [untouched] = modelInputsFromForm(parsed, initialModelSourceDraft);
-    expect(untouched.rawMetadataJson).toBeNull();
-
-    // Toggling Reasoning on then off writes explicit supports_reasoning: false.
-    const toggledOn = modelSourceDraftReducer(initialModelSourceDraft, { supportsReasoning: true });
-    const toggledOff = modelSourceDraftReducer(toggledOn, { supportsReasoning: false });
-    expect(toggledOff.reasoningState).toBe("disabled");
-    expect(toggledOff.reasoningTouched).toBe(true);
-    const [disabled] = modelInputsFromForm(parsed, toggledOff);
-    expect(JSON.parse(disabled.rawMetadataJson!)).toEqual({ supports_reasoning: false });
+  it("returns the stored string itself when the row still holds what is stored", () => {
+    const stored = '{ "supports_reasoning": true, "supported_reasoning_levels": ["a,b", "c"] }';
+    expect(mergeReasoningMetadata(stored, { state: "on", effortsInput: "a,b, c", defaultEffort: "" })).toBe(stored);
   });
 });
 
@@ -92,13 +71,10 @@ describe("model-source rows", () => {
   it("creates mixed aliases and identity models with reasoning and tool declarations", () => {
     const parsed = schema.parse({
       ...values,
-      models: [newModelRow(" cd/gpt-6-astra ", " cd/linxaq "), { ...newModelRow("plain"), isEnabled: false }],
+      models: [newModelRow(" cd/gpt-6-astra ", " cd/linxaq ", { state: "on", effortsInput: "high", defaultEffort: "high" }), { ...newModelRow("plain"), isEnabled: false }],
     });
     const models = modelInputsFromForm(parsed, {
       ...initialModelSourceDraft,
-      supportsReasoning: true,
-      reasoningEfforts: ["high"],
-      defaultReasoningEffort: "high",
       toolTypes: { namespace: true, custom: false, web_search: true },
     });
     expect(models.map((model) => [model.model, model.isEnabled])).toEqual([
@@ -110,7 +86,7 @@ describe("model-source rows", () => {
       supports_reasoning: true,
       enabled_tool_types: ["namespace", "web_search"],
     });
-    expect(JSON.parse(models[1].rawMetadataJson!)).not.toHaveProperty("upstream_model");
+    expect(JSON.parse(models[1].rawMetadataJson!)).toEqual({ enabled_tool_types: ["namespace", "web_search"] });
   });
 
   it.each([
@@ -284,30 +260,6 @@ describe("model-source tool type metadata", () => {
     expect(states.states.custom).toBe("mixed");
     expect(states.states.namespace).toBe("inherit");
     expect(states.states.web_search).toBe("inherit");
-  });
-
-  it("resets reasoning metadata back to Auto while preserving unrelated keys", () => {
-    const resetFromFalse = mergeReasoningMetadata(
-      JSON.stringify({ supports_reasoning: false, custom_key: "kept" }),
-      false,
-      [],
-      "",
-      { resetToInherit: true },
-    );
-    expect(JSON.parse(resetFromFalse!)).toEqual({ custom_key: "kept" });
-
-    const resetFromTrue = mergeReasoningMetadata(
-      JSON.stringify({
-        supports_reasoning: true,
-        supported_reasoning_levels: ["low", "high"],
-        default_reasoning_level: "high",
-      }),
-      false,
-      [],
-      "",
-      { resetToInherit: true },
-    );
-    expect(resetFromTrue).toBeNull();
   });
 
   it("carries touched tool opt-out through reducer and modelInputsFromForm", () => {

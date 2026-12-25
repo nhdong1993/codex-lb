@@ -42,22 +42,21 @@ describe("ModelSourceCreateDialog", () => {
     expect(screen.queryByText(hint)).not.toBeInTheDocument();
   });
 
-  it("writes explicit opt-outs when Reasoning or Web search is toggled on then off during create", async () => {
+  it("writes explicit opt-outs when Reasoning is Off or Web search is toggled on then off during create", async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     renderWithProviders(<ModelSourceCreateDialog open busy={false} onOpenChange={vi.fn()} onSubmit={onSubmit} />);
     await fillSource(user);
     await user.type(screen.getByLabelText("Model ID 1"), "vip/gpt-6.2-astra");
 
-    const reasoning = screen.getByRole("checkbox", { name: "Reasoning" });
-    await user.click(reasoning);
-    await user.click(reasoning);
+    await user.click(screen.getByRole("combobox", { name: "Reasoning on vip/gpt-6.2-astra" }));
+    await user.click(await screen.findByRole("option", { name: "Off" }));
 
     const webSearch = screen.getByRole("checkbox", { name: "Web search" });
     await user.click(webSearch);
     await user.click(webSearch);
 
-    expect(screen.getAllByText("Explicitly disabled (does not inherit)")).toHaveLength(2);
+    expect(screen.getAllByText("Explicitly disabled (does not inherit)")).toHaveLength(1);
 
     await user.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
