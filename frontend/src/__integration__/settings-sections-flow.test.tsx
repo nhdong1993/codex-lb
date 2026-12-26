@@ -1,10 +1,14 @@
-import { screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
+import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 
 import App from "@/App";
-import { createModelSource } from "@/test/mocks/factories";
+import { useAuthStore } from "@/features/auth/hooks/use-auth";
+import { SettingsPage } from "@/features/settings/components/settings-page";
+import { createDashboardSettings, createModelSource } from "@/test/mocks/factories";
 import { server } from "@/test/mocks/server";
 import { renderWithProviders } from "@/test/utils";
 
@@ -48,5 +52,30 @@ describe("settings sections flow integration", () => {
     await user.click(overflow);
 
     expect(await screen.findByRole("option", { name: /Responses source/ })).toBeInTheDocument();
+  });
+
+  it("keeps the settings already being fetched when a guest signs in", async () => {
+    let reads = 0;
+    server.use(
+      http.get("/api/settings", () => {
+        reads += 1;
+        return reads === 1 ? HttpResponse.json(createDashboardSettings()) : new HttpResponse(null, { status: 503 });
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: false } } });
+    client.setQueryData(["settings", "detail"], createDashboardSettings({ clientAppTags: null }), {
+      updatedAt: Date.now() - 35_000,
+    });
+    useAuthStore.setState({ canWrite: true });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={["/settings"]}>
+          <SettingsPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole("button", { name: "Add app" })).toBeInTheDocument();
+    expect(reads).toBe(1);
   });
 });

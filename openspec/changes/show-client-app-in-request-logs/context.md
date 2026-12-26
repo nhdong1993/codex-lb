@@ -6,4 +6,4 @@
 - SDKs and HTTP libraries (`OpenAI/Python`, `node`, `curl`) are grouped as `api_client`: they do not say which application uses them.
 - Only Pi shows its operating system. A phone session carries the operating system of the desktop it drives, so showing it for every app would mislead.
 - Codex resolves its `persistent` setting to `reasoning.effort: "disabled"` on the wire (`codex-rs/protocol/src/openai_models/reasoning_effort.rs`). In ten days of production logs every `disabled` row came from Codex Desktop or Orca, most with reasoning tokens. Request details and filters keep the recorded value.
-- To add an app, add its product name in `app/modules/request_logs/client_app.py` and its label and color in `frontend/src/features/dashboard/request-log-tags.ts`.
+- To name an app without a deploy, add an app tag in Settings (change `configure-client-app-tags`). To add a built-in app, add its product name in `app/modules/request_logs/client_app.py` and its label and color in `frontend/src/features/dashboard/request-log-tags.ts`.

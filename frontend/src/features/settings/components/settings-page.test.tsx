@@ -296,6 +296,36 @@ describe("SettingsPage", () => {
     }
   });
 
+  it.each([
+    ["an admin", [], true, true],
+    ["a guest", null, false, false],
+    ["a guest after an admin logged out", [], false, false],
+    ["an older server", undefined, true, false],
+  ])("offers app tags to %s: %s", (_who, clientAppTags, canWrite, shown) => {
+    useAuthStore.setState({ canWrite });
+    useSettingsMock.mockReturnValue({
+      settingsQuery: { data: { ...createDashboardSettings(), clientAppTags }, error: null, refetch: vi.fn() },
+      updateSettingsMutation: { isPending: false, error: null, mutateAsync: vi.fn() },
+    });
+    renderSettings();
+
+    expect(screen.queryByRole("button", { name: "Add app" }) !== null).toBe(shown);
+  });
+
+  it("reloads a guest's settings once the session can write", () => {
+    const refetch = vi.fn();
+    useSettingsMock.mockReturnValue({
+      settingsQuery: { data: { ...createDashboardSettings(), clientAppTags: null }, error: null, refetch },
+      updateSettingsMutation: { isPending: false, error: null, mutateAsync: vi.fn() },
+    });
+    useAuthStore.setState({ canWrite: false });
+    renderSettings();
+    expect(refetch).not.toHaveBeenCalled();
+
+    act(() => useAuthStore.setState({ canWrite: true }));
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
   it("falls back to General for an unknown or forbidden section", () => {
     const unknown = renderSettings("/settings?section=nope");
     expect(screen.getByText("Appearance Settings")).toBeVisible();

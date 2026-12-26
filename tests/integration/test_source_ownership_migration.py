@@ -13,7 +13,7 @@ from app.db.migrate import _build_alembic_config, check_schema_drift, run_upgrad
 pytestmark = pytest.mark.integration
 PARENT = "20260923_000000_add_new_account_warmup_setting"
 REVISION = "20260926_000000_add_source_ownership"
-HEAD = "20261218_000000_add_bridge_ring_inflight_json"
+HEAD = "20261226_000000_add_client_app_tags"
 
 
 def test_source_ownership_migration_preserves_historical_logs(tmp_path: Path):

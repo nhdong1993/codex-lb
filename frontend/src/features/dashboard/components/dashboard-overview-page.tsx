@@ -826,8 +826,13 @@ function ApiKeyUsageRowItem({ row, showSlots }: { row: DashboardApiKeyUsageRow; 
           {srLabel("apps")}
           {appTags.length > 0
             ? appTags.map((tag) => (
-                <Badge key={tag.code} variant="outline" className={cn("border-transparent px-1.5 py-0 text-[10px]", tag.className)}>
-                  {tag.labelKey ? t(tag.labelKey) : tag.label}
+                <Badge
+                  key={tag.code}
+                  variant="outline"
+                  title={tag.labelKey ? undefined : tag.label}
+                  className={cn("max-w-full border-transparent px-1.5 py-0 text-[10px]", tag.className)}
+                >
+                  <span className="truncate">{tag.labelKey ? t(tag.labelKey) : tag.label}</span>
                 </Badge>
               ))
             : "—"}

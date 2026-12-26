@@ -53,7 +53,7 @@ import {
   type UpstreamProxyAdmin,
 } from "@/test/mocks/factories";
 
-import { ModelPlanRoutingPoliciesSchema } from "@/features/settings/schemas";
+import { ClientAppTagSchema, ModelPlanRoutingPoliciesSchema } from "@/features/settings/schemas";
 
 const MODEL_OPTION_DELIMITER = ":::";
 const STATUS_ORDER = ["ok", "cancelled", "rate_limit", "quota", "error"] as const;
@@ -158,6 +158,7 @@ const SettingsPayloadSchema = z.looseObject({
   totpConfigured: z.boolean().optional(),
   apiKeyAuthEnabled: z.boolean().optional(),
   modelPlanRoutingPolicies: ModelPlanRoutingPoliciesSchema.nullable().optional(),
+  clientAppTags: z.array(ClientAppTagSchema).optional(),
   limitWarmupAutoEnableNewAccounts: z.boolean().optional(),
   limitWarmupStaggeredIdleEnabled: z.boolean().optional(),
   hideUpstreamQuotaFromApiKeys: z.boolean().optional(),

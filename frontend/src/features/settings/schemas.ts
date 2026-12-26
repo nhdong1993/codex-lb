@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { CLIENT_APP_COLORS } from "@/features/dashboard/request-log-tags";
+
 const RoutingStrategySchema = z.enum([
   "usage_weighted",
   "round_robin",
@@ -81,6 +83,12 @@ export const ModelPlanRoutingPoliciesSchema = z.record(
 );
 export type ModelPlanRoutingPolicies = z.infer<typeof ModelPlanRoutingPoliciesSchema>;
 
+export const ClientAppTagSchema = z.object({
+  match: z.string(),
+  label: z.string(),
+  color: z.enum(CLIENT_APP_COLORS),
+});
+
 export const DashboardSettingsSchema = z
   .object({
     stickyThreadsEnabled: z.boolean(),
@@ -161,6 +169,8 @@ export const DashboardSettingsSchema = z
     stickyReallocationPrimaryBudgetThresholdPct: z.number().min(0).max(100).optional(),
     stickyReallocationSecondaryBudgetThresholdPct: z.number().min(0).max(100).optional(),
     modelPlanRoutingPolicies: ModelPlanRoutingPoliciesSchema.optional().default({}),
+    // Null for guests; absent from an older server. Neither means "no tags".
+    clientAppTags: z.array(ClientAppTagSchema).nullable().optional(),
     additionalQuotaRoutingPolicies: z
       .record(z.string(), AdditionalQuotaRoutingPolicySchema)
       .optional(),
@@ -286,6 +296,7 @@ export const SettingsUpdateRequestSchema = z
     stickyReallocationPrimaryBudgetThresholdPct: z.number().min(0).max(100).optional(),
     stickyReallocationSecondaryBudgetThresholdPct: z.number().min(0).max(100).optional(),
     modelPlanRoutingPolicies: ModelPlanRoutingPoliciesSchema.nullable().optional(),
+    clientAppTags: z.array(ClientAppTagSchema).optional(),
     additionalQuotaRoutingPolicies: z
       .record(z.string(), AdditionalQuotaRoutingPolicySchema)
       .optional(),
@@ -382,6 +393,7 @@ type StickyThresholdValues = Pick<
   | "stickyReallocationSecondaryBudgetThresholdPct"
 >;
 
+export type ClientAppTag = z.infer<typeof ClientAppTagSchema>;
 export type DashboardSettings = Omit<
   ParsedDashboardSettings,
   keyof StickyThresholdPresenceFlags | keyof StickyThresholdValues

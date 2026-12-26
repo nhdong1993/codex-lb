@@ -19,6 +19,7 @@ from app.core.config.settings import Settings, get_settings
 from app.core.model_plan_policy import ModelPlanPolicies, parse_model_plan_policies
 from app.core.resilience.toggles import RESILIENCE_TOGGLE_SETTINGS
 from app.db.models import DashboardSettings
+from app.modules.request_logs.client_app import ClientAppTag, parse_client_app_tags
 from app.modules.settings.repository import SettingsRepository
 from app.modules.usage.additional_quota_keys import (
     normalize_additional_quota_key,
@@ -71,6 +72,8 @@ class DashboardSettingsData:
     sticky_reallocation_primary_budget_threshold_pct: float
     sticky_reallocation_secondary_budget_threshold_pct: float
     model_plan_routing_policies: ModelPlanPolicies
+    # None when the stored value cannot be read.
+    client_app_tags: list[ClientAppTag] | None
     additional_quota_routing_policies: dict[str, str]
     warmup_model: str
     import_without_overwrite: bool
@@ -169,6 +172,8 @@ class DashboardSettingsUpdateData:
     sticky_reallocation_primary_budget_threshold_pct: float
     sticky_reallocation_secondary_budget_threshold_pct: float
     model_plan_routing_policies: ModelPlanPolicies
+    # None keeps the stored value, even one this version cannot read.
+    client_app_tags: list[ClientAppTag] | None
     additional_quota_routing_policies: dict[str, str]
     warmup_model: str
     import_without_overwrite: bool
@@ -294,6 +299,11 @@ class SettingsService:
             sticky_reallocation_primary_budget_threshold_pct=payload.sticky_reallocation_primary_budget_threshold_pct,
             sticky_reallocation_secondary_budget_threshold_pct=payload.sticky_reallocation_secondary_budget_threshold_pct,
             model_plan_routing_policies_json=json.dumps(payload.model_plan_routing_policies, sort_keys=True),
+            client_app_tags_json=(
+                json.dumps([tag.model_dump() for tag in payload.client_app_tags])
+                if payload.client_app_tags is not None
+                else None
+            ),
             additional_quota_routing_policies_json=_dump_additional_quota_routing_policies(
                 payload.additional_quota_routing_policies
             ),
@@ -473,6 +483,7 @@ def _settings_data(row: DashboardSettings) -> DashboardSettingsData:
         sticky_reallocation_primary_budget_threshold_pct=row.sticky_reallocation_primary_budget_threshold_pct,
         sticky_reallocation_secondary_budget_threshold_pct=row.sticky_reallocation_secondary_budget_threshold_pct,
         model_plan_routing_policies=_parse_model_plan_routing_policies(row.model_plan_routing_policies_json),
+        client_app_tags=parse_client_app_tags(row.client_app_tags_json),
         additional_quota_routing_policies=_parse_additional_quota_routing_policies(
             row.additional_quota_routing_policies_json
         ),

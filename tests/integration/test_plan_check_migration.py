@@ -11,7 +11,7 @@ from app.db.migrate import _build_alembic_config, check_schema_drift, run_upgrad
 pytestmark = pytest.mark.integration
 PARENT = "20260929_000000_add_source_websocket"
 REVISION = "20261002_010000_add_credential_generation"
-HEAD = "20261218_000000_add_bridge_ring_inflight_json"
+HEAD = "20261226_000000_add_client_app_tags"
 
 
 def test_plan_check_upgrade_preserves_credentials_and_round_trips(tmp_path: Path):

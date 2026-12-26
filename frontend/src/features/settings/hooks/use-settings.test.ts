@@ -73,6 +73,20 @@ describe("useSettings", () => {
   });
 });
 
+describe("useSettings app tags", () => {
+  it("refreshes dashboard data only when app tags change", async () => {
+    const queryClient = createTestQueryClient();
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+    const { result } = renderHook(() => useSettings(), { wrapper: createWrapper(queryClient) });
+    await waitFor(() => expect(result.current.settingsQuery.isSuccess).toBe(true));
+
+    await result.current.updateSettingsMutation.mutateAsync({ prohibitFastMode: true });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ["dashboard"] });
+    await result.current.updateSettingsMutation.mutateAsync({ clientAppTags: [] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["dashboard"] });
+  });
+});
+
 describe("useTelemetryConsent", () => {
   it("loads consent and invalidates cache on decision", async () => {
     const queryClient = createTestQueryClient();

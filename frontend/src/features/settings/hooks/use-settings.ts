@@ -37,8 +37,11 @@ export function useSettings() {
 
   const updateSettingsMutation = useMutation({
     mutationFn: (payload: SettingsUpdateRequest) => updateSettings(payload),
-    onSuccess: async () => {
+    onSuccess: async (_settings, payload) => {
       toast.success(t("settings.toasts.saved"));
+      if (payload.clientAppTags) {
+        void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      }
       // Keep controls busy until saves can use the refreshed policy and version.
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["settings", "detail"] }),

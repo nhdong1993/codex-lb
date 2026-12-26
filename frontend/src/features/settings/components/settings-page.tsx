@@ -1,4 +1,4 @@
-import { Suspense, lazy, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   Archive,
   CalendarClock,
@@ -31,6 +31,7 @@ import {
   type SettingsSectionId,
 } from "@/features/settings/advanced-settings-deeplink";
 import { AppearanceSettings } from "@/features/settings/components/appearance-settings";
+import { ClientAppTagSettings } from "@/features/settings/components/client-app-tag-settings";
 import { DataRetentionSettings } from "@/features/settings/components/data-retention-settings";
 import { GuestAccessSettings } from "@/features/settings/components/guest-access-settings";
 import { ImportSettings } from "@/features/settings/components/import-settings";
@@ -81,6 +82,15 @@ export function SettingsPage() {
   } = useUpstreamProxyAdmin();
 
   const settings = settingsQuery.data;
+  // A guest's settings have no app tags; load them once the session can write.
+  const { refetch: refetchSettings } = settingsQuery;
+  const hasGuestSettings = canWrite && settings?.clientAppTags === null;
+  useEffect(() => {
+    if (hasGuestSettings) {
+      // Join a fetch that is already running instead of cancelling it.
+      void refetchSettings({ cancelRefetch: false });
+    }
+  }, [hasGuestSettings, refetchSettings]);
   const busy =
     updateSettingsMutation.isPending ||
     createEndpointMutation.isPending ||
@@ -119,6 +129,13 @@ export function SettingsPage() {
               <AppearanceSettings />
               <ImportSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
               <ResetCreditSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
+              {canWrite && settings.clientAppTags ? (
+                <ClientAppTagSettings
+                  tags={settings.clientAppTags}
+                  busy={controlsDisabled}
+                  onSave={(clientAppTags) => handleSave(buildSettingsUpdateRequest(settings, { clientAppTags }))}
+                />
+              ) : null}
               <TelemetrySettings disabled={controlsDisabled} />
             </>
           ),

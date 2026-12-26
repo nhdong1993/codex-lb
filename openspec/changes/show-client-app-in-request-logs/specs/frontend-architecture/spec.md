@@ -2,7 +2,7 @@
 
 ### Requirement: Request logs identify the calling app
 
-The request-log API and the API-key self-service request-log API MUST return `clientApp`, a code from a closed set derived from the stored user agent when the row is read. The code MUST NOT contain text taken from the user agent. A user agent the system does not recognize MUST return `other`, and a row without a user agent MUST return null. A Codex host that runs on behalf of another client MUST be attributed to that client when the client is recognized. Pi MUST be distinguished by operating system when its user agent states one.
+The request-log API and the API-key self-service request-log API MUST return `clientApp`, a built-in code or an administrator-defined tag, derived from the stored user agent when the row is read. The code MUST NOT contain text taken from the user agent. A user agent the system does not recognize MUST return `other`, and a row without a user agent MUST return null. A Codex host that runs on behalf of another client MUST be attributed to that client when the client is recognized. Pi MUST be distinguished by operating system when its user agent states one.
 
 `clientApp` is a display hint and MUST NOT affect authentication, routing, or accounting. Dashboard guests MAY receive it, while the full user agent stays redacted for them.
 
@@ -21,7 +21,7 @@ The request-log API and the API-key self-service request-log API MUST return `cl
 
 ### Requirement: Request logs show calling app and effort as tags
 
-The request-log table MUST offer an App column and an Effort column on the dashboard and on the API-key self-service page. Each app MUST have its own tag color, with Pi platforms sharing one. The efforts low, medium, high, xhigh, max, and ultra MUST each have their own tag color; persistent mode MUST have a highlighted animated tag; any other effort MUST use a neutral tag, and a missing app or effort MUST show a placeholder. Tag text MUST keep a contrast of at least 4.5:1 in light and dark themes, including on a hovered row. The Model column MUST NOT repeat the effort.
+The request-log table MUST offer an App column and an Effort column on the dashboard and on the API-key self-service page. Each built-in app MUST have its own tag color, with Pi platforms sharing one. The efforts low, medium, high, xhigh, max, and ultra MUST each have their own tag color; persistent mode MUST have a highlighted animated tag; any other effort MUST use a neutral tag, and a missing app or effort MUST show a placeholder. Tag text MUST keep a contrast of at least 4.5:1 in light and dark themes, including on a hovered row. The Model column MUST NOT repeat the effort.
 
 A recorded effort of `disabled` MUST be shown as `persistent`, because Codex sends persistent mode under that name, and the tag MUST reveal the recorded value. The animation MUST stop when the browser asks for reduced motion.
 

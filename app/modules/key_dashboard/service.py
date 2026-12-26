@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import timedelta
 from typing import cast
 
@@ -25,7 +26,7 @@ from app.modules.key_dashboard.schemas import (
     KeyDashboardUsageHour,
     KeyDashboardUsageTrendResponse,
 )
-from app.modules.request_logs.client_app import classify_client_app
+from app.modules.request_logs.client_app import classify_client_app, load_custom_client_apps
 from app.modules.request_logs.mappers import log_status
 from app.modules.request_logs.repository import RequestLogsRepository
 
@@ -127,21 +128,22 @@ class KeyDashboardService:
             api_key_ids=[api_key_id],
             include_sensitive_metadata=False,
         )
+        custom_apps = await load_custom_client_apps()
         return KeyDashboardRequestLogsResponse(
-            requests=[self._to_safe_request(log) for log in result.logs],
+            requests=[self._to_safe_request(log, custom_apps) for log in result.logs],
             total=result.total,
             has_more=offset + len(result.logs) < result.total,
         )
 
     @staticmethod
-    def _to_safe_request(log: RequestLog) -> KeyDashboardRequestLog:
+    def _to_safe_request(log: RequestLog, custom_apps: Mapping[str, str]) -> KeyDashboardRequestLog:
         log_like = cast(RequestLogLike, log)
         cost = cost_breakdown_from_log(log_like, precision=6)
         return KeyDashboardRequestLog(
             requested_at=log.requested_at,
             request_id=log.request_id,
             request_kind=log.request_kind,
-            client_app=classify_client_app(log.useragent),
+            client_app=classify_client_app(log.useragent, custom_apps),
             model=log.model,
             transport=log.transport,
             upstream_transport=log.upstream_transport,

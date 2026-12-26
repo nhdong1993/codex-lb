@@ -1,0 +1,5 @@
+- [x] Name user agents, validate tags, and prefer a custom tag over the built-in apps, with tests on production user agents.
+- [x] Store the tags with the dashboard settings, with migration, version check, audit, and guest redaction.
+- [x] Apply them on request logs, both key-dashboard views, and Overview.
+- [x] Add the settings card, and show custom codes with the shared tag colors.
+- [x] Check rendering at desktop, tablet, and mobile widths and the contrast of every color in light and dark themes.

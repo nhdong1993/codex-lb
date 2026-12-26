@@ -1151,6 +1151,12 @@ class DashboardSettings(Base):
         server_default=text("100.0"),
         nullable=False,
     )
+    client_app_tags_json: Mapped[str] = mapped_column(
+        Text,
+        default="[]",
+        server_default=text("'[]'"),
+        nullable=False,
+    )
     model_plan_routing_policies_json: Mapped[str] = mapped_column(
         Text,
         default="{}",

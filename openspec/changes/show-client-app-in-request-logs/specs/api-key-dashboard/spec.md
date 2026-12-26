@@ -4,7 +4,7 @@
 
 The system SHALL expose `GET /api/key-dashboard/request-logs` with `limit` and `offset` pagination. The endpoint MUST derive the API key identifier exclusively from the validated Bearer credential, MUST return only request logs owned by that key, MUST exclude soft-deleted logs, and MUST order results by request time descending with a deterministic newest-first tie break.
 
-The response MUST be defined by a dedicated allowlist schema and MUST NOT contain account identifiers or email, account plan, API key identifier/name/prefix/hash, client IP or user-agent, conversation/archive identifiers, model-source identifiers, upstream-proxy route/pool/endpoint identifiers, or free-form error/failure details. It MAY contain request time and ID, request kind, the calling app as a closed `clientApp` code that never carries text from the user agent, model and reasoning effort, service tier, transport, normalized status, error code, token/cost totals and breakdown, and latency metrics.
+The response MUST be defined by a dedicated allowlist schema and MUST NOT contain account identifiers or email, account plan, API key identifier/name/prefix/hash, client IP or user-agent, conversation/archive identifiers, model-source identifiers, upstream-proxy route/pool/endpoint identifiers, or free-form error/failure details. It MAY contain request time and ID, request kind, the calling app as a `clientApp` code, built-in or defined by an administrator, that never carries text from the user agent, model and reasoning effort, service tier, transport, normalized status, error code, token/cost totals and breakdown, and latency metrics.
 
 #### Scenario: Return only the authenticated key's logs
 

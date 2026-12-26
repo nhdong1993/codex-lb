@@ -20,6 +20,15 @@ describe("buildSettingsUpdateRequest", () => {
     ).toBeNull();
   });
 
+  it("sends app tags only when their own card saves them", () => {
+    const tag = { match: "omp", label: "OMP", color: "sky" } as const;
+    const settings = DashboardSettingsSchema.parse({ ...createDashboardSettings(), clientAppTags: [tag] });
+
+    expect(settings.clientAppTags).toEqual([tag]);
+    expect(buildSettingsUpdateRequest(settings, { prohibitFastMode: true })).not.toHaveProperty("clientAppTags");
+    expect(buildSettingsUpdateRequest(settings, { clientAppTags: [] }).clientAppTags).toEqual([]);
+  });
+
   it("carries the loaded settings version as expectedVersion for CAS", () => {
     const settings = DashboardSettingsSchema.parse({
       stickyThreadsEnabled: true,

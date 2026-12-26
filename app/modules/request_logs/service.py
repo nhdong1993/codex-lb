@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
+from app.modules.request_logs.client_app import load_custom_client_apps
 from app.modules.request_logs.mappers import (
     QUOTA_CODES,
     RATE_LIMIT_CODES,
@@ -139,11 +140,13 @@ class RequestLogsService:
             )
         api_key_ids = [log.api_key_id for log in logs if log.api_key_id]
         api_key_name_by_id = await self._repo.get_api_key_names_by_ids(api_key_ids)
+        custom_apps = await load_custom_client_apps()
         requests = [
             to_request_log_entry(
                 log,
                 api_key_name=api_key_name_by_id.get(log.api_key_id or ""),
                 include_sensitive_metadata=include_sensitive_metadata,
+                custom_apps=custom_apps,
             )
             for log in logs
         ]

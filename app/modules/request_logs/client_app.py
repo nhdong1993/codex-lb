@@ -1,6 +1,16 @@
 from __future__ import annotations
 
+import logging
 import re
+import unicodedata
+from collections.abc import Mapping
+from typing import Annotated, Literal
+
+from pydantic import AfterValidator, BaseModel, StringConstraints, TypeAdapter, ValidationError
+
+from app.core.config.settings_cache import get_settings_cache
+
+logger = logging.getLogger(__name__)
 
 _APP_BY_PRODUCT = {
     "codex desktop": "codex_app",
@@ -55,11 +65,96 @@ def _hosted_client(text: str) -> str | None:
     return match.group(1).strip() if match else None
 
 
-def classify_client_app(useragent: str | None) -> str | None:
-    """Return a closed display code for the calling app, never text from the user agent."""
+def client_app_name(useragent: str | None) -> str:
+    """The name a custom tag matches: the client a Codex host runs for, else the product."""
+    text = (useragent or "").strip().lower()
+    product = re.split(r"[/(]", text, maxsplit=1)[0].strip()
+    if product in ("codex desktop", "codex_vscode") and (client := _hosted_client(text)):
+        return client
+    return product
+
+
+def _tag_match(value: str) -> str:
+    name = client_app_name(value)
+    if not name or client_app_name(name) != name:
+        raise ValueError("Enter an app name or a full user agent that names an app")
+    return name
+
+
+def _tag_label(value: str) -> str:
+    # Control characters and the Unicode line and paragraph separators.
+    if any(unicodedata.category(char) in ("Cc", "Zl", "Zp") for char in value):
+        raise ValueError("Labels must be one line without control characters")
+    return value
+
+
+# Same names as CLIENT_APP_COLORS in frontend/src/features/dashboard/request-log-tags.ts.
+ClientAppColor = Literal[
+    "red",
+    "orange",
+    "amber",
+    "yellow",
+    "lime",
+    "green",
+    "emerald",
+    "teal",
+    "cyan",
+    "sky",
+    "blue",
+    "indigo",
+    "violet",
+    "purple",
+    "fuchsia",
+    "pink",
+    "rose",
+    "slate",
+]
+
+
+class ClientAppTag(BaseModel):
+    match: Annotated[str, AfterValidator(_tag_match)]
+    label: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32), AfterValidator(_tag_label)
+    ]
+    color: ClientAppColor
+
+
+def _unique_matches(tags: list[ClientAppTag]) -> list[ClientAppTag]:
+    if len({tag.match for tag in tags}) != len(tags):
+        raise ValueError("Each app name can have only one tag")
+    return tags
+
+
+ClientAppTags = Annotated[list[ClientAppTag], AfterValidator(_unique_matches)]
+_TAGS_ADAPTER: TypeAdapter[list[ClientAppTag]] = TypeAdapter(ClientAppTags)
+
+
+def parse_client_app_tags(raw: str) -> list[ClientAppTag] | None:
+    """The stored tags, or None when this version cannot read them."""
+    try:
+        return _TAGS_ADAPTER.validate_json(raw)
+    except ValidationError:
+        # Tags are display hints: an unreadable value must not break request logs.
+        logger.warning("Stored client app tags are invalid; using the built-in apps until they are saved again")
+        return None
+
+
+def custom_client_apps(raw: str) -> dict[str, str]:
+    """Display code by app name, for `classify_client_app`."""
+    return {tag.match: f"custom:{tag.color}:{tag.label}" for tag in parse_client_app_tags(raw) or []}
+
+
+async def load_custom_client_apps() -> dict[str, str]:
+    return custom_client_apps((await get_settings_cache().get()).client_app_tags_json)
+
+
+def classify_client_app(useragent: str | None, custom: Mapping[str, str]) -> str | None:
+    """Return a built-in code or an operator's custom tag, never text from the user agent."""
     text = (useragent or "").strip().lower()
     if not text:
         return None
+    if tag := custom.get(client_app_name(text)):
+        return tag
     match = _PRODUCT.match(text)
     product = match.group() if match else ""
     if product == "pi":

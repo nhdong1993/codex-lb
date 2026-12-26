@@ -1,8 +1,20 @@
 from __future__ import annotations
 
-import pytest
+import json
+import re
+from pathlib import Path
+from typing import get_args
 
-from app.modules.request_logs.client_app import classify_client_app
+import pytest
+from pydantic import ValidationError
+
+from app.modules.request_logs.client_app import (
+    ClientAppColor,
+    ClientAppTag,
+    classify_client_app,
+    client_app_name,
+    custom_client_apps,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -63,4 +75,92 @@ _VSCODE = "codex_vscode/0.177.4 (Windows 10.0.26300; x86_64) unknown "
     ],
 )
 def test_classify_client_app(useragent: str | None, expected: str | None) -> None:
-    assert classify_client_app(useragent) == expected
+    assert classify_client_app(useragent, {}) == expected
+    assert classify_client_app(useragent, _custom(_tag("unrelated"))) == expected
+
+
+@pytest.mark.parametrize(
+    ("useragent", "expected"),
+    [
+        ("Android Studio/0.172.0 (Mac OS 13.7.8; x86_64) unknown (Android Studio; 2026.2)", "android studio"),
+        ("  OMP/1.0", "omp"),
+        ("node", "node"),
+        ("pi (win32 10.0.26300; x64)", "pi"),
+        ("Приложение/2", "приложение"),
+        (_DESKTOP + "(codex_chatgpt_ios_remote; 1.2026.342)", "codex_chatgpt_ios_remote"),
+        (_DESKTOP + "(" + "x" * 200 + "; 1.0)", "x" * 200),
+        ("Codex Desktop/0.142.4", "codex desktop"),
+        (_VSCODE + "(Antigravity IDE; 26.1", "codex_vscode"),
+        # Only the two Codex hosts name another client at the end.
+        ("curl/8.7.1 (x; y) (codex_exec; 1)", "curl"),
+        ("/1.0", ""),
+        ("   ", ""),
+        (None, ""),
+    ],
+)
+def test_client_app_name(useragent: str | None, expected: str) -> None:
+    assert client_app_name(useragent) == expected
+
+
+def _tag(match: str, label: str = "Mine", color: str = "sky") -> dict[str, str]:
+    return {"match": match, "label": label, "color": color}
+
+
+def _custom(*tags: dict[str, str]) -> dict[str, str]:
+    return custom_client_apps(json.dumps(tags))
+
+
+def test_custom_tag_wins_only_for_its_exact_name() -> None:
+    custom = _custom(_tag("codex-tui", "My: TUI"), _tag("nep_studio", "Nep"), _tag("codex desktop", "Desk", "red"))
+
+    assert classify_client_app("codex-tui/0.179.0 (Windows 10; x86_64)", custom) == "custom:sky:My: TUI"
+    assert classify_client_app("codex-tui2/1.0", custom) == "other"
+    assert classify_client_app(_DESKTOP + "(nep_studio; 1.0)", custom) == "custom:sky:Nep"
+    assert classify_client_app(_DESKTOP + "(Codex Desktop; 1.0)", custom) == "custom:red:Desk"
+    # A client running inside a host never takes the host's tag.
+    assert classify_client_app(_DESKTOP + "(codex_chatgpt_ios_remote; 1.0)", custom) == "codex_mobile"
+    assert classify_client_app(_DESKTOP + "(unknown_tool; 1.0)", custom) == "other"
+    assert classify_client_app(None, custom) is None
+
+
+@pytest.mark.parametrize(
+    "stored", ["[]", "", "{broken", "{}", '[{"match": "omp"}]', '[{"match":"a","label":"","color":"sky"}]']
+)
+def test_unusable_stored_tags_fall_back_to_built_in_apps(stored: str) -> None:
+    custom = custom_client_apps(stored)
+
+    assert custom == {}
+    assert classify_client_app("codex-tui/1.0", custom) == "codex_tui"
+
+
+def test_tag_accepts_a_pasted_user_agent_and_trims_the_label() -> None:
+    tag = ClientAppTag(match=_DESKTOP + "(Nep_Studio; 1.0)", label="  Studio: β  ", color="sky")
+
+    assert (tag.match, tag.label) == ("nep_studio", "Studio: β")
+    assert ClientAppTag(match="omp", label="🚀" * 32, color="sky").label == "🚀" * 32
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        _tag(""),
+        _tag("/1.0"),
+        # Saving it again would turn it into another name.
+        _tag(_DESKTOP + "(openai/python; 1.0)"),
+        _tag("omp", ""),
+        _tag("omp", "   "),
+        _tag("omp", "x" * 33),
+        _tag("omp", "two\nlines"),
+        _tag("omp", "two\u2028lines"),
+        _tag("omp", "Mine", "#ff0000"),
+    ],
+)
+def test_invalid_tag_is_rejected(invalid: dict[str, str]) -> None:
+    with pytest.raises(ValidationError):
+        ClientAppTag.model_validate(invalid)
+
+
+def test_colors_match_the_dashboard_palette() -> None:
+    source = Path(__file__).parents[2] / "frontend/src/features/dashboard/request-log-tags.ts"
+    palette = source.read_text().split("const CLIENT_APP_COLOR_CLASSES = {", 1)[1].split("};", 1)[0]
+    assert re.findall(r"^  (\w+):", palette, re.M) == list(get_args(ClientAppColor))

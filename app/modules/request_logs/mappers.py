@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import cast as typing_cast
 
 from app.core.usage.logs import (
@@ -39,6 +40,7 @@ def to_request_log_entry(
     *,
     api_key_name: str | None = None,
     include_sensitive_metadata: bool,
+    custom_apps: Mapping[str, str],
 ) -> RequestLogEntry:
     log_like = typing_cast(RequestLogLike, log)
     cost_breakdown = cost_breakdown_from_log(log_like, precision=6)
@@ -59,7 +61,7 @@ def to_request_log_entry(
         model_source_kind=log.model_source_kind,
         useragent=log.useragent if include_sensitive_metadata else None,
         useragent_group=log.useragent_group,
-        client_app=classify_client_app(log.useragent),
+        client_app=classify_client_app(log.useragent, custom_apps),
         client_ip=log.client_ip if include_sensitive_metadata else None,
         transport=log.transport,
         upstream_transport=log.upstream_transport,

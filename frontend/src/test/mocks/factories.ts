@@ -552,6 +552,7 @@ export function createDashboardSettings(
 		hideUpstreamQuotaFromApiKeys: false,
 		limitWarmupEnabled: false,
 		modelPlanRoutingPolicies: {},
+		clientAppTags: [],
 		limitWarmupAutoEnableNewAccounts: true,
 		limitWarmupWindows: "both",
 		limitWarmupModel: "auto",

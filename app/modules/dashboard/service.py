@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 
 from app.core import usage as usage_core
@@ -36,7 +37,7 @@ from app.modules.dashboard.schemas import (
 from app.modules.dashboard.weekly_pace import DEMAND_WINDOW, FLEET_BURN_WINDOW, build_weekly_credit_pace
 from app.modules.proxy.api_key_stream_slots import StreamSlotUsage, merge_stream_slot_samples
 from app.modules.proxy.ring_membership import RING_STALE_THRESHOLD_SECONDS
-from app.modules.request_logs.client_app import classify_client_app
+from app.modules.request_logs.client_app import classify_client_app, load_custom_client_apps
 from app.modules.usage import plan_checks
 from app.modules.usage.builders import (
     align_bucket_window_start,
@@ -261,7 +262,8 @@ class DashboardService:
                 for limit in await self._repo.api_key_limits_for(key_ids):
                     limits_by_key.setdefault(limit.api_key_id, []).append(_limit_rule_view(limit, now))
                 apps_by_key = _client_apps_by_key(
-                    await self._repo.api_key_useragent_counts(key_ids, api_key_since, now)
+                    await self._repo.api_key_useragent_counts(key_ids, api_key_since, now),
+                    await load_custom_client_apps(),
                 )
             slots, stream_slots = await self._api_key_stream_slots({row.api_key_id for row in key_usage_rows}, now)
             api_key_usage = DashboardApiKeyUsageSummary(
@@ -377,11 +379,13 @@ class DashboardService:
         )
 
 
-def _client_apps_by_key(useragent_counts: list[tuple[str, str, int]]) -> dict[str, list[str]]:
+def _client_apps_by_key(
+    useragent_counts: list[tuple[str, str, int]], custom_apps: Mapping[str, str]
+) -> dict[str, list[str]]:
     """Distinct app codes per key, most used first."""
     counts: dict[str, Counter[str]] = {}
     for key_id, useragent, count in useragent_counts:
-        if app := classify_client_app(useragent):
+        if app := classify_client_app(useragent, custom_apps):
             counts.setdefault(key_id, Counter())[app] += count
     return {key_id: sorted(apps, key=lambda app: (-apps[app], app)) for key_id, apps in counts.items()}
 

@@ -74,6 +74,7 @@ class SettingsRepository:
             sticky_reallocation_primary_budget_threshold_pct=95.0,
             sticky_reallocation_secondary_budget_threshold_pct=100.0,
             model_plan_routing_policies_json="{}",
+            client_app_tags_json="[]",
             additional_quota_routing_policies_json="{}",
             limit_warmup_enabled=False,
             limit_warmup_auto_enable_new_accounts=True,
@@ -157,6 +158,7 @@ class SettingsRepository:
         sticky_reallocation_primary_budget_threshold_pct: float | None = None,
         sticky_reallocation_secondary_budget_threshold_pct: float | None = None,
         model_plan_routing_policies_json: str | None = None,
+        client_app_tags_json: str | None = None,
         additional_quota_routing_policies_json: str | None = None,
         warmup_model: str | None = None,
         import_without_overwrite: bool | None = None,
@@ -319,6 +321,8 @@ class SettingsRepository:
             )
         if model_plan_routing_policies_json is not None:
             settings.model_plan_routing_policies_json = model_plan_routing_policies_json
+        if client_app_tags_json is not None:
+            settings.client_app_tags_json = client_app_tags_json
         if additional_quota_routing_policies_json is not None:
             settings.additional_quota_routing_policies_json = additional_quota_routing_policies_json
         if warmup_model is not None:

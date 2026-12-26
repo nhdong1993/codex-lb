@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.core.audit.service import AuditService
+from app.core.auth.dashboard_access import DashboardPermission, DashboardPrincipal
 from app.core.auth.dependencies import (
     require_dashboard_write_access,
     set_dashboard_error_format,
@@ -150,7 +151,7 @@ def _clears_dashboard_value(payload: DashboardSettingsUpdateRequest, name: str) 
 # end C2-2 routing/overload
 
 
-def _dashboard_settings_response(settings) -> DashboardSettingsResponse:
+def _dashboard_settings_response(settings, principal: DashboardPrincipal) -> DashboardSettingsResponse:
     environment_settings = get_app_settings()
     additional_quota_policies = [
         AdditionalQuotaPolicy(
@@ -235,6 +236,7 @@ def _dashboard_settings_response(settings) -> DashboardSettingsResponse:
         sticky_reallocation_primary_budget_threshold_pct=settings.sticky_reallocation_primary_budget_threshold_pct,
         sticky_reallocation_secondary_budget_threshold_pct=settings.sticky_reallocation_secondary_budget_threshold_pct,
         model_plan_routing_policies=settings.model_plan_routing_policies,
+        client_app_tags=(settings.client_app_tags or []) if principal.can(DashboardPermission.WRITE) else None,
         additional_quota_routing_policies=settings.additional_quota_routing_policies,
         additional_quota_policies=additional_quota_policies,
         warmup_model=settings.warmup_model,
@@ -284,10 +286,11 @@ def _dashboard_settings_response(settings) -> DashboardSettingsResponse:
 
 @router.get("", response_model=DashboardSettingsResponse)
 async def get_settings(
+    principal: DashboardPrincipal = Depends(validate_dashboard_session),
     context: SettingsContext = Depends(get_settings_context),
 ) -> DashboardSettingsResponse:
     settings = await context.service.get_settings()
-    return _dashboard_settings_response(settings)
+    return _dashboard_settings_response(settings, principal)
 
 
 @router.get("/subscription-overflow/preflight", response_model=SubscriptionOverflowPreflightResponse)
@@ -772,7 +775,7 @@ def _timeout_field(payload: DashboardSettingsUpdateRequest, name: str) -> tuple[
 async def update_settings(
     request: Request,
     payload: DashboardSettingsUpdateRequest = Body(...),
-    _write_access=Depends(require_dashboard_write_access),
+    principal: DashboardPrincipal = Depends(require_dashboard_write_access),
     context: SettingsContext = Depends(get_settings_context),
 ) -> DashboardSettingsResponse:
     current = await context.service.get_settings()
@@ -1041,6 +1044,7 @@ async def update_settings(
                     if payload.model_plan_routing_policies is not None
                     else current.model_plan_routing_policies
                 ),
+                client_app_tags=payload.client_app_tags,
                 additional_quota_routing_policies=(
                     payload.additional_quota_routing_policies
                     if payload.additional_quota_routing_policies is not None
@@ -1234,6 +1238,7 @@ async def update_settings(
             "sticky_reallocation_primary_budget_threshold_pct",
             "sticky_reallocation_secondary_budget_threshold_pct",
             "model_plan_routing_policies",
+            "client_app_tags",
             "additional_quota_routing_policies",
             "warmup_model",
             "import_without_overwrite",
@@ -1312,4 +1317,4 @@ async def update_settings(
         actor_ip=request.client.host if request.client else None,
         details={"changed_fields": changed_fields},
     )
-    return _dashboard_settings_response(updated)
+    return _dashboard_settings_response(updated, principal)
