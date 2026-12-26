@@ -86,8 +86,8 @@ describe("subscription model-plan routing settings flow", () => {
     expect(requests[2]).toMatchObject({
       expectedVersion: 9,
       stickyThreadsEnabled: true,
-      modelPlanRoutingPolicies: { "gpt-6-luna": ["free", "plus"] },
     });
+    expect(requests[2]).not.toHaveProperty("modelPlanRoutingPolicies");
     expect(screen.getByText("free, plus")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Remove plans for gpt-6-luna" }));

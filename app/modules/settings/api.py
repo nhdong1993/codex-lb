@@ -1039,17 +1039,10 @@ async def update_settings(
                     if payload.sticky_reallocation_secondary_budget_threshold_pct is not None
                     else current.sticky_reallocation_secondary_budget_threshold_pct
                 ),
-                model_plan_routing_policies=(
-                    payload.model_plan_routing_policies
-                    if payload.model_plan_routing_policies is not None
-                    else current.model_plan_routing_policies
-                ),
+                # None keeps the stored text: ``current`` holds only its readable entries.
+                model_plan_routing_policies=payload.model_plan_routing_policies,
                 client_app_tags=payload.client_app_tags,
-                additional_quota_routing_policies=(
-                    payload.additional_quota_routing_policies
-                    if payload.additional_quota_routing_policies is not None
-                    else current.additional_quota_routing_policies
-                ),
+                additional_quota_routing_policies=payload.additional_quota_routing_policies,
                 warmup_model=(payload.warmup_model if payload.warmup_model is not None else current.warmup_model),
                 import_without_overwrite=(
                     payload.import_without_overwrite

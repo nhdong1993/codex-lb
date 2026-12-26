@@ -31,8 +31,8 @@ export function buildSettingsUpdateRequest(
     stickyReallocationBudgetThresholdPct: settings.stickyReallocationBudgetThresholdPct,
     stickyReallocationPrimaryBudgetThresholdPct: settings.stickyReallocationPrimaryBudgetThresholdPct,
     stickyReallocationSecondaryBudgetThresholdPct: settings.stickyReallocationSecondaryBudgetThresholdPct,
-    modelPlanRoutingPolicies: settings.modelPlanRoutingPolicies,
-    additionalQuotaRoutingPolicies: settings.additionalQuotaRoutingPolicies ?? {},
+    // modelPlanRoutingPolicies and additionalQuotaRoutingPolicies are sent only
+    // through `patch`: the loaded maps lack stored entries the backend cannot read.
     importWithoutOverwrite: settings.importWithoutOverwrite,
     totpRequiredOnLogin: settings.totpRequiredOnLogin,
     apiKeyAuthEnabled: settings.apiKeyAuthEnabled,

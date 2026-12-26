@@ -121,3 +121,46 @@ async def test_model_plan_settings_invalid_stored_mapping_is_readable_and_repair
         assert row is not None
         assert row.model_plan_routing_policies_json == "{}"
     assert (await model_admission.routing_policy_snapshot())[1] == {}
+
+
+@pytest.mark.parametrize("partial", [{"prohibitFastMode": True}, {"modelPlanRoutingPolicies": None}])
+async def test_unrelated_settings_save_keeps_unreadable_model_plan_mapping(async_client, partial):
+    stored = '{"gpt-6-luna": ["free"], "bad": ["nope"]}'
+    async with SessionLocal() as session:
+        await session.execute(update(DashboardSettings).values(model_plan_routing_policies_json=stored))
+        await session.commit()
+    await get_settings_cache().invalidate()
+
+    saved = await async_client.put("/api/settings", json=partial)
+    assert saved.status_code == 200, saved.text
+    async with SessionLocal() as session:
+        row = await session.get(DashboardSettings, 1)
+        assert row is not None
+        assert row.model_plan_routing_policies_json == stored
+    with pytest.raises(ProxyResponseError):
+        await model_admission.routing_policy_snapshot()
+
+    readable = {"gpt-6-luna": ["free"]}
+    assert saved.json()["modelPlanRoutingPolicies"] == readable
+    repaired = await async_client.put("/api/settings", json={"modelPlanRoutingPolicies": readable})
+    assert repaired.status_code == 200, repaired.text
+    assert (await model_admission.routing_policy_snapshot())[1] == readable
+
+
+async def test_unrelated_settings_save_keeps_unreadable_additional_quota_policies(async_client):
+    stored = '{"codex_spark": "preserve", "bad": "nope"}'
+    async with SessionLocal() as session:
+        await session.execute(update(DashboardSettings).values(additional_quota_routing_policies_json=stored))
+        await session.commit()
+    await get_settings_cache().invalidate()
+
+    for payload, expected in (
+        ({"prohibitFastMode": True}, stored),
+        ({"additionalQuotaRoutingPolicies": {"codex_spark": "normal"}}, '{"codex_spark":"normal"}'),
+    ):
+        saved = await async_client.put("/api/settings", json=payload)
+        assert saved.status_code == 200, saved.text
+        async with SessionLocal() as session:
+            row = await session.get(DashboardSettings, 1)
+            assert row is not None
+            assert row.additional_quota_routing_policies_json == expected

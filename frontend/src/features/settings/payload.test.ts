@@ -5,15 +5,19 @@ import { DashboardSettingsSchema } from "@/features/settings/schemas";
 import { createDashboardSettings } from "@/test/mocks/factories";
 
 describe("buildSettingsUpdateRequest", () => {
-  it("preserves model plan policies on unrelated settings saves and supports explicit clears", () => {
+  it("omits routing policy maps on unrelated settings saves and sends explicit edits and clears", () => {
     const policies = { "gpt-5.6-terra": ["free"], "gpt-5.6-luna": ["free"], "gpt-6-luna": ["free"] } as const;
     const settings = DashboardSettingsSchema.parse({
       ...createDashboardSettings(),
       modelPlanRoutingPolicies: policies,
+      additionalQuotaRoutingPolicies: { codex_spark: "preserve" },
     });
-    expect(buildSettingsUpdateRequest(settings, { apiKeyAuthEnabled: false }).modelPlanRoutingPolicies).toEqual(
-      policies,
-    );
+    const unrelated = buildSettingsUpdateRequest(settings, { apiKeyAuthEnabled: false });
+    expect(unrelated).not.toHaveProperty("modelPlanRoutingPolicies");
+    expect(unrelated).not.toHaveProperty("additionalQuotaRoutingPolicies");
+    expect(
+      buildSettingsUpdateRequest(settings, { additionalQuotaRoutingPolicies: {} }).additionalQuotaRoutingPolicies,
+    ).toEqual({});
     expect(buildSettingsUpdateRequest(settings, { modelPlanRoutingPolicies: {} }).modelPlanRoutingPolicies).toEqual({});
     expect(
       buildSettingsUpdateRequest(settings, { modelPlanRoutingPolicies: null }).modelPlanRoutingPolicies,

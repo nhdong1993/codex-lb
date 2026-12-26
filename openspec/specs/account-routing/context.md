@@ -236,11 +236,12 @@ adding a catalog entitlement does not automatically add a configurable plan.
 - An invalid stored mapping (manual SQL edit, or a saved plan that is no
   longer recognized) keeps native routing failing closed, but settings stay
   readable: `GET /api/settings` shows only the still-valid entries and logs a
-  warning. Every settings save writes the mapping it carries, and an omitted
-  field carries that displayed mapping, so a PUT of `{}` or a corrected mapping
-  repairs the stored value. For example, stored
+  warning. A save that omits the field keeps the stored text, so only an
+  update that carries it repairs the stored value: either a corrected mapping or
+  `{"modelPlanRoutingPolicies": {}}`. For example, stored
   `{"gpt-6-luna": ["free"], "retired-model": ["retired-plan"]}` reads as
-  `{"gpt-6-luna": ["free"]}` while native requests return 503 until a save.
+  `{"gpt-6-luna": ["free"]}` while native requests fail with
+  `upstream_unavailable` until the mapping itself is saved; saving another setting does not lift the block.
 - The final direct-send recheck applies only to configured models and reads
   only the persisted account plan. Unconfigured models dispatch as before;
   plan-check rejections recorded by concurrent requests stay selection-time

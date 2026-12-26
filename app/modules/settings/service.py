@@ -171,10 +171,10 @@ class DashboardSettingsUpdateData:
     sticky_reallocation_budget_threshold_pct: float
     sticky_reallocation_primary_budget_threshold_pct: float
     sticky_reallocation_secondary_budget_threshold_pct: float
-    model_plan_routing_policies: ModelPlanPolicies
     # None keeps the stored value, even one this version cannot read.
+    model_plan_routing_policies: ModelPlanPolicies | None
     client_app_tags: list[ClientAppTag] | None
-    additional_quota_routing_policies: dict[str, str]
+    additional_quota_routing_policies: dict[str, str] | None
     warmup_model: str
     import_without_overwrite: bool
     totp_required_on_login: bool
@@ -298,14 +298,20 @@ class SettingsService:
             sticky_reallocation_budget_threshold_pct=payload.sticky_reallocation_budget_threshold_pct,
             sticky_reallocation_primary_budget_threshold_pct=payload.sticky_reallocation_primary_budget_threshold_pct,
             sticky_reallocation_secondary_budget_threshold_pct=payload.sticky_reallocation_secondary_budget_threshold_pct,
-            model_plan_routing_policies_json=json.dumps(payload.model_plan_routing_policies, sort_keys=True),
+            model_plan_routing_policies_json=(
+                json.dumps(payload.model_plan_routing_policies, sort_keys=True)
+                if payload.model_plan_routing_policies is not None
+                else None
+            ),
             client_app_tags_json=(
                 json.dumps([tag.model_dump() for tag in payload.client_app_tags])
                 if payload.client_app_tags is not None
                 else None
             ),
-            additional_quota_routing_policies_json=_dump_additional_quota_routing_policies(
-                payload.additional_quota_routing_policies
+            additional_quota_routing_policies_json=(
+                _dump_additional_quota_routing_policies(payload.additional_quota_routing_policies)
+                if payload.additional_quota_routing_policies is not None
+                else None
             ),
             warmup_model=payload.warmup_model,
             import_without_overwrite=payload.import_without_overwrite,
