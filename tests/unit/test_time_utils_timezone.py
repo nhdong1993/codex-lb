@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -36,3 +38,12 @@ def test_rolling_windows_ignore_timezone(window, minutes) -> None:
     expected = now - timedelta(minutes=minutes)
     assert api_key_usage_since(window, now, None) == expected
     assert api_key_usage_since(window, now, "Asia/Ho_Chi_Minh") == expected
+
+
+# Chrome reports Vietnam as "Asia/Saigon"; Debian 13 ships such names only in tzdata-legacy, and without it Today
+# silently starts at UTC midnight.
+def test_runtime_image_installs_legacy_timezone_names() -> None:
+    lines = (Path(__file__).resolve().parents[2] / "Dockerfile").read_text(encoding="utf-8").splitlines()
+    active = "\n".join(line for line in lines if not line.lstrip().startswith("#")).replace("\\\n", " ")
+    runtime = active.rsplit(" AS runtime", maxsplit=1)[1]
+    assert re.search(r"apt-get install (?![^&\n]*--only-upgrade)[^&#\n]*\stzdata-legacy\s", runtime)
