@@ -51,9 +51,31 @@ function createModelSource(overrides: Partial<ModelSource> = {}): ModelSource {
 
 const DEFAULT_MODEL = "Qwen/Qwen3.6-27B-FP8";
 
-async function chooseReasoning(user: ReturnType<typeof userEvent.setup>, model: string, state: "Auto" | "On" | "Off") {
-  await user.click(screen.getByRole("combobox", { name: `Reasoning on ${model}` }));
-  await user.click(await screen.findByRole("option", { name: state }));
+type User = ReturnType<typeof userEvent.setup>;
+
+function reasoningSummary(model: string) {
+  return screen.getByRole("button", { name: (name) => name.startsWith(`Edit reasoning on ${model}: `) });
+}
+
+function expectReasoning(model: string, summary: string) {
+  expect(reasoningSummary(model)).toHaveAccessibleName(`Edit reasoning on ${model}: ${summary}`);
+  // The visible label and count are separate elements, spaced by CSS.
+  expect(reasoningSummary(model).textContent).toBe(summary.replace(" · ", "· "));
+}
+
+// The open editor hides the rest of the dialog, so each edit closes it again.
+async function editReasoning(user: User, model: string, edit: () => unknown) {
+  await user.click(reasoningSummary(model));
+  await edit();
+  await user.keyboard("{Escape}");
+  expect(reasoningSummary(model)).toHaveFocus();
+}
+
+async function chooseReasoning(user: User, model: string, state: "Auto" | "On" | "Off") {
+  await editReasoning(user, model, async () => {
+    await user.click(screen.getByRole("combobox", { name: `Reasoning on ${model}` }));
+    await user.click(await screen.findByRole("option", { name: state }));
+  });
 }
 
 describe("ModelSourceEditDialog", () => {
@@ -289,7 +311,7 @@ describe("ModelSourceEditDialog", () => {
       />,
     );
 
-    expect(screen.getByRole("combobox", { name: `Reasoning on ${DEFAULT_MODEL}` })).toHaveTextContent("Auto");
+    expectReasoning(DEFAULT_MODEL, "Auto");
     await chooseReasoning(user, DEFAULT_MODEL, "On");
     await user.click(screen.getByRole("button", { name: "Save" }));
 
@@ -306,7 +328,8 @@ describe("ModelSourceEditDialog", () => {
     });
   });
 
-  it("prefills the reasoning row from raw metadata", () => {
+  it("prefills the reasoning row from raw metadata", async () => {
+    const user = userEvent.setup();
     const source = createModelSource();
     source.models[0].rawMetadataJson = JSON.stringify({
       supports_reasoning: true,
@@ -328,6 +351,8 @@ describe("ModelSourceEditDialog", () => {
       />,
     );
 
+    expectReasoning(DEFAULT_MODEL, "provider-specific · 3");
+    await user.click(reasoningSummary(DEFAULT_MODEL));
     expect(screen.getByRole("combobox", { name: `Reasoning on ${DEFAULT_MODEL}` })).toHaveTextContent("On");
     expect(screen.getByLabelText(`Supported reasoning efforts on ${DEFAULT_MODEL}`)).toHaveValue(
       "none, provider-specific, ultra",
@@ -357,9 +382,11 @@ describe("ModelSourceEditDialog", () => {
       />,
     );
 
-    const reasoningEfforts = screen.getByLabelText(`Supported reasoning efforts on ${DEFAULT_MODEL}`);
-    await user.clear(reasoningEfforts);
-    await user.type(reasoningEfforts, "none, custom-tier");
+    await editReasoning(user, DEFAULT_MODEL, async () => {
+      const reasoningEfforts = screen.getByLabelText(`Supported reasoning efforts on ${DEFAULT_MODEL}`);
+      await user.clear(reasoningEfforts);
+      await user.type(reasoningEfforts, "none, custom-tier");
+    });
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => {
@@ -421,7 +448,7 @@ describe("ModelSourceEditDialog", () => {
         onSubmit={vi.fn().mockResolvedValue(undefined)}
       />,
     );
-    expect(screen.getByRole("combobox", { name: `Reasoning on ${DEFAULT_MODEL}` })).toHaveTextContent("Auto");
+    expectReasoning(DEFAULT_MODEL, "Auto");
     expect(screen.queryByText("Explicitly disabled (does not inherit)")).not.toBeInTheDocument();
     unmount();
 
@@ -439,7 +466,7 @@ describe("ModelSourceEditDialog", () => {
         onSubmit={vi.fn().mockResolvedValue(undefined)}
       />,
     );
-    expect(screen.getByRole("combobox", { name: `Reasoning on ${DEFAULT_MODEL}` })).toHaveTextContent("Off");
+    expectReasoning(DEFAULT_MODEL, "Off");
     expect(screen.getByRole("checkbox", { name: "Web search" })).not.toBeChecked();
     expect(screen.getAllByText("Explicitly disabled (does not inherit)")).toHaveLength(1);
   });
@@ -469,7 +496,7 @@ describe("ModelSourceEditDialog", () => {
   });
 });
 
-async function submitAndGetPayload(onSubmit: ReturnType<typeof vi.fn>, user: ReturnType<typeof userEvent.setup>) {
+async function submitAndGetPayload(onSubmit: ReturnType<typeof vi.fn>, user: User) {
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
   return onSubmit.mock.calls[0][1];
@@ -708,7 +735,7 @@ describe("ModelSourceEditDialog tool forwarding", () => {
     renderWithProviders(
       <ModelSourceEditDialog open busy={false} source={reopenedSource} onOpenChange={vi.fn()} onSubmit={vi.fn()} />,
     );
-    expect(screen.getByRole("combobox", { name: `Reasoning on ${DEFAULT_MODEL}` })).toHaveTextContent("Auto");
+    expectReasoning(DEFAULT_MODEL, "Auto");
     expect(screen.queryByRole("button", { name: "Reset Web search to Auto" })).not.toBeInTheDocument();
     expect(screen.queryByText("Explicitly disabled (does not inherit)")).not.toBeInTheDocument();
   });
@@ -1028,23 +1055,37 @@ describe("ModelSourceEditDialog per-model reasoning", () => {
   const defaultEffort = (model: string) =>
     screen.getByRole("combobox", { name: `Default reasoning effort on ${model}` });
 
-  async function paste(user: ReturnType<typeof userEvent.setup>, text: string) {
+  async function paste(user: User, text: string) {
     await user.click(screen.getByRole("button", { name: "Paste list" }));
     await user.type(screen.getByRole("textbox", { name: /One entry per line/ }), text);
     await user.click(screen.getByRole("button", { name: "Add to list" }));
   }
 
-  it("shows each model's own efforts and default", () => {
-    mixed();
-    expect(efforts("a")).toHaveValue("low, MAX");
-    expect(defaultEffort("a")).toHaveTextContent("MAX");
-    expect(efforts("b")).toHaveValue("none, high");
-    expect(defaultEffort("b")).toHaveTextContent("none");
+  it("summarizes each model on its row and shows its own efforts on demand", async () => {
+    const { user } = mixed();
+    expectReasoning("a", "MAX · 2");
+    expect(reasoningSummary("a")).toHaveAttribute("title", "low, MAX");
+    expectReasoning("b", "none · 2");
+    expect(screen.queryByLabelText(/Supported reasoning efforts on/)).not.toBeInTheDocument();
+    await editReasoning(user, "a", () => {
+      expect(efforts("a")).toHaveValue("low, MAX");
+      expect(defaultEffort("a")).toHaveTextContent("MAX");
+    });
+    await editReasoning(user, "b", () => expect(efforts("b")).toHaveValue("none, high"));
+  });
+
+  it("keeps inactive efforts out of the summary and restores them with On", async () => {
+    const { user } = mixed();
+    await chooseReasoning(user, "a", "Off");
+    expectReasoning("a", "Off");
+    expect(reasoningSummary("a")).not.toHaveAttribute("title");
+    await chooseReasoning(user, "a", "On");
+    expectReasoning("a", "MAX · 2");
   });
 
   it("changes only the edited model and keeps retained level descriptions", async () => {
     const { user, onSubmit } = mixed();
-    await user.type(efforts("a"), ", ultra");
+    await editReasoning(user, "a", () => user.type(efforts("a"), ", ultra"));
     const { models } = await submitAndGetPayload(onSubmit, user);
     expect(JSON.parse(models[0].rawMetadataJson)).toEqual({
       supports_reasoning: true,
@@ -1063,11 +1104,15 @@ describe("ModelSourceEditDialog per-model reasoning", () => {
       { model: "no-levels", rawMetadataJson: '{"supports_reasoning":true}' },
       { model: "no-default", rawMetadataJson: '{"supports_reasoning":true,"supported_reasoning_levels":["low","high"]}' },
     ]);
-    expect(efforts("no-levels")).toHaveValue("");
-    expect(defaultEffort("no-default")).toHaveTextContent(/^$/);
-
-    await user.click(defaultEffort("no-default"));
-    await user.click(await screen.findByRole("option", { name: "low" }));
+    expectReasoning("no-levels", "On");
+    await editReasoning(user, "no-levels", () => expect(efforts("no-levels")).toHaveValue(""));
+    expectReasoning("no-default", "On · 2");
+    await editReasoning(user, "no-default", async () => {
+      expect(defaultEffort("no-default")).toHaveTextContent(/^$/);
+      await user.click(defaultEffort("no-default"));
+      await user.click(await screen.findByRole("option", { name: "low" }));
+    });
+    expectReasoning("no-default", "low · 2");
     const { models } = await submitAndGetPayload(onSubmit, user);
     expect(JSON.parse(models[0].rawMetadataJson)).toEqual({ supports_reasoning: true });
     expect(JSON.parse(models[1].rawMetadataJson).default_reasoning_level).toBe("low");
@@ -1078,9 +1123,11 @@ describe("ModelSourceEditDialog per-model reasoning", () => {
     ["cleared and retyped text", "{Control>}a{/Control}{Backspace}low, MAX"],
   ])("sends no model rows after %s", async (_case, keys) => {
     const { user, onSubmit } = mixed();
-    await user.click(efforts("a"));
-    await user.keyboard(keys);
-    expect(efforts("a")).toHaveValue("low, MAX");
+    await editReasoning(user, "a", async () => {
+      await user.click(efforts("a"));
+      await user.keyboard(keys);
+      expect(efforts("a")).toHaveValue("low, MAX");
+    });
     expect((await submitAndGetPayload(onSubmit, user)).models).toBeUndefined();
   });
 
@@ -1095,11 +1142,11 @@ describe("ModelSourceEditDialog per-model reasoning", () => {
     ["still listed", async () => {}],
     [
       "removed",
-      async (user: ReturnType<typeof userEvent.setup>) => user.click(screen.getByRole("button", { name: "Remove a" })),
+      async (user: User) => user.click(screen.getByRole("button", { name: "Remove a" })),
     ],
     [
       "renamed",
-      async (user: ReturnType<typeof userEvent.setup>) => user.type(screen.getByLabelText("Model ID 1"), "-renamed"),
+      async (user: User) => user.type(screen.getByLabelText("Model ID 1"), "-renamed"),
     ],
   ])("gives a pasted alias its target's reasoning when the target is %s", async (_case, prepare) => {
     const { user, onSubmit } = mixed();
@@ -1113,10 +1160,10 @@ describe("ModelSourceEditDialog per-model reasoning", () => {
   it("starts an added row with the reasoning all rows share, or Auto when they differ", async () => {
     const { user } = mixed();
     await user.click(screen.getByRole("button", { name: "Add model" }));
-    expect(screen.getByRole("combobox", { name: "Reasoning on #3" })).toHaveTextContent("Auto");
+    expectReasoning("#3", "Auto");
     await user.click(screen.getByRole("button", { name: "Remove #3" }));
     await user.click(screen.getByRole("button", { name: "Remove a" }));
     await user.click(screen.getByRole("button", { name: "Add model" }));
-    expect(efforts("#2")).toHaveValue("none, high");
+    expectReasoning("#2", "none · 2");
   });
 });

@@ -49,8 +49,10 @@ describe("ModelSourceCreateDialog", () => {
     await fillSource(user);
     await user.type(screen.getByLabelText("Model ID 1"), "vip/gpt-6.2-astra");
 
+    await user.click(screen.getByRole("button", { name: "Edit reasoning on vip/gpt-6.2-astra: Auto" }));
     await user.click(screen.getByRole("combobox", { name: "Reasoning on vip/gpt-6.2-astra" }));
     await user.click(await screen.findByRole("option", { name: "Off" }));
+    await user.keyboard("{Escape}");
 
     const webSearch = screen.getByRole("checkbox", { name: "Web search" });
     await user.click(webSearch);

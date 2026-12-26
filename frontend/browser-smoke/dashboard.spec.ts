@@ -641,21 +641,44 @@ test("the model source editor saves reasoning per model", async ({ page }) => {
   await acceptTelemetryConsentIfShown(page);
   const edit = page.getByRole("button", { name: "Edit smoke-reasoning model source" });
   const dialog = page.getByRole("dialog", { name: "Edit model source" });
-  const state = (model: string) => dialog.getByRole("combobox", { name: `Reasoning on ${model}`, exact: true });
-  const efforts = (model: string) => dialog.getByLabel(`Supported reasoning efforts on ${model}`);
+  const summary = (model: string, text: string) =>
+    dialog.getByRole("button", { name: `Edit reasoning on ${model}: ${text}`, exact: true });
+  // The controls open in a popover outside the dialog element.
+  const state = (model: string) => page.getByRole("combobox", { name: `Reasoning on ${model}`, exact: true });
+  const efforts = (model: string) => page.getByLabel(`Supported reasoning efforts on ${model}`);
+  // One 36px control plus the row's 12px padding, whatever its reasoning.
+  const expectOneLine = async (row: ReturnType<typeof summary>) =>
+    expect(await row.evaluate((button) => button.parentElement?.clientHeight)).toBe(48);
   await edit.click();
+  await expectOneLine(summary("relay/a", "max · 2"));
+  await expectOneLine(summary("relay/c", "Auto"));
+  await expect(page.getByLabel(/(Supported reasoning efforts|Default reasoning effort) on/)).toHaveCount(0);
+  await summary("relay/a", "max · 2").click();
   // Mistyping and restoring the list must keep the default in a real browser too.
   await efforts("relay/a").fill("low, maxx");
   await efforts("relay/a").fill("low, max, ultra");
+  // Enter must not save the form behind the popover.
+  await efforts("relay/a").press("Enter");
+  await expect(efforts("relay/a")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(efforts("relay/a")).toBeHidden();
+  await expect(summary("relay/a", "max · 3")).toBeFocused();
+
+  await summary("relay/c", "Auto").click();
   await state("relay/c").click();
   await page.getByRole("option", { name: "Off", exact: true }).click();
+  // Until its closing animation ends, the option list still takes Escape.
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(summary("relay/c", "Off")).toBeFocused();
+  await expectOneLine(summary("relay/c", "Off"));
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(dialog).toBeHidden();
 
   await edit.click();
-  await expect(efforts("relay/a")).toHaveValue("low, max, ultra");
-  await expect(efforts("relay/b")).toHaveValue("none, high");
-  await expect(state("relay/c")).toHaveText("Off");
+  await expect(summary("relay/a", "max · 3")).toBeVisible();
+  await expect(summary("relay/b", "high · 2")).toBeVisible();
+  await expect(summary("relay/c", "Off")).toBeVisible();
 
   const listed = (await (await page.request.get("/api/model-sources/")).json()) as {
     sources: { id: string; models: { model: string; rawMetadataJson: string }[] }[];

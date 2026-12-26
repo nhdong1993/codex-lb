@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { FormControl, FormField, FormItem, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -22,14 +23,14 @@ import {
 
 const FILTER_MIN_ROWS = 6;
 // Fixed switch/button columns keep the header aligned with every row.
-const ROW_GRID = "grid grid-cols-[2.25rem_minmax(0,1fr)_minmax(0,1fr)_5rem_3.75rem_3.75rem_2rem] gap-2";
+const ROW_GRID = "grid grid-cols-[2.25rem_minmax(0,1fr)_minmax(0,1fr)_6rem_3.75rem_3.75rem_2rem] gap-2";
 const BULK_INPUT_ID = "model-source-bulk-models";
 
-const REASONING_STATES = [
-  ["auto", "modelSources.models.reasoningAuto"] as const,
-  ["on", "modelSources.models.reasoningOn"] as const,
-  ["off", "modelSources.models.reasoningOff"] as const,
-];
+const REASONING_STATES = {
+  auto: "modelSources.models.reasoningAuto",
+  on: "modelSources.models.reasoningOn",
+  off: "modelSources.models.reasoningOff",
+} as const;
 
 type ModelRowsEditorProps = {
   control: Control<ModelSourceFormValues>;
@@ -128,133 +129,99 @@ export function ModelRowsEditor({ control }: ModelRowsEditorProps) {
             {visibleRows.map(({ field, index }) => {
               const rowLabel = rows[index]?.model.trim() || `#${index + 1}`;
               return (
-                <div key={field.id} className="space-y-1.5 px-2 py-1.5">
-                  <div className={`${ROW_GRID} items-start`}>
-                    <FormField
-                      control={control}
-                      name={`models.${index}.isEnabled`}
-                      render={({ field: enabledField }) => (
-                        <Switch
-                          className="mt-2.5"
-                          checked={enabledField.value}
-                          onCheckedChange={enabledField.onChange}
-                          aria-label={t("modelSources.models.enableAria", { model: rowLabel })}
-                        />
-                      )}
-                    />
-                    <FormField
-                      control={control}
-                      name={`models.${index}.model`}
-                      render={({ field: modelField }) => (
-                        <FormItem className="gap-1">
-                          <FormControl>
-                            <Input
-                              {...modelField}
-                              aria-label={t("modelSources.models.modelIdAria", { index: index + 1 })}
-                              placeholder="provider/model"
-                              autoComplete="off"
-                            />
-                          </FormControl>
-                          <FormMessage className="text-xs" />
-                        </FormItem>
-                      )}
-                    />
-                    <FormField
-                      control={control}
-                      name={`models.${index}.upstreamModel`}
-                      render={({ field: upstreamField }) => (
-                        <FormItem className="gap-1">
-                          <FormControl>
-                            <Input
-                              {...upstreamField}
-                              aria-label={t("modelSources.models.upstreamAria", { index: index + 1 })}
-                              placeholder={t("modelSources.models.upstreamPlaceholder")}
-                              autoComplete="off"
-                            />
-                          </FormControl>
-                          <FormMessage className="text-xs" />
-                        </FormItem>
-                      )}
-                    />
-                    <FormField
-                      control={control}
-                      name={`models.${index}.reasoning`}
-                      render={({ field: reasoningField }) => (
-                        <Select
-                          value={reasoningField.value.state}
-                          onValueChange={(state: RowReasoning["state"]) =>
-                            reasoningField.onChange(
-                              state === "on" && !parseReasoningEffortsInput(reasoningField.value.effortsInput).length
-                                ? { state, effortsInput: "low, medium, high", defaultEffort: "medium" }
-                                : { ...reasoningField.value, state },
-                            )
-                          }
-                        >
-                          <SelectTrigger
-                            className="w-full px-2"
-                            aria-label={t("modelSources.models.reasoningAria", { model: rowLabel })}
-                          >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {REASONING_STATES.map(([state, labelKey]) => (
-                              <SelectItem key={state} value={state}>
-                                {t(labelKey)}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      )}
-                    />
-                    <FormField
-                      control={control}
-                      name={`models.${index}.subagentsAllowed`}
-                      render={({ field: subagentsField }) => (
-                        <Switch
-                          className="mt-2.5"
-                          checked={subagentsField.value}
-                          onCheckedChange={subagentsField.onChange}
-                          aria-label={t("modelSources.models.subagentsAria", { model: rowLabel })}
-                        />
-                      )}
-                    />
-                    <FormField
-                      control={control}
-                      name={`models.${index}.fastMode`}
-                      render={({ field: fastModeField }) => (
-                        <Switch
-                          className="mt-2.5"
-                          checked={fastModeField.value}
-                          onCheckedChange={fastModeField.onChange}
-                          aria-label={t("modelSources.models.fastModeAria", { model: rowLabel })}
-                        />
-                      )}
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      className="mt-0.5"
-                      disabled={fields.length === 1}
-                      onClick={() => remove(index)}
-                      aria-label={t("modelSources.models.removeAria", { model: rowLabel })}
-                    >
-                      <Trash2 />
-                    </Button>
-                  </div>
-                  {rows[index]?.reasoning.state === "on" ? (
-                    <FormField
-                      control={control}
-                      name={`models.${index}.reasoning`}
-                      render={({ field: reasoningField }) => (
-                        <ReasoningEffortFields
-                          model={rowLabel}
-                          value={reasoningField.value}
-                          onChange={reasoningField.onChange}
-                        />
-                      )}
-                    />
-                  ) : null}
+                <div key={field.id} className={`${ROW_GRID} items-start px-2 py-1.5`}>
+                  <FormField
+                    control={control}
+                    name={`models.${index}.isEnabled`}
+                    render={({ field: enabledField }) => (
+                      <Switch
+                        className="mt-2.5"
+                        checked={enabledField.value}
+                        onCheckedChange={enabledField.onChange}
+                        aria-label={t("modelSources.models.enableAria", { model: rowLabel })}
+                      />
+                    )}
+                  />
+                  <FormField
+                    control={control}
+                    name={`models.${index}.model`}
+                    render={({ field: modelField }) => (
+                      <FormItem className="gap-1">
+                        <FormControl>
+                          <Input
+                            {...modelField}
+                            aria-label={t("modelSources.models.modelIdAria", { index: index + 1 })}
+                            placeholder="provider/model"
+                            autoComplete="off"
+                          />
+                        </FormControl>
+                        <FormMessage className="text-xs" />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={control}
+                    name={`models.${index}.upstreamModel`}
+                    render={({ field: upstreamField }) => (
+                      <FormItem className="gap-1">
+                        <FormControl>
+                          <Input
+                            {...upstreamField}
+                            aria-label={t("modelSources.models.upstreamAria", { index: index + 1 })}
+                            placeholder={t("modelSources.models.upstreamPlaceholder")}
+                            autoComplete="off"
+                          />
+                        </FormControl>
+                        <FormMessage className="text-xs" />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={control}
+                    name={`models.${index}.reasoning`}
+                    render={({ field: reasoningField }) => (
+                      <ReasoningCell
+                        model={rowLabel}
+                        value={reasoningField.value}
+                        onChange={reasoningField.onChange}
+                      />
+                    )}
+                  />
+                  <FormField
+                    control={control}
+                    name={`models.${index}.subagentsAllowed`}
+                    render={({ field: subagentsField }) => (
+                      <Switch
+                        className="mt-2.5"
+                        checked={subagentsField.value}
+                        onCheckedChange={subagentsField.onChange}
+                        aria-label={t("modelSources.models.subagentsAria", { model: rowLabel })}
+                      />
+                    )}
+                  />
+                  <FormField
+                    control={control}
+                    name={`models.${index}.fastMode`}
+                    render={({ field: fastModeField }) => (
+                      <Switch
+                        className="mt-2.5"
+                        checked={fastModeField.value}
+                        onCheckedChange={fastModeField.onChange}
+                        aria-label={t("modelSources.models.fastModeAria", { model: rowLabel })}
+                      />
+                    )}
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="mt-0.5"
+                    disabled={fields.length === 1}
+                    onClick={() => remove(index)}
+                    aria-label={t("modelSources.models.removeAria", { model: rowLabel })}
+                  >
+                    <Trash2 />
+                  </Button>
                 </div>
               );
             })}
@@ -312,46 +279,97 @@ export function ModelRowsEditor({ control }: ModelRowsEditorProps) {
   );
 }
 
-type ReasoningEffortFieldsProps = {
+type ReasoningCellProps = {
   model: string;
   value: RowReasoning;
   onChange: (value: RowReasoning) => void;
 };
 
-function ReasoningEffortFields({ model, value, onChange }: ReasoningEffortFieldsProps) {
+// Summarizes the row's reasoning on one line; the controls open over the list.
+function ReasoningCell({ model, value, onChange }: ReasoningCellProps) {
   const { t } = useTranslation();
-  const efforts = parseReasoningEffortsInput(value.effortsInput);
+  const isOn = value.state === "on";
+  const efforts = isOn ? parseReasoningEffortsInput(value.effortsInput) : [];
+  const defaultEffort = findReasoningEffort(efforts, value.defaultEffort);
+  const label = defaultEffort ?? t(REASONING_STATES[value.state]);
+  const count = efforts.length > 0 ? `· ${efforts.length}` : "";
+
   return (
-    <div className="flex items-center gap-2 pr-10 pl-11">
-      <span className="shrink-0 text-xs text-muted-foreground">{t("modelSources.models.efforts")}</span>
-      <Input
-        className="min-w-0 flex-1"
-        aria-label={t("modelSources.models.effortsAria", { model })}
-        value={value.effortsInput}
-        onChange={(event) => onChange({ ...value, effortsInput: event.target.value })}
-        placeholder={t("modelSources.fields.reasoningEffortsPlaceholder")}
-        autoComplete="off"
-      />
-      <span className="shrink-0 text-xs text-muted-foreground">{t("modelSources.models.defaultEffort")}</span>
-      <Select
-        value={findReasoningEffort(efforts, value.defaultEffort) ?? ""}
-        onValueChange={(defaultEffort) => {
-          // Radix reports "" by itself when the list changes; that is not a choice.
-          if (defaultEffort) onChange({ ...value, defaultEffort });
-        }}
-        disabled={efforts.length === 0}
+    // Modal, so the popover scrolls inside the dialog and returns focus here.
+    <Popover modal>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          className="w-full gap-1 px-2 text-xs"
+          title={efforts.join(", ") || undefined}
+          aria-label={t("modelSources.models.reasoningEditAria", { model, summary: `${label} ${count}`.trim() })}
+        >
+          <span className="truncate">{label}</span>
+          {count ? <span className="shrink-0 text-muted-foreground">{count}</span> : null}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        collisionPadding={16}
+        aria-label={t("modelSources.models.reasoningAria", { model })}
+        className="grid max-h-(--radix-popover-content-available-height) w-md max-w-[calc(100vw-2rem)] grid-cols-[auto_minmax(0,1fr)] items-center gap-3 overflow-y-auto text-sm"
       >
-        <SelectTrigger className="w-36" aria-label={t("modelSources.models.defaultEffortAria", { model })}>
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {efforts.map((effort) => (
-            <SelectItem key={effort} value={effort}>
-              {effort}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
+        <span>{t("modelSources.capabilities.reasoning")}</span>
+        <Select
+          value={value.state}
+          onValueChange={(state: RowReasoning["state"]) =>
+            onChange(
+              state === "on" && !parseReasoningEffortsInput(value.effortsInput).length
+                ? { state, effortsInput: "low, medium, high", defaultEffort: "medium" }
+                : { ...value, state },
+            )
+          }
+        >
+          <SelectTrigger className="w-full" aria-label={t("modelSources.models.reasoningAria", { model })}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {Object.entries(REASONING_STATES).map(([state, labelKey]) => (
+              <SelectItem key={state} value={state}>
+                {t(labelKey)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {isOn ? (
+          <>
+            <span>{t("modelSources.models.efforts")}</span>
+            <Input
+              aria-label={t("modelSources.models.effortsAria", { model })}
+              value={value.effortsInput}
+              onChange={(event) => onChange({ ...value, effortsInput: event.target.value })}
+              placeholder={t("modelSources.fields.reasoningEffortsPlaceholder")}
+              autoComplete="off"
+            />
+            <span>{t("modelSources.models.defaultEffort")}</span>
+            <Select
+              value={defaultEffort ?? ""}
+              onValueChange={(effort) => {
+                // Radix reports "" by itself when the list changes; that is not a choice.
+                if (effort) onChange({ ...value, defaultEffort: effort });
+              }}
+              disabled={efforts.length === 0}
+            >
+              <SelectTrigger className="w-full" aria-label={t("modelSources.models.defaultEffortAria", { model })}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {efforts.map((effort) => (
+                  <SelectItem key={effort} value={effort}>
+                    {effort}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </>
+        ) : null}
+      </PopoverContent>
+    </Popover>
   );
 }

@@ -4292,6 +4292,12 @@ the create and edit dialogs MUST offer an Auto, On or Off reasoning choice and, 
 that model's supported-effort list and default effort. Each control's accessible name
 MUST identify its model. The model list MUST scroll inside a bounded frame.
 
+Each model MUST take one line, apart from validation messages. The line MUST summarize
+reasoning as Auto, Off, or, for On, the matching default effort and the number of
+listed efforts, leaving out what is not stored. Activating the summary MUST open that
+model's reasoning controls over the list; Escape MUST close them, return focus to the
+summary, and leave the dialog open. Edits apply to the form immediately.
+
 Auto MUST store no reasoning keys, so a matching registry model is inherited. Off MUST
 store `supports_reasoning: false`. On MUST store `supports_reasoning: true` with the
 listed efforts and default. Saving MUST change the reasoning metadata only of rows whose
@@ -4309,8 +4315,8 @@ when they differ.
 - **AND** its `supported_reasoning_levels` include values such as `none` or a
   provider-specific slug
 - **WHEN** the dashboard opens the model-source edit form
-- **THEN** that model's row MUST show those effort slugs without dropping or rewriting
-  them
+- **THEN** that model's reasoning controls MUST show those effort slugs without dropping
+  or rewriting them
 - **AND** saving the form MUST write the edited effort list back into that model's
   `supported_reasoning_levels`
 - **AND** a level that stays in the list MUST keep its stored `description`.
@@ -4320,7 +4326,8 @@ when they differ.
 - **GIVEN** a model source with model `a` declaring `low, high` and model `b`
   declaring `none, max`
 - **WHEN** the operator opens the edit form
-- **THEN** each row shows its own efforts and default
+- **THEN** each row summarizes its own default and effort count, and its reasoning
+  controls show its own efforts
 - **AND** changing the efforts of `a` and saving leaves the metadata of `b` unchanged
 
 #### Scenario: Normalize stale defaults during save
@@ -4357,7 +4364,8 @@ when they differ.
 - **GIVEN** a stored model with `supports_reasoning: true` and no
   `supported_reasoning_levels`, and another with levels but no default
 - **WHEN** the operator opens the edit form
-- **THEN** the first row's effort list is empty and the second row's default is blank
+- **THEN** the first row's summary is On and its effort list is empty
+- **AND** the second row's summary is On with the effort count, and its default is blank
 
 #### Scenario: Alias of a removed model keeps its reasoning
 
@@ -4365,6 +4373,13 @@ when they differ.
 - **WHEN** the operator removes model `a` and pastes `alias=a`
 - **THEN** the new row has the efforts and default stored on `a`
 - **AND** saving keeps the stored level descriptions
+
+#### Scenario: Inactive efforts stay out of the summary
+
+- **GIVEN** a model row that is On with efforts `low, max`
+- **WHEN** the operator switches it to Off
+- **THEN** its summary is Off and does not name the efforts
+- **AND** switching it back to On before saving restores `low, max`
 
 ### Requirement: Reset reconciliation preserves aggregate eligibility
 Targeted reset updates SHALL calculate dashboard aggregate capacity using the same usage-sample eligibility as the backend summary.

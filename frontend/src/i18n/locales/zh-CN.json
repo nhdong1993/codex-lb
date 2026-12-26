@@ -1912,6 +1912,7 @@
   "modelSources.models.reasoningOn": "开启",
   "modelSources.models.reasoningOff": "关闭",
   "modelSources.models.reasoningAria": "{{model}} 的推理",
+  "modelSources.models.reasoningEditAria": "编辑 {{model}} 的推理：{{summary}}",
   "modelSources.models.reasoningDescription": "推理设为自动时沿用匹配的注册表模型。开启后可填写该模型接受的推理级别标识并选择默认值。",
   "modelSources.models.efforts": "推理级别",
   "modelSources.models.effortsAria": "{{model}} 支持的推理级别",

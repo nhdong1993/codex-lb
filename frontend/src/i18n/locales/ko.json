@@ -1912,6 +1912,7 @@
   "modelSources.models.reasoningOn": "켜기",
   "modelSources.models.reasoningOff": "끄기",
   "modelSources.models.reasoningAria": "{{model}}의 추론",
+  "modelSources.models.reasoningEditAria": "{{model}}의 추론 편집: {{summary}}",
   "modelSources.models.reasoningDescription": "추론을 자동으로 두면 일치하는 레지스트리 모델을 따릅니다. 켜면 그 모델이 허용하는 추론 수준 슬러그를 적고 기본값을 고를 수 있습니다.",
   "modelSources.models.efforts": "추론 수준",
   "modelSources.models.effortsAria": "{{model}}에서 지원되는 추론 수준",

@@ -1912,6 +1912,7 @@
   "modelSources.models.reasoningOn": "On",
   "modelSources.models.reasoningOff": "Off",
   "modelSources.models.reasoningAria": "Reasoning on {{model}}",
+  "modelSources.models.reasoningEditAria": "Edit reasoning on {{model}}: {{summary}}",
   "modelSources.models.reasoningDescription": "Reasoning set to Auto follows a matching registry model. Turn it on to list the effort slugs that model accepts and choose its default.",
   "modelSources.models.efforts": "Efforts",
   "modelSources.models.effortsAria": "Supported reasoning efforts on {{model}}",
