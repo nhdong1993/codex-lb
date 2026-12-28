@@ -501,3 +501,198 @@ def test_declared_summaries_imply_the_chat_path_reasoning_opt_in() -> None:
     /v1/models, so declaring it alone must not leave the chat path stripping."""
     summaries_only = _reasoning_source(json.dumps({"supports_reasoning": True, "supports_reasoning_summaries": True}))
     assert source_model_supports_reasoning(summaries_only, "reasoning-model") is True
+
+
+@pytest.mark.parametrize(
+    ("raw_metadata", "expected_support", "expected_default"),
+    [
+        ({}, False, None),
+        ({"support_verbosity": True, "default_verbosity": "low"}, True, "low"),
+        ({"support_verbosity": True, "default_verbosity": " medium "}, True, "medium"),
+        ({"support_verbosity": True, "default_verbosity": "high"}, True, "high"),
+        # Codex parses default_verbosity as its low|medium|high enum; anything else
+        # would make the client reject the whole catalog.
+        ({"support_verbosity": True, "default_verbosity": "xhigh"}, True, None),
+        ({"support_verbosity": True, "default_verbosity": "HIGH"}, True, None),
+        ({"support_verbosity": True, "default_verbosity": None}, True, None),
+        ({"support_verbosity": True, "default_verbosity": "  "}, True, None),
+        ({"support_verbosity": True, "default_verbosity": 123}, True, None),
+        ({"support_verbosity": False, "default_verbosity": "low"}, False, None),
+        ({"default_verbosity": "low"}, False, None),
+        ({"support_verbosity": "true", "default_verbosity": "low"}, False, None),
+        ({"support_verbosity": 1, "default_verbosity": "low"}, False, None),
+        ({"prefer_websockets": True}, False, None),
+        ({"prefer_websockets": False}, False, None),
+        ({"prefer_websockets": "true"}, False, None),
+    ],
+)
+def test_source_model_catalog_verbosity_and_websocket_metadata(
+    raw_metadata: dict[str, object],
+    expected_support: bool,
+    expected_default: str | None,
+) -> None:
+    [model] = source_models_to_upstream_models([_overrides_source(raw_metadata)])
+
+    assert model.support_verbosity is expected_support
+    assert model.default_verbosity == expected_default
+    # Source models are served over HTTP only, so they never prefer websockets.
+    assert model.prefer_websockets is False
+
+
+def test_source_model_gpt62_metadata_preserved_end_to_end_in_codex_entry() -> None:
+    from app.modules.proxy.api import _to_codex_model_entry
+
+    gpt62_raw: dict[str, JsonValue] = {
+        "base_instructions": "You are Codex, an agent based on GPT-6.",
+        "model_messages": {
+            "instructions_template": "{{ base_instructions }}",
+            "multi_agent": {"version": "v2"},
+        },
+        "tool_mode": "code_mode_only",
+        "multi_agent_version": "v2",
+        "multi_agent_reasoning_effort": "xhigh",
+        "experimental_supported_tools": [
+            "request_user_input_async",
+            "send_message_to_user_async",
+            "clock",
+            "literature_search_query",
+            "multi_agent_v2_in_code_mode",
+        ],
+        "use_responses_lite": True,
+        "max_context_window": 872_000,
+        "auto_compact_token_limit": 244_800,
+        "supports_reasoning": True,
+        "supported_reasoning_levels": [
+            {"effort": "low", "description": "Fast responses with lighter reasoning"},
+            {"effort": "medium", "description": "Balances speed and reasoning depth"},
+            {"effort": "high", "description": "Greater reasoning depth"},
+            {"effort": "xhigh", "description": "Extra high reasoning depth"},
+            {"effort": "max", "description": "Maximum reasoning depth"},
+            {"effort": "ultra", "description": "Maximum reasoning with delegation"},
+        ],
+        "default_reasoning_level": "low",
+        "supports_reasoning_summaries": True,
+        "default_reasoning_summary": "none",
+        "support_verbosity": True,
+        "default_verbosity": "low",
+        "prefer_websockets": True,
+        "apply_patch_tool_type": "freeform",
+        "web_search_tool_type": "text_and_image",
+        "supports_search_tool": True,
+        "supports_image_detail_original": True,
+        "supports_reasoning_effort_updates": True,
+        "supports_reasoning_summary_parameter": True,
+        "comp_hash": "3000",
+        "truncation_policy": {"mode": "tokens", "limit": 10_000},
+        "node_repl_auto_review_required": True,
+    }
+    source = ModelSource(
+        id="src_gpt62",
+        name="GPT-6.2 Source",
+        kind=MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
+        base_url="http://127.0.0.1:8000/v1",
+        is_enabled=True,
+        supports_chat_completions=True,
+        supports_responses=True,
+        models=[
+            ModelSourceModel(
+                model="hole2/gpt-6.2-astra",
+                display_name="Hole2 · GPT-6.2-Astra",
+                context_window=272_000,
+                supports_streaming=True,
+                supports_tools=True,
+                supports_vision=True,
+                raw_metadata_json=json.dumps(gpt62_raw),
+                is_enabled=True,
+            )
+        ],
+    )
+
+    [upstream] = source_models_to_upstream_models([source])
+    assert upstream.base_instructions == gpt62_raw["base_instructions"]
+    assert upstream.context_window == 272_000
+    assert upstream.support_verbosity is True
+    assert upstream.default_verbosity == "low"
+    assert upstream.prefer_websockets is False
+    assert upstream.default_reasoning_level == "low"
+    assert upstream.supports_reasoning_summaries is True
+    assert [lvl.effort for lvl in upstream.supported_reasoning_levels] == [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra",
+    ]
+
+    entry = _to_codex_model_entry(upstream, context_window_overrides={})
+    dumped = entry.model_dump(mode="json")
+
+    assert dumped["slug"] == "hole2/gpt-6.2-astra"
+    assert dumped["display_name"] == "Hole2 · GPT-6.2-Astra"
+    assert dumped["base_instructions"] == gpt62_raw["base_instructions"]
+    assert dumped["model_messages"] == gpt62_raw["model_messages"]
+    assert dumped["tool_mode"] == "code_mode_only"
+    assert dumped["multi_agent_version"] == "v2"
+    assert dumped["multi_agent_reasoning_effort"] == "xhigh"
+    assert dumped["experimental_supported_tools"] == gpt62_raw["experimental_supported_tools"]
+    assert dumped["use_responses_lite"] is True
+    assert dumped["context_window"] == 272_000
+    assert dumped["max_context_window"] == 872_000
+    assert dumped["auto_compact_token_limit"] == 244_800
+    assert dumped["default_reasoning_level"] == "low"
+    assert dumped["supported_reasoning_levels"] == gpt62_raw["supported_reasoning_levels"]
+    assert dumped["supports_reasoning_summaries"] is True
+    assert dumped["default_reasoning_summary"] == "none"
+    assert dumped["support_verbosity"] is True
+    assert dumped["default_verbosity"] == "low"
+    assert dumped["prefer_websockets"] is False
+    assert dumped["apply_patch_tool_type"] == "freeform"
+    assert dumped["web_search_tool_type"] == "text_and_image"
+    assert dumped["supports_search_tool"] is True
+    assert dumped["supports_image_detail_original"] is True
+    assert dumped["supports_reasoning_effort_updates"] is True
+    assert dumped["supports_reasoning_summary_parameter"] is True
+    assert dumped["comp_hash"] == "3000"
+    assert dumped["truncation_policy"] == {"mode": "tokens", "limit": 10_000}
+    assert dumped["node_repl_auto_review_required"] is True
+
+
+def test_source_model_empty_metadata_keeps_backwards_compatible_codex_defaults() -> None:
+    from app.modules.proxy.api import _to_codex_model_entry
+
+    source = ModelSource(
+        id="src_empty",
+        name="Empty Metadata Source",
+        kind=MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
+        base_url="http://127.0.0.1:8000/v1",
+        is_enabled=True,
+        supports_chat_completions=True,
+        supports_responses=True,
+        models=[
+            ModelSourceModel(
+                model="plain-source-model",
+                supports_streaming=True,
+                supports_tools=True,
+                supports_vision=False,
+                is_enabled=True,
+                raw_metadata_json=None,
+            )
+        ],
+    )
+
+    [upstream] = source_models_to_upstream_models([source])
+    entry = _to_codex_model_entry(upstream, context_window_overrides={})
+    dumped = entry.model_dump(mode="json")
+
+    assert dumped["base_instructions"] == ""
+    assert dumped["support_verbosity"] is False
+    assert dumped["default_verbosity"] is None
+    assert dumped["prefer_websockets"] is False
+    assert dumped["experimental_supported_tools"] == []
+    assert dumped["use_responses_lite"] is False
+    assert dumped["context_window"] == DEFAULT_SOURCE_CONTEXT_WINDOW
+    assert dumped["max_context_window"] == DEFAULT_SOURCE_CONTEXT_WINDOW
+    assert dumped["default_reasoning_level"] is None
+    assert dumped["supported_reasoning_levels"] == []
+    assert dumped["supports_reasoning_summaries"] is False

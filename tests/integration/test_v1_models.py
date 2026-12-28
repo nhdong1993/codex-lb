@@ -772,6 +772,112 @@ async def test_codex_catalog_defaults_invalid_source_truncation_policy(
 
 
 @pytest.mark.asyncio
+async def test_codex_catalog_preserves_full_source_gpt62_metadata(async_client):
+    model = "external/gpt-6.2-astra"
+    metadata: dict[str, JsonValue] = {
+        "base_instructions": "You are Codex on GPT-6.2.",
+        "model_messages": {"instructions_template": "{{ base_instructions }}"},
+        "tool_mode": "code_mode_only",
+        "multi_agent_version": "v2",
+        "multi_agent_reasoning_effort": "xhigh",
+        "experimental_supported_tools": [
+            "request_user_input_async",
+            "send_message_to_user_async",
+            "clock",
+            "literature_search_query",
+            "multi_agent_v2_in_code_mode",
+        ],
+        "use_responses_lite": True,
+        "max_context_window": 872_000,
+        "auto_compact_token_limit": 244_800,
+        "supports_reasoning": True,
+        "supported_reasoning_levels": [
+            {"effort": "low", "description": "Fast responses"},
+            {"effort": "xhigh", "description": "Extra high"},
+        ],
+        "default_reasoning_level": "low",
+        "supports_reasoning_summaries": True,
+        "default_reasoning_summary": "none",
+        "support_verbosity": True,
+        "default_verbosity": "low",
+        "prefer_websockets": True,
+    }
+    await _create_model_source(
+        async_client,
+        name="codex-source-gpt62-full",
+        model=model,
+        supports_responses=True,
+        context_window=272_000,
+        raw_metadata_json=json.dumps(metadata),
+    )
+
+    response = await async_client.get("/backend-api/codex/models")
+
+    assert response.status_code == 200
+    payload = response.json()
+    entry = next(item for item in payload["models"] if item["slug"] == model)
+    assert entry["base_instructions"] == metadata["base_instructions"]
+    assert entry["model_messages"] == metadata["model_messages"]
+    assert entry["tool_mode"] == "code_mode_only"
+    assert entry["multi_agent_version"] == "v2"
+    assert entry["multi_agent_reasoning_effort"] == "xhigh"
+    assert entry["experimental_supported_tools"] == metadata["experimental_supported_tools"]
+    assert entry["use_responses_lite"] is True
+    assert entry["context_window"] == 272_000
+    assert entry["max_context_window"] == 872_000
+    assert entry["auto_compact_token_limit"] == 244_800
+    assert entry["default_reasoning_level"] == "low"
+    assert entry["supports_reasoning_summaries"] is True
+    assert entry["support_verbosity"] is True
+    assert entry["default_verbosity"] == "low"
+    assert entry["prefer_websockets"] is False
+
+    data_item = next(item for item in payload["data"] if item["id"] == model)
+    assert data_item["metadata"]["support_verbosity"] is True
+    assert data_item["metadata"]["default_verbosity"] == "low"
+    assert data_item["metadata"]["prefer_websockets"] is False
+
+
+@pytest.mark.asyncio
+async def test_source_model_catalogs_publish_only_codex_valid_verbosity_and_no_websocket_preference(async_client):
+    valid = "external/verbosity-valid"
+    invalid = "external/verbosity-invalid"
+    for name, model, default_verbosity in (
+        ("verbosity-valid", valid, "low"),
+        ("verbosity-invalid", invalid, "xhigh"),
+    ):
+        await _create_model_source(
+            async_client,
+            name=name,
+            model=model,
+            supports_responses=True,
+            raw_metadata_json=json.dumps(
+                {"support_verbosity": True, "default_verbosity": default_verbosity, "prefer_websockets": True}
+            ),
+        )
+    expected = {
+        valid: {"support_verbosity": True, "default_verbosity": "low", "prefer_websockets": False},
+        invalid: {"support_verbosity": True, "default_verbosity": None, "prefer_websockets": False},
+    }
+
+    def fields(item: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        return {key: item[key] for key in ("support_verbosity", "default_verbosity", "prefer_websockets")}
+
+    for path, params in (("/backend-api/codex/models", None), ("/v1/models", {"client_version": "0.144.1"})):
+        response = await async_client.get(path, params=params)
+        assert response.status_code == 200
+        payload = response.json()
+        for slug, want in expected.items():
+            assert fields(next(item for item in payload["models"] if item["slug"] == slug)) == want
+            assert fields(next(item for item in payload["data"] if item["id"] == slug)["metadata"]) == want
+
+    response = await async_client.get("/v1/models")
+    assert response.status_code == 200
+    for slug, want in expected.items():
+        assert fields(next(item for item in response.json()["data"] if item["id"] == slug)["metadata"]) == want
+
+
+@pytest.mark.asyncio
 async def test_backend_codex_models_never_exposes_source_request_overrides(async_client):
     await _create_model_source(
         async_client,
