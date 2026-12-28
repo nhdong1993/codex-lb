@@ -999,6 +999,11 @@ class SourceWebSocketSession:
             await self.scheduler.wait_for(acquire(), timeout=max(0, turn.deadline - self.clock.monotonic()))
         except TimeoutError:
             raise source_ws_error("model_source_timeout", "Source reservation timed out", status=504) from None
+        except ModelSourceForwardingError as error:
+            # This attempt has not contacted its source, so 429 is the key's own limit; HTTP does not log it either.
+            if error.status_code == 429:
+                await turn.owner.discard()
+            raise
 
     async def _bridged_replacement(
         self, turn: SourceWebSocketTurn, error: ModelSourceForwardingError, raw: _QueuedTurn

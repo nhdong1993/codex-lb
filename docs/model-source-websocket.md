@@ -25,7 +25,7 @@ Over WebSocket, Codex sends `previous_response_id` and only the input added sinc
 
 The rebuilt context lives only on that socket and that replica. A `previous_response_id` that is not the socket's last completed response fails with the usual continuity error (`previous_response_not_found` on `/backend-api/codex/responses`, `stream_incomplete` on `/v1/responses`). Codex then retries with full input. The same happens after reconnects, deploys and failed or incomplete responses. The rebuilt context is bounded by the Responses HTTP request-body limit.
 
-Request logs show `transport=websocket` with `upstream_transport=openai_compatible_http` for bridged turns, and `openai_compatible_websocket` for native ones.
+Request logs show `transport=websocket` with `upstream_transport=openai_compatible_http` for bridged turns, and `openai_compatible_websocket` for native ones. A turn refused with 429 because the API key reached its own limit is not logged, as over HTTP; a 429 from the source is.
 
 Codex auto-compaction over WebSocket is a `response.create` whose input ends with `{"type":"compaction_trigger"}`. It goes to the socket's source like any other turn, native or bridged, including a continuation of the last completed response. The source must support the trigger on its Responses endpoint. Request logs record these turns with `request_kind=compaction`. A compaction response cannot be continued with `previous_response_id`. Codex gets the usual continuity error and resends its compacted history. If the request is anchored to a subscription account and the model exists only on a source, the turn fails with `model_source_requires_http_transport`, and Codex retries over HTTP.
 

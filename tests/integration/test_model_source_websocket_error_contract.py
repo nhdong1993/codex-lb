@@ -8,9 +8,9 @@ import pytest
 from aiohttp import web
 from sqlalchemy import select
 
-from app.db.models import ApiKeyLimit, ApiKeyUsageReservation
+from app.db.models import ApiKeyLimit, ApiKeyUsageReservation, RequestLog
 from app.db.session import SessionLocal
-from app.modules.proxy import api
+from app.modules.proxy import api, source_dispatch
 from app.modules.proxy.source_admission import get_source_bulkhead
 from tests.integration.model_source_helpers import _enable_api_key_auth, stub_source_upstreams
 from tests.integration.test_model_source_websocket import complete, create_key, create_source, websocket_client
@@ -106,6 +106,10 @@ async def test_source_quota_errors_match_http_without_new_reservations(
         return result
 
     monkeypatch.setattr(api, "_settle_source_reservation", observed_settlement)
+    dispatch_results = []
+    monkeypatch.setattr(
+        source_dispatch.SourceDispatch, "record_result", lambda _owner, status: dispatch_results.append(status)
+    )
 
     async def provider(request):
         ws = web.WebSocketResponse()
@@ -144,6 +148,10 @@ async def test_source_quota_errors_match_http_without_new_reservations(
             assert event["error"]["type"] == "rate_limit_error"
         assert len(calls) == int(reused)
         assert await _reservation_statuses(key["id"]) == (["finalized"] if reused else [])
+        async with SessionLocal() as session:
+            logged = (await session.scalars(select(RequestLog.status).where(RequestLog.api_key_id == key["id"]))).all()
+        # The key's own limit refused the turn before any dispatch: only the served turn counts.
+        assert logged == dispatch_results == (["success"] if reused else [])
         assert get_source_bulkhead().in_flight(source_id) == 0
 
 
