@@ -1440,6 +1440,7 @@ async def _select_with_stickiness(
                     persist_account_id=initial_preferred.account_id,
                 )
 
+    forced_reallocation = reallocate_sticky
     if existing:
         pinned = next((state for state in states if state.account_id == existing), None)
         if pinned is not None:
@@ -1483,23 +1484,6 @@ async def _select_with_stickiness(
                 and pinned.reset_at - now >= 600  # 10 minutes
             )
 
-            burn_first_reallocate = pinned.routing_policy != ROUTING_POLICY_BURN_FIRST
-            if burn_first_reallocate:
-                burn_first_candidates = [state for state in states if state.routing_policy == ROUTING_POLICY_BURN_FIRST]
-                if burn_first_candidates:
-                    burn_first = select_account(
-                        burn_first_candidates,
-                        prefer_earlier_reset=prefer_earlier_reset_accounts,
-                        routing_strategy=routing_strategy,
-                        allow_backoff_fallback=False,
-                        deterministic_probe=True,
-                        relative_availability_power=relative_availability_power,
-                        relative_availability_top_k=relative_availability_top_k,
-                        traffic_class=traffic_class,
-                        ignore_standard_quota=ignore_standard_quota,
-                    )
-                    burn_first_reallocate = burn_first.account is not None
-
             # Sustained overload backoff: the pinned owner is a
             # *soft* mapping (hard continuity owners never reach this path)
             # and every request re-entering it is a fresh admission upstream
@@ -1541,7 +1525,7 @@ async def _select_with_stickiness(
 
             if overload_reroute is not None:
                 reallocate_sticky = True
-            elif not ((budget_pressured or rate_limit_far_away) and burn_first_reallocate):
+            elif pinned.routing_policy == ROUTING_POLICY_BURN_FIRST or not (budget_pressured or rate_limit_far_away):
                 pinned_result = select_account(
                     [pinned],
                     prefer_earlier_reset=prefer_earlier_reset_accounts,
@@ -1561,9 +1545,6 @@ async def _select_with_stickiness(
                         refresh_skip_deadline=pinned_refresh_skip_deadline,
                     )
             else:
-                # Reallocate only when a burn-first target exists and can
-                # currently be selected, avoiding sticky churn to
-                # ineligible targets.
                 # Before reallocating, check whether the pool has a
                 # meaningfully better candidate.  When every account
                 # is above the budget threshold, reallocating just
@@ -1643,11 +1624,12 @@ async def _select_with_stickiness(
                         persist_account_id=pinned_refresh_account_id,
                         refresh_skip_deadline=pinned_refresh_skip_deadline,
                     )
-            if reallocate_sticky:
+            if forced_reallocation:
                 pending_mutation = _StickyMutation(account_id=None)
-            elif pinned.status not in _RECOVERABLE_STATUSES:
-                # Permanently down (PAUSED/DEACTIVATED) — let the
-                # fallback be persisted to rebind the mapping.
+            elif reallocate_sticky or pinned.status not in _RECOVERABLE_STATUSES:
+                # Reallocated, or permanently down (PAUSED/DEACTIVATED) — let
+                # the fallback be persisted to rebind the mapping. Without a
+                # fallback the mapping stays.
                 pass
             elif sticky_max_age_seconds is not None:
                 # TTL-based kind (PROMPT_CACHE): preserve the original

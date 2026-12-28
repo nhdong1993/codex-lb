@@ -310,6 +310,16 @@ pre-visible Trusted Access or authentication failure, account B must never
 receive the retained ciphertext. One forced token refresh may replay the body
 on account A; permanent failure or owner unavailability fails closed.
 
+A quota refusal before acceptance on a direct WebSocket is the exception. Free
+accounts run dry often, and the refusing account neither ran the turn nor was
+chosen for owning it: the client's own retry goes through ordinary selection to
+another account anyway. For example, account A answers `usage_limit_reached`
+with `resets_in_seconds: 7200`; the proxy benches A for two hours and sends the
+same body, encrypted reasoning included, to account B, then to C if B refuses
+too. A client `previous_response_id`, file, turn state or conversation is real
+ownership and still fails closed. Production (December 2026) showed 252 such
+client retries succeed on another account and none fail on encrypted content.
+
 Verified recovery installs a replacement body and updates owner state
 atomically. A canonical account-neutral replacement clears the owner and may
 use normal failover. A verified nonneutral replacement, including a

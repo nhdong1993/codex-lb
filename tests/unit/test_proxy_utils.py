@@ -24740,6 +24740,9 @@ async def test_connect_proxy_websocket_account_bound_replay_stays_on_owner(monke
         reasoning_effort=None,
         api_key_reservation=None,
         started_at=0.0,
+        # The body already reached this account.
+        preferred_account_id=account_owner.id,
+        replay_required_account_id=account_owner.id,
         request_text=(
             '{"type":"response.create","model":"gpt-5.1","input":['
             '{"type":"reasoning","id":"rs_owner","encrypted_content":"owner-bound"}]}'

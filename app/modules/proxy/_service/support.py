@@ -1096,6 +1096,9 @@ class _WebSocketRequestState:
     auth_replay_counts_by_account: dict[str, int] = field(default_factory=dict)
     force_refresh_account_id: str | None = None
     excluded_account_ids: set[str] = field(default_factory=set)
+    # Accounts that refused this direct WebSocket turn for quota before
+    # accepting it; each entry stands for one quota replay.
+    quota_rejected_account_ids: set[str] = field(default_factory=set)
     # A narrowly classified pre-acceptance account/model rejection may move
     # once to another account. Keep the original upstream error until that
     # replacement connection is established so an empty replacement pool does

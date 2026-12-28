@@ -1128,27 +1128,39 @@ async def test_rate_limit_far_away_triggers_reallocation():
 
 
 @pytest.mark.asyncio
-async def test_burn_first_reallocation_only_when_burn_first_is_selectable():
-    now = time.time()
-    pinned = _active("a", used_percent=96.0)
-    blocked_burn_first = _rate_limited(
-        "b",
-        reset_at=now + 1200,
-        routing_policy="burn_first",
-    )
+@pytest.mark.parametrize(("has_healthy_account", "expected"), [(True, "c"), (False, "a")])
+async def test_blocked_burn_first_account_does_not_hold_session_on_exhausted_owner(has_healthy_account, expected):
+    pinned = _active("a", used_percent=10.0, secondary_used_percent=100.0)
+    blocked_burn_first = _rate_limited("b", reset_at=time.time() + 1200, routing_policy="burn_first")
+    states = [pinned, blocked_burn_first]
+    if has_healthy_account:
+        states.append(_active("c", used_percent=10.0))
     repo = _make_sticky_repo(existing_account_id="a")
 
     result = await _invoke_stickiness(
-        [pinned, blocked_burn_first],
-        "key1",
-        repo,
-        reallocate_sticky=False,
+        states, "key1", repo, reallocate_sticky=False, secondary_budget_threshold_pct=95.0
     )
 
     assert result.account is not None
-    assert result.account.account_id == "a"
+    assert result.account.account_id == expected
     repo.delete.assert_not_called()
-    repo.upsert.assert_called_once_with("key1", "a", kind=StickySessionKind.PROMPT_CACHE)
+    repo.upsert.assert_called_once_with("key1", expected, kind=StickySessionKind.PROMPT_CACHE)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forced_by_caller", [False, True])
+async def test_far_reset_owner_keeps_its_session_when_no_account_can_replace_it(forced_by_caller):
+    states = [
+        _rate_limited("a", reset_at=time.time() + 1800),
+        _rate_limited("b", reset_at=time.time() + 1200, routing_policy="burn_first"),
+    ]
+    repo = _make_sticky_repo(existing_account_id="a")
+
+    result = await _invoke_stickiness(states, "key1", repo, reallocate_sticky=forced_by_caller)
+
+    assert result.account is None
+    assert repo.delete.call_count == (1 if forced_by_caller else 0)
+    repo.upsert.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

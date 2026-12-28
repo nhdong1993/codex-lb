@@ -402,6 +402,7 @@ from app.modules.proxy._service.warmup import (
     _WarmupUsageSnapshot as _WarmupUsageSnapshot,
 )
 from app.modules.proxy._service.websocket.helpers import (
+    _WEBSOCKET_QUOTA_REJECTION_CODES,
     _app_error_to_websocket_event,
     _assign_websocket_response_id,
     _bind_websocket_request_dispatch_owner,
@@ -411,6 +412,7 @@ from app.modules.proxy._service.websocket.helpers import (
     _is_websocket_response_create,
     _is_websocket_stale_previous_response,
     _match_websocket_request_state_for_anonymous_event,
+    _match_websocket_request_state_for_precreated_terminal_event,
     _matching_websocket_request_states_for_missing_tool_output_error,
     _matching_websocket_request_states_for_previous_response_error,
     _maybe_rewrite_websocket_previous_response_not_found_event,
@@ -424,6 +426,7 @@ from app.modules.proxy._service.websocket.helpers import (
     _record_websocket_continuity_completion,
     _record_websocket_responses_lite_acceptance,
     _record_websocket_stale_anchor_failure,
+    _release_websocket_quota_rejected_dispatch_owner,
     _release_websocket_response_create_gate,
     _rewrite_websocket_continuity_corruption_event,
     _rewrite_websocket_downstream_response_id,
@@ -449,8 +452,10 @@ from app.modules.proxy._service.websocket.helpers import (
     _websocket_event_error_code,
     _websocket_event_error_message,
     _websocket_event_error_param,
+    _websocket_event_error_payload,
     _websocket_event_error_type,
     _websocket_event_incomplete_reason,
+    _websocket_event_upstream_error,
     _websocket_full_resend_conflicts_with_visible_pending,
     _websocket_input_items_are_self_contained_fresh_replay,
     _websocket_owner_switch_has_other_pending_requests,
@@ -2671,7 +2676,7 @@ class _WebSocketMixin:
                         routing_strategy=routing_strategy,
                         model=request_state.model,
                         request_state=request_state,
-                        api_key=api_key,
+                        api_key=request_state.api_key or api_key,
                         client_send_lock=client_send_lock,
                         websocket=websocket,
                     )
@@ -2723,6 +2728,15 @@ class _WebSocketMixin:
                     )
 
                 try:
+                    if (
+                        text_data is not None
+                        and request_state is not None
+                        and account is not None
+                        and request_state.account_response_create_lease is not None
+                        and request_state.account_response_create_lease.account_id != account.id
+                    ):
+                        # A replay that changed accounts takes its own create lease.
+                        await proxy._release_request_state_account_response_create_lease(request_state)
                     if (
                         text_data is not None
                         and request_state is not None
@@ -4153,14 +4167,6 @@ class _WebSocketMixin:
                 break
 
         account = selection.account
-        if (
-            account is not None
-            and request_state.replay_required_account_id is None
-            and request_state.request_text is not None
-            and not _facade()._websocket_request_text_is_account_neutral_fresh_replay(request_state.request_text)
-        ):
-            request_state.preferred_account_id = account.id
-            request_state.replay_required_account_id = account.id
         if (
             account is not None
             and require_preferred_account
@@ -5637,6 +5643,16 @@ class _WebSocketMixin:
                 release_create_gate = False
             else:
                 release_create_gate = False
+            if (
+                request_state is None
+                and (response_id is not None or event_type == "response.created")
+                and event_type not in {"response.completed", "response.failed", "response.incomplete", "error"}
+            ):
+                # Relayed to the client although upstream never announced this
+                # response by id: the waiting turn is no longer replayable.
+                unannounced = _match_websocket_request_state_for_precreated_terminal_event(pending_requests)
+                if unannounced is not None:
+                    unannounced.downstream_visible = True
             if request_state is not None:
                 replay_created_will_be_suppressed = (
                     event_type == "response.created" and request_state.suppress_next_created_downstream
@@ -5961,6 +5977,7 @@ class _WebSocketMixin:
             event_type=event_type,
             payload=payload,
             has_other_pending_requests=has_other_pending_requests,
+            account_id=account.id,
         )
         auth_error_code = _websocket_precreated_auth_error_code(
             request_state,
@@ -6006,6 +6023,7 @@ class _WebSocketMixin:
                 event_type=event_type,
                 payload=payload,
                 has_other_pending_requests=has_other_pending_requests,
+                account_id=account.id,
             )
         # An accepted lifecycle is classified only by the output-free capacity
         # rule and never takes the pre-created anchored branches below: its
@@ -6034,10 +6052,12 @@ class _WebSocketMixin:
             and not retry_safe_previous_response_not_found
             and not retry_safe_owner_replay
         ):
-            await proxy._handle_stream_error(
-                account,
-                {"message": _websocket_event_error_message(event_type, payload) or "Upstream error"},
-                retry_error_code,
+            await _record_or_defer_websocket_accepted_replay_health(
+                proxy,
+                request_state,
+                account=account,
+                error=_websocket_event_upstream_error(event_type, payload),
+                error_code=cast(str, retry_error_code),
             )
             event, payload, event_type, downstream_text = _rewrite_websocket_previous_response_owner_unavailable_event(
                 request_state=request_state,
@@ -6046,10 +6066,12 @@ class _WebSocketMixin:
         if retry_safe_owner_replay and not retry_safe_previous_response_not_found:
             safe_request_text = _prepare_websocket_request_state_for_account_switch(request_state)
             if safe_request_text is None:
-                await proxy._handle_stream_error(
-                    account,
-                    {"message": _websocket_event_error_message(event_type, payload) or "Upstream error"},
-                    retry_error_code,
+                await _record_or_defer_websocket_accepted_replay_health(
+                    proxy,
+                    request_state,
+                    account=account,
+                    error=_websocket_event_upstream_error(event_type, payload),
+                    error_code=cast(str, retry_error_code),
                 )
                 event, payload, event_type, downstream_text = (
                     _rewrite_websocket_previous_response_owner_unavailable_event(
@@ -6177,6 +6199,13 @@ class _WebSocketMixin:
                     # may resolve to a hard sticky owner, reconnects there instead.
                     request_state.excluded_account_ids.add(account.id)
                     request_state.affinity_policy = replace(request_state.affinity_policy, reallocate_sticky=True)
+                if (
+                    not accepted_lifecycle_replay
+                    and retry_error_code in _WEBSOCKET_QUOTA_REJECTION_CODES
+                    and _release_websocket_quota_rejected_dispatch_owner(request_state, account.id)
+                ):
+                    # The replacement account takes its own create lease.
+                    await proxy._release_request_state_account_response_create_lease(request_state)
                 upstream_control.suppress_downstream_event = True
                 upstream_control.replay_request_state = request_state
                 if accepted_lifecycle_replay:
@@ -6189,13 +6218,13 @@ class _WebSocketMixin:
                         proxy,
                         request_state,
                         account=account,
-                        error_message=_websocket_event_error_message(event_type, payload),
+                        error=_websocket_event_upstream_error(event_type, payload),
                         error_code=retry_error_code,
                     )
                 else:
                     await proxy._handle_stream_error(
                         account,
-                        {"message": _websocket_event_error_message(event_type, payload) or "Upstream error"},
+                        _websocket_event_upstream_error(event_type, payload),
                         retry_error_code,
                     )
             if retry_error_code is not None:
@@ -6547,10 +6576,17 @@ class _WebSocketMixin:
                 error.type if error else _websocket_event_error_type(event_type, payload),
             )
             error_message = error.message if error else _websocket_event_error_message(event_type, payload)
-            error_payload = _upstream_error_from_openai(error)
+            error_payload = _websocket_event_upstream_error(event_type, payload)
         elif event_type in {"response.failed", "response.incomplete"}:
             status = "error"
             error = event.response.error if event and event.response else None
+            if (
+                error is None
+                and event_type == "response.failed"
+                and request_state.transport == _REQUEST_TRANSPORT_WEBSOCKET
+            ):
+                # Typed parsing drops the whole error over one malformed field.
+                error = _parse_openai_error({"error": _websocket_event_error_payload(event_type, payload)})
             error_code = _normalize_error_code(error.code if error else None, error.type if error else None)
             error_message = error.message if error else None
             incomplete_reason = _websocket_event_incomplete_reason(event_type, payload)

@@ -6,7 +6,7 @@ import sys
 import time
 from collections import deque
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, cast
 
 import anyio
@@ -85,6 +85,7 @@ from app.modules.proxy._service.compact import (
     _sticky_key_from_compact_payload as _sticky_key_from_compact_payload,
 )
 from app.modules.proxy._service.http_bridge.accepted_replay import (
+    _terminal_payload_reports_output,
     _websocket_accepted_capacity_retry_error_code,
 )
 from app.modules.proxy._service.http_bridge.helpers import (
@@ -348,6 +349,7 @@ from app.modules.proxy.helpers import (
     _is_account_model_unsupported_error,
     _normalize_error_code,
     _parse_openai_error,
+    _upstream_error_from_openai,
     is_upstream_model_capacity_error,
     is_upstream_usage_limit_rejection,
 )
@@ -662,10 +664,10 @@ async def _record_or_defer_websocket_accepted_replay_health(
     request_state: "_WebSocketRequestState",
     *,
     account: Account,
-    error_message: str | None,
+    error: UpstreamError,
     error_code: str,
 ) -> None:
-    """Penalize the account an accepted replay leaves, now or after settlement.
+    """Penalize the account of an accepted replay or a refused owned turn, now or after settlement.
 
     The accepted request keeps its API-key reservation open across the
     re-send, and account health must not be written while a reservation is
@@ -678,7 +680,6 @@ async def _record_or_defer_websocket_accepted_replay_health(
     terminal is never finalized on this surface, so a later terminal belongs to
     the replacement attempt and earns its own penalty.
     """
-    error: UpstreamError = {"message": error_message or "Upstream error"}
     if request_state.api_key_reservation is not None:
         request_state.deferred_keyed_stream_health.append(
             _DeferredKeyedStreamHealthPenalty(account=account, error=error, code=error_code)
@@ -964,12 +965,33 @@ def _websocket_event_error_message(event_type: str | None, payload: dict[str, Js
     return stripped or None
 
 
+def _websocket_event_upstream_error(event_type: str | None, payload: dict[str, JsonValue] | None) -> UpstreamError:
+    """The account-health error of a terminal frame, reset hints included."""
+    error = _upstream_error_from_openai(
+        _parse_openai_error({"error": _websocket_event_error_payload(event_type, payload)})
+    )
+    error.setdefault("message", "Upstream error")
+    return error
+
+
+_WEBSOCKET_QUOTA_REJECTION_CODES = frozenset(
+    {
+        "rate_limit_exceeded",
+        "usage_limit_reached",
+        "insufficient_quota",
+        "usage_not_included",
+        "quota_exceeded",
+    }
+)
+
+
 def _websocket_precreated_retry_error_code(
     request_state: _WebSocketRequestState | None,
     *,
     event_type: str | None,
     payload: dict[str, JsonValue] | None,
     has_other_pending_requests: bool,
+    account_id: str | None = None,
 ) -> str | None:
     if request_state is None:
         return None
@@ -1002,8 +1024,6 @@ def _websocket_precreated_retry_error_code(
         return None
     if not request_state.request_text:
         return None
-    if request_state.replay_count >= 1:
-        return None
     if event_type not in {"error", "response.failed"}:
         return None
 
@@ -1013,6 +1033,23 @@ def _websocket_precreated_retry_error_code(
     )
     error_param = _websocket_event_error_param(event_type, payload)
     error_message = _websocket_event_error_message(event_type, payload)
+    # Only the direct WebSocket path names the account; the HTTP bridge keeps
+    # its single replay.
+    quota_rejected = (
+        account_id is not None
+        and _websocket_transparent_replay_error_code(error_code, error_message) in _WEBSOCKET_QUOTA_REJECTION_CODES
+    )
+    if quota_rejected and _terminal_payload_reports_output(payload):
+        return None
+    if request_state.replay_count >= 1 and not (
+        quota_rejected
+        # Every earlier replay must itself be a quota rejection on another
+        # account; any other recovery already spent the single replay.
+        and request_state.replay_count == len(request_state.quota_rejected_account_ids)
+        and request_state.replay_count < _facade()._WEBSOCKET_MAX_ACCOUNT_ATTEMPTS - 1
+        and account_id not in request_state.quota_rejected_account_ids
+    ):
+        return None
     if _facade()._is_previous_response_not_found_error(
         code=error_code,
         param=error_param,
@@ -1038,18 +1075,36 @@ def _websocket_precreated_retry_error_code(
             return None
         return _ACCOUNT_MODEL_UNSUPPORTED_ERROR_CODE
     if is_upstream_model_capacity_error(error_message):
-        if error_code in {
-            "rate_limit_exceeded",
-            "usage_limit_reached",
-            "insufficient_quota",
-            "usage_not_included",
-            "quota_exceeded",
-        }:
+        if error_code in _WEBSOCKET_QUOTA_REJECTION_CODES:
             return error_code
         if _websocket_response_id(None, payload) is not None:
             return None
         return "server_is_overloaded"
     return _websocket_transparent_replay_error_code(error_code, error_message)
+
+
+def _release_websocket_quota_rejected_dispatch_owner(request_state: _WebSocketRequestState, account_id: str) -> bool:
+    """Let a turn leave the account that refused it for quota before accepting it.
+
+    The refusing account was picked by ordinary selection and never ran the
+    turn, so the pin recorded at dispatch proves no ownership. A client anchor,
+    an uploaded file, a turn state or a conversation does, and keeps it.
+    """
+    if (
+        request_state.previous_response_id is not None
+        or request_state.file_required_preferred_account
+        or request_state.payload_conversation_bound
+        or request_state.affinity_policy.codex_session_source == "turn_state"
+    ):
+        return False
+    request_state.quota_rejected_account_ids.add(account_id)
+    request_state.preferred_account_id = None
+    request_state.replay_required_account_id = None
+    request_state.force_refresh_account_id = None
+    # Without this the soft mapping may hand back the refusing account when it
+    # resets within the sticky grace period, and stays bound to it either way.
+    request_state.affinity_policy = replace(request_state.affinity_policy, reallocate_sticky=True)
+    return True
 
 
 def _websocket_precreated_replay_fallback_error(
@@ -1217,13 +1272,7 @@ def _websocket_owner_pinned_quota_error_code(
     )
     error_message = _websocket_event_error_message(event_type, payload)
     if is_upstream_model_capacity_error(error_message):
-        if error_code in {
-            "rate_limit_exceeded",
-            "usage_limit_reached",
-            "insufficient_quota",
-            "usage_not_included",
-            "quota_exceeded",
-        }:
+        if error_code in _WEBSOCKET_QUOTA_REJECTION_CODES:
             return error_code
         if _websocket_response_id(None, payload) is not None:
             return None
