@@ -2,6 +2,7 @@ import { useReducer } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -17,8 +18,10 @@ import { ModelSourceFormFields } from "@/features/model-sources/components/model
 import {
   initialModelSourceDraft,
   createModelSourceFormSchema,
+  invalidContextWindowModel,
   modelInputsFromForm,
   modelSourceDraftReducer,
+  splitModelIds,
   type ModelSourceFormValues,
 } from "@/features/model-sources/components/model-source-form";
 import type { ModelSourceCreateRequest } from "@/features/model-sources/schemas";
@@ -49,6 +52,11 @@ export function ModelSourceCreateDialog({
   const [draft, updateDraft] = useReducer(modelSourceDraftReducer, initialModelSourceDraft);
 
   const handleSubmit = async (values: ModelSourceFormValues) => {
+    const invalidContextModel = invalidContextWindowModel(splitModelIds(values.models), draft.contextWindowByModel);
+    if (invalidContextModel) {
+      toast.error(t("modelSources.validation.contextWindowInvalid", { model: invalidContextModel }));
+      return;
+    }
     const payload: ModelSourceCreateRequest = {
       name: values.name,
       baseUrl: values.baseUrl,
@@ -65,19 +73,21 @@ export function ModelSourceCreateDialog({
       return;
     }
     // The form keeps its values between sources; a model removed from it must not
-    // bring its reasoning settings back when the ID is typed again later.
-    const createdModels = new Set(payload.models.map((model) => model.model));
-    updateDraft({
-      reasoningByModel: new Map(
-        [...draft.reasoningByModel].filter(([model]) => createdModels.has(model)),
+    // bring its settings back when the ID is typed again later. Read the IDs and
+    // drafts as they are now: they may have been edited while the request ran.
+    const listedModels = new Set(splitModelIds(form.getValues("models")));
+    updateDraft((current) => ({
+      reasoningByModel: new Map([...current.reasoningByModel].filter(([model]) => listedModels.has(model))),
+      contextWindowByModel: new Map(
+        [...current.contextWindowByModel].filter(([model]) => listedModels.has(model)),
       ),
-    });
+    }));
     onOpenChange(false);
   };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-clip p-0 sm:max-w-2xl">
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-clip p-0 sm:max-w-[min(64rem,calc(100%-2rem))]">
         <DialogHeader className="shrink-0 px-6 pt-6 pr-12 pb-2">
 	          <DialogTitle>{t("modelSources.createDialog.title")}</DialogTitle>
 	          <DialogDescription>{t("modelSources.createDialog.description")}</DialogDescription>

@@ -2,6 +2,7 @@ import { useReducer } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -17,8 +18,10 @@ import { ModelSourceFormFields } from "@/features/model-sources/components/model
 import {
   createModelSourceFormSchema,
   draftFromSource,
+  invalidContextWindowModel,
   modelIdsToInput,
   modelSourceDraftReducer,
+  parseContextWindowInput,
   reasoningMetadataForModel,
   splitModelIds,
   type ModelSourceDraft,
@@ -32,7 +35,6 @@ import type {
 } from "@/features/model-sources/schemas";
 
 type ModelDraftChangeFlags = {
-  contextWindow: boolean;
   maxOutputTokens: boolean;
   inputPer1M: boolean;
   cachedInputPer1M: boolean;
@@ -67,7 +69,6 @@ function getModelDraftChangeFlags(
   initialDraft: ModelSourceDraft,
 ): ModelDraftChangeFlags {
   return {
-    contextWindow: draft.contextWindow !== initialDraft.contextWindow,
     maxOutputTokens: draft.maxOutputTokens !== initialDraft.maxOutputTokens,
     inputPer1M: draft.inputPer1M !== initialDraft.inputPer1M,
     cachedInputPer1M: draft.cachedInputPer1M !== initialDraft.cachedInputPer1M,
@@ -88,16 +89,20 @@ function buildModelInputs(
   draft: ModelSourceDraft,
   draftChangeFlags: ModelDraftChangeFlags,
   existingModelsByName: Map<string, ModelSourceModel>,
+  initialContextInputs: Map<string, string>,
 ): ModelSourceModelInput[] {
   return modelNames.map((model) => {
     const existingModel = existingModelsByName.get(model);
+    const contextInput = draft.contextWindowByModel.get(model) ?? "";
 
     return {
       model,
       displayName: existingModel ? existingModel.displayName : model,
-      contextWindow: draftChangeFlags.contextWindow
-        ? parsePositiveInt(draft.contextWindow)
-        : existingModel?.contextWindow ?? null,
+      // An unchanged field keeps the stored value as is; the guard only checks changed ones.
+      contextWindow:
+        existingModel && contextInput === initialContextInputs.get(model)
+          ? existingModel.contextWindow
+          : parseContextWindowInput(contextInput) ?? null,
       maxOutputTokens: draftChangeFlags.maxOutputTokens
         ? parsePositiveInt(draft.maxOutputTokens)
         : existingModel?.maxOutputTokens ?? null,
@@ -165,6 +170,15 @@ function ModelSourceEditForm({ source, busy, onSubmit, onClose }: ModelSourceEdi
     const sourceModelIds = source.models.map((model) => model.model);
     const modelNames = splitModelIds(values.models);
     const modelIdsChanged = !modelIdsMatch(modelNames, sourceModelIds);
+    const invalidContextModel = invalidContextWindowModel(
+      modelNames,
+      draft.contextWindowByModel,
+      initialDraft.contextWindowByModel,
+    );
+    if (invalidContextModel) {
+      toast.error(t("modelSources.validation.contextWindowInvalid", { model: invalidContextModel }));
+      return;
+    }
 
     const payload: ModelSourceUpdateRequest = {
       name: values.name,
@@ -176,11 +190,18 @@ function ModelSourceEditForm({ source, busy, onSubmit, onClose }: ModelSourceEdi
     };
 
     const existingModelsByName = new Map(source.models.map((model) => [model.model, model]));
-    const models = buildModelInputs(modelNames, draft, draftChangeFlags, existingModelsByName);
-    const reasoningChanged = models.some(
-      (model) => model.rawMetadataJson !== existingModelsByName.get(model.model)?.rawMetadataJson,
+    const models = buildModelInputs(
+      modelNames,
+      draft,
+      draftChangeFlags,
+      existingModelsByName,
+      initialDraft.contextWindowByModel,
     );
-    if (modelIdsChanged || reasoningChanged || hasAnyModelDraftChange(draftChangeFlags)) {
+    const perModelChanged = models.some((model) => {
+      const existing = existingModelsByName.get(model.model);
+      return model.rawMetadataJson !== existing?.rawMetadataJson || model.contextWindow !== existing?.contextWindow;
+    });
+    if (modelIdsChanged || perModelChanged || hasAnyModelDraftChange(draftChangeFlags)) {
       payload.models = models;
     }
 
@@ -233,7 +254,7 @@ export function ModelSourceEditDialog({
   const { t } = useTranslation();
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-clip p-0 sm:max-w-2xl">
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-clip p-0 sm:max-w-[min(64rem,calc(100%-2rem))]">
         <DialogHeader className="shrink-0 px-6 pt-6 pr-12 pb-2">
 	          <DialogTitle>{t("modelSources.editDialog.title")}</DialogTitle>
 	          <DialogDescription>{t("modelSources.editDialog.description")}</DialogDescription>
