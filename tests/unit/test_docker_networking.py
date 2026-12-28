@@ -16,6 +16,8 @@ def test_stock_compose_uses_user_defined_default_bridge(compose_name: str) -> No
     compose: dict[str, Any] = yaml.safe_load((_REPO_ROOT / compose_name).read_text(encoding="utf-8"))
 
     assert compose["networks"]["default"] == {"driver": "bridge"}
+    # OAuth sign-in redirects to the fixed callback port (OAUTH_CALLBACK_PORT).
+    assert "1455:1455" in compose["services"]["server"]["ports"]
     for service in compose["services"].values():
         assert service.get("network_mode") != "bridge"
         assert "dns" not in service

@@ -3183,3 +3183,40 @@ async def test_lite_bundle_tool_policy_tool_search_and_explicit_max_window_end_t
     assert overridden_v1["vip/gpt-6-luna-max-300k"]["context_length"] == 300_000
     assert overridden_v1["vip/gpt-6-luna-max-128k"]["context_length"] == 128_000
     assert overridden_v1["vip/gpt-6-luna-max-128k"]["metadata"]["input_context_window"] == 128_000
+
+
+@pytest.mark.asyncio
+async def test_source_model_catalogs_publish_only_codex_valid_operator_verbosity(async_client):
+    valid = "external/verbosity-valid"
+    invalid = "external/verbosity-invalid"
+    for name, model, default_verbosity in (
+        ("verbosity-valid", valid, "low"),
+        ("verbosity-invalid", invalid, "xhigh"),
+    ):
+        await _create_model_source(
+            async_client,
+            name=name,
+            model=model,
+            supports_responses=True,
+            raw_metadata_json=json.dumps({"support_verbosity": True, "default_verbosity": default_verbosity}),
+        )
+    expected = {
+        valid: {"support_verbosity": True, "default_verbosity": "low"},
+        invalid: {"support_verbosity": True, "default_verbosity": None},
+    }
+
+    def fields(item: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        return {key: item[key] for key in ("support_verbosity", "default_verbosity")}
+
+    for path, params in (("/backend-api/codex/models", None), ("/v1/models", {"client_version": "0.144.1"})):
+        response = await async_client.get(path, params=params)
+        assert response.status_code == 200
+        payload = response.json()
+        for slug, want in expected.items():
+            assert fields(next(item for item in payload["models"] if item["slug"] == slug)) == want
+            assert fields(next(item for item in payload["data"] if item["id"] == slug)["metadata"]) == want
+
+    response = await async_client.get("/v1/models")
+    assert response.status_code == 200
+    for slug, want in expected.items():
+        assert fields(next(item for item in response.json()["data"] if item["id"] == slug)["metadata"]) == want

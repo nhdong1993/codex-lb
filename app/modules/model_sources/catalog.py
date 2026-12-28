@@ -30,6 +30,10 @@ SOURCE_MODEL_PRIORITY_BASE = 1000
 _WEB_SEARCH_TOOL_TYPES = frozenset({"web_search", "web_search_preview"})
 _SEARCH_TOOL_TYPES = frozenset({"web_search", "web_search_preview", "tool_search"})
 
+# Codex parses ``default_verbosity`` as this enum and rejects the whole catalog
+# on any other value, so an operator typo must not reach the wire.
+_CODEX_VERBOSITY_LEVELS = frozenset({"low", "medium", "high"})
+
 # Codex wire metadata keys safe to inherit from a matched subscription/registry
 # model when the operator did not explicitly configure them on the source model.
 # Deliberately excludes subscription-only identity/entitlement keys such as
@@ -527,7 +531,7 @@ def _to_upstream_model(
         default_verbosity_raw = operator_raw.get("default_verbosity")
         default_verbosity = (
             default_verbosity_raw.strip()
-            if isinstance(default_verbosity_raw, str) and default_verbosity_raw.strip()
+            if isinstance(default_verbosity_raw, str) and default_verbosity_raw.strip() in _CODEX_VERBOSITY_LEVELS
             else None
         )
     elif (

@@ -1441,3 +1441,31 @@ def test_dashboard_only_explicit_experimental_list_omits_extra_registry_tools_on
         tools = source_model_supported_tool_types(source, entry.slug, metadata_models=lookup)
         assert {"namespace", "custom", "web_search"} <= tools
         assert "tool_search" not in tools
+
+
+@pytest.mark.parametrize(
+    ("raw_metadata", "expected_support", "expected_default"),
+    [
+        ({"support_verbosity": True, "default_verbosity": "low"}, True, "low"),
+        ({"support_verbosity": True, "default_verbosity": " medium "}, True, "medium"),
+        ({"support_verbosity": True, "default_verbosity": "high"}, True, "high"),
+        # Codex parses default_verbosity as its low|medium|high enum; anything else
+        # would make the client reject the whole catalog.
+        ({"support_verbosity": True, "default_verbosity": "xhigh"}, True, None),
+        ({"support_verbosity": True, "default_verbosity": "HIGH"}, True, None),
+        ({"support_verbosity": True, "default_verbosity": "  "}, True, None),
+        ({"support_verbosity": True, "default_verbosity": 123}, True, None),
+        ({"support_verbosity": False, "default_verbosity": "low"}, False, None),
+        ({"support_verbosity": "true", "default_verbosity": "low"}, False, None),
+        ({"support_verbosity": 1, "default_verbosity": "low"}, False, None),
+    ],
+)
+def test_source_model_operator_verbosity_publishes_only_codex_valid_default(
+    raw_metadata: dict[str, object],
+    expected_support: bool,
+    expected_default: str | None,
+) -> None:
+    [model] = source_models_to_upstream_models([_overrides_source(raw_metadata)])
+
+    assert model.support_verbosity is expected_support
+    assert model.default_verbosity == expected_default
