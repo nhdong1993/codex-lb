@@ -1,11 +1,14 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 import { describe, expect, it, vi } from "vitest";
 
 import { renderWithProviders } from "@/test/utils";
 import type { ModelSource } from "@/features/model-sources/schemas";
 
 import { ModelSourceEditDialog } from "./model-source-edit-dialog";
+
+vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 function createModelSource(overrides: Partial<ModelSource> = {}): ModelSource {
   return {
@@ -512,5 +515,147 @@ describe("ModelSourceEditDialog", () => {
     });
 
     expect(onSubmit.mock.calls[0][1].apiKey).toBe("sk-new-token");
+  });
+});
+
+describe("ModelSourceEditDialog context window per model", () => {
+  function sourceWithContexts(contexts: Record<string, number | null>): ModelSource {
+    const [model] = createModelSource().models;
+    return createModelSource({
+      models: Object.entries(contexts).map(([id, contextWindow], index) => ({
+        ...model,
+        id: index + 1,
+        model: id,
+        displayName: index === 1 ? null : id,
+        contextWindow,
+        isEnabled: index !== 1,
+      })),
+    });
+  }
+
+  function renderEditDialog(source: ModelSource) {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    renderWithProviders(
+      <ModelSourceEditDialog open busy={false} source={source} onOpenChange={vi.fn()} onSubmit={onSubmit} />,
+    );
+    return { onSubmit, user: userEvent.setup() };
+  }
+
+  const context = (model: string) => screen.getByLabelText(`Context Window: ${model}`);
+
+  it("prefills each model's own context window", () => {
+    renderEditDialog(sourceWithContexts({ a: 32768, b: 4096, c: null }));
+
+    expect(context("a")).toHaveValue("32768");
+    expect(context("b")).toHaveValue("4096");
+    expect(context("c")).toHaveValue("");
+  });
+
+  it("changes only the edited model's context window", async () => {
+    const source = sourceWithContexts({ a: 32768, b: 4096 });
+    const { onSubmit, user } = renderEditDialog(source);
+
+    await user.clear(context("a"));
+    await user.type(context("a"), "65536");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+
+    const { models } = onSubmit.mock.calls[0][1];
+    expect(models).toHaveLength(2);
+    expect(models[0]).toMatchObject({ model: "a", contextWindow: 65536 });
+    const responseOnly = ["id", "sourceId", "createdAt", "updatedAt"];
+    const stored = Object.fromEntries(Object.entries(source.models[1]).filter(([key]) => !responseOnly.includes(key)));
+    expect(models[1]).toStrictEqual(stored);
+  });
+
+  it("stores null for a cleared context window", async () => {
+    const { onSubmit, user } = renderEditDialog(sourceWithContexts({ a: 32768, b: 4096 }));
+
+    await user.clear(context("b"));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+
+    const contexts = onSubmit.mock.calls[0][1].models.map((row: { contextWindow: number | null }) => row.contextWindow);
+    expect(contexts).toEqual([32768, null]);
+  });
+
+  it("sends no model rows when a context edit is reverted", async () => {
+    const { onSubmit, user } = renderEditDialog(sourceWithContexts({ a: 32768 }));
+
+    await user.clear(context("a"));
+    await user.type(context("a"), "32768");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+
+    expect(onSubmit.mock.calls[0][1].models).toBeUndefined();
+  });
+
+  it("maps context windows by model ID when the model list is reordered", async () => {
+    const { onSubmit, user } = renderEditDialog(sourceWithContexts({ a: 32768, b: 4096, d: 2048 }));
+
+    await user.clear(context("b"));
+    await user.type(context("b"), "8192");
+    await user.clear(screen.getByLabelText("Models"));
+    await user.type(screen.getByLabelText("Models"), "b, c, a");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+
+    const rows = onSubmit.mock.calls[0][1].models.map(
+      ({ model, contextWindow }: { model: string; contextWindow: number | null }) => [model, contextWindow],
+    );
+    expect(rows).toEqual([["b", 8192], ["c", null], ["a", 32768]]);
+  });
+
+  it("blocks saving an invalid context window typed on another page", async () => {
+    const [model] = createModelSource().models;
+    const { onSubmit, user } = renderEditDialog(
+      createModelSource({
+        models: Array.from({ length: 26 }, (_, index) => ({
+          ...model,
+          id: index + 1,
+          model: `m-${index + 1}`,
+          displayName: `m-${index + 1}`,
+        })),
+      }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Next page" }));
+    await user.clear(context("m-26"));
+    await user.type(context("m-26"), "32,768");
+    await user.click(screen.getByRole("button", { name: "Previous page" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Context window of m-26 must be a whole number from 1 to 2147483647."));
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Next page" }));
+    await user.clear(context("m-26"));
+    await user.type(context("m-26"), "2147483647");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][1].models[25]).toMatchObject({ model: "m-26", contextWindow: 2147483647 });
+  });
+
+  it("keeps an unchanged stored context above the database limit", async () => {
+    const { onSubmit, user } = renderEditDialog(sourceWithContexts({ a: 2147483648, b: 4096 }));
+
+    await user.clear(context("b"));
+    await user.type(context("b"), "8192");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+
+    expect(onSubmit.mock.calls[0][1].models[0]).toMatchObject({ model: "a", contextWindow: 2147483648 });
+  });
+
+  it("blocks a changed context above the database limit", async () => {
+    vi.mocked(toast.error).mockClear();
+    const { onSubmit, user } = renderEditDialog(sourceWithContexts({ a: 2147483647 }));
+
+    await user.clear(context("a"));
+    await user.type(context("a"), "2147483648");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Context window of a must be a whole number from 1 to 2147483647."));
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 });

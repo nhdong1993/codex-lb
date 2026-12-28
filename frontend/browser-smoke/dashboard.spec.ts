@@ -472,6 +472,7 @@ test("the model source dialogs stay inside supported viewports", async ({ page }
   const viewportSizes = [
     { width: 320, height: 568 },
     { width: 390, height: 844 },
+    { width: 768, height: 1024 },
     { width: 1440, height: 900 },
   ] as const;
 
@@ -518,6 +519,7 @@ test("the model source dialogs stay inside supported viewports", async ({ page }
     const scrollRegion = dialog.getByTestId("model-source-create-scroll-region");
     await expect(scrollRegion).toHaveCount(1);
     await expect(scrollRegion).toHaveCSS("overflow-y", "auto");
+    await expect.poll(() => scrollRegion.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
     await expect
       .poll(async () =>
         scrollRegion.evaluate((element) => element.scrollHeight - element.clientHeight),
@@ -555,10 +557,10 @@ test("the model source edit dialog keeps Save visible in compact viewports", asy
     data: {
       name: "Viewport regression source",
       baseUrl: "http://127.0.0.1:9/v1",
-      models: [{
-        model: "viewport-regression-model",
+      models: ["viewport-regression-model", `viewport-${"long-model-id-".repeat(9)}end`].map((model) => ({
+        model,
         rawMetadataJson: JSON.stringify({ supports_reasoning: true, supported_reasoning_levels: ["low", "high"] }),
-      }],
+      })),
     },
   });
   expect(created.ok()).toBe(true);
@@ -567,7 +569,7 @@ test("the model source edit dialog keeps Save visible in compact viewports", asy
     await page.goto("/settings", { waitUntil: "domcontentloaded" });
     await acceptTelemetryConsentIfShown(page);
     await page.getByRole("link", { name: "Models", exact: true }).click();
-    for (const size of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+    for (const size of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { width: 768, height: 1024 }, { width: 1440, height: 900 }]) {
       await page.setViewportSize(size);
       await page.getByRole("button", { name: "Edit Viewport regression source model source", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "Edit model source" });
@@ -579,6 +581,7 @@ test("the model source edit dialog keeps Save visible in compact viewports", asy
       const scroll = dialog.getByTestId("model-source-edit-scroll-region");
       await expect(scroll).toHaveCount(1);
       await expect(scroll).toHaveCSS("overflow-y", "auto");
+      await expect.poll(() => scroll.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
       for (const control of [dialog, title, close, save]) await expect(control).toBeInViewport({ ratio: 1 });
       // Assert rendered spacing, so a missing utility fails this browser path.
       await expect.poll(() => scroll.evaluate((el) => {
@@ -639,6 +642,57 @@ test("reasoning efforts are saved per model across pages", async ({ page, reques
     for (const { model, displayName, rawMetadataJson } of models) {
       if (model === "smoke-model-01" || model === "smoke-model-26") continue;
       expect({ displayName, metadata: JSON.parse(rawMetadataJson) }).toEqual({ displayName: null, metadata: JSON.parse(metadata) });
+    }
+  } finally {
+    expect((await request.delete(`/api/model-sources/${source.id}`)).ok()).toBe(true);
+  }
+});
+
+test("context windows are saved per model across pages", async ({ page, request }) => {
+  const created = await request.post("/api/model-sources/", {
+    data: {
+      name: "Per-model context source",
+      baseUrl: "http://127.0.0.1:9/v1",
+      models: smokeModels.map((model) => ({ model, contextWindow: 32768 })),
+    },
+  });
+  expect(created.ok()).toBe(true);
+  const source = await created.json() as { id: string };
+  try {
+    await page.goto("/settings", { waitUntil: "domcontentloaded" });
+    await acceptTelemetryConsentIfShown(page);
+    await page.getByRole("link", { name: "Models", exact: true }).click();
+    const edit = page.getByRole("button", { name: "Edit Per-model context source model source", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Edit model source" });
+    const context = (model: string) => dialog.getByLabel(`Context Window: ${model}`, { exact: true });
+
+    await edit.click();
+    await context("smoke-model-01").fill("8192");
+    await dialog.getByRole("button", { name: "Next page" }).click();
+    await context("smoke-model-26").fill("131072");
+    await dialog.getByRole("button", { name: "Previous page" }).click();
+    await expect(context("smoke-model-01")).toHaveValue("8192");
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(dialog).toBeHidden();
+
+    await edit.click();
+    await expect(context("smoke-model-01")).toHaveValue("8192");
+    await expect(context("smoke-model-02")).toHaveValue("32768");
+    await dialog.getByRole("button", { name: "Next page" }).click();
+    await expect(context("smoke-model-26")).toHaveValue("131072");
+
+    type StoredModel = { model: string; displayName: string | null; contextWindow: number | null };
+    const listed = await (await request.get("/api/model-sources/")).json() as { sources: { id: string; models: StoredModel[] }[] };
+    const models = listed.sources.find((entry) => entry.id === source.id)?.models ?? [];
+    expect(models).toHaveLength(26);
+    expect(Object.fromEntries(models.map(({ model, contextWindow }) => [model, contextWindow]))).toEqual(
+      Object.fromEntries(smokeModels.map((model) => [
+        model,
+        model === "smoke-model-01" ? 8192 : model === "smoke-model-26" ? 131072 : 32768,
+      ])),
+    );
+    for (const { model, displayName } of models) {
+      if (model !== "smoke-model-01" && model !== "smoke-model-26") expect(displayName).toBeNull();
     }
   } finally {
     expect((await request.delete(`/api/model-sources/${source.id}`)).ok()).toBe(true);

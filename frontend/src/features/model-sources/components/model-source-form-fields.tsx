@@ -105,15 +105,6 @@ export function ModelSourceFormFields({
 
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1">
-	          <label className="text-sm font-medium">{t("modelSources.fields.contextWindow")}</label>
-          <Input
-            value={draft.contextWindow}
-            onChange={(event) => updateDraft({ contextWindow: event.target.value })}
-            placeholder="e.g. 32768"
-            inputMode="numeric"
-          />
-        </div>
-        <div className="space-y-1">
 	          <label className="text-sm font-medium">{t("modelSources.fields.maxOutputTokens")}</label>
           <Input
             value={draft.maxOutputTokens}
@@ -190,12 +181,12 @@ export function ModelSourceFormFields({
         ))}
       </div>
 
-      <ModelReasoningFields control={control} draft={draft} updateDraft={updateDraft} />
+      <PerModelFields control={control} draft={draft} updateDraft={updateDraft} />
     </>
   );
 }
 
-function ModelReasoningFields({
+function PerModelFields({
   control,
   draft,
   updateDraft,
@@ -203,17 +194,21 @@ function ModelReasoningFields({
   const { t } = useTranslation();
   const models = useWatch({ control, name: "models" });
   const { rows, pagination } = usePagedRows([...new Set(splitModelIds(models))]);
+  const modelLabel = t("settings.modelCatalogue.table.model");
+  const contextLabel = t("modelSources.fields.contextWindow");
   const reasoningLabel = t("modelSources.capabilities.reasoning");
   const effortsLabel = t("modelSources.fields.reasoningEfforts");
   const defaultLabel = t("modelSources.fields.defaultReasoningEffort");
-  const columns = "sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_9rem] sm:items-center sm:gap-3";
+  // One model per row from md up; below it the row stacks and each control shows its label.
+  const columns =
+    "md:grid md:grid-cols-[minmax(0,1fr)_7rem_4.5rem_minmax(0,1fr)_9rem] md:items-center md:gap-2";
 
   return (
     <div className="space-y-2">
       <div>
-        <div className="text-sm font-medium">{effortsLabel}</div>
+        <div className="text-sm font-medium">{t("modelSources.fields.perModelSettings")}</div>
         <p className="text-xs text-muted-foreground">
-          {t("modelSources.fields.reasoningEffortsDescription")}
+          {t("modelSources.fields.perModelSettingsDescription")}
         </p>
       </div>
       {rows.length > 0 ? (
@@ -222,6 +217,8 @@ function ModelReasoningFields({
             aria-hidden="true"
             className={`sticky top-0 z-10 hidden rounded-t-md border-b bg-background px-3 py-2 text-xs text-muted-foreground ${columns}`}
           >
+            <span>{modelLabel}</span>
+            <span>{contextLabel}</span>
             <span>{reasoningLabel}</span>
             <span>{effortsLabel}</span>
             <span>{defaultLabel}</span>
@@ -229,13 +226,30 @@ function ModelReasoningFields({
           <ul className="divide-y">
             {rows.map((model) => {
               const reasoning = draft.reasoningByModel.get(model) ?? emptyReasoningDraft;
+              const contextWindow = draft.contextWindowByModel.get(model) ?? "";
               const efforts = parseReasoningEffortsInput(reasoning.effortsInput);
               const update = (patch: Partial<ReasoningDraft>) =>
                 updateDraft({
                   reasoningByModel: new Map(draft.reasoningByModel).set(model, { ...reasoning, ...patch }),
                 });
               return (
-                <li key={model} className={`space-y-2 px-3 py-2 sm:min-h-13 sm:space-y-0 ${columns}`}>
+                <li key={model} className={`space-y-2 px-3 py-2 md:min-h-13 md:space-y-0 ${columns}`}>
+                  <span className="block min-w-0 text-sm font-medium break-all md:font-normal">{model}</span>
+                  <label className="flex items-center gap-2">
+                    <span className="w-24 shrink-0 text-xs text-muted-foreground md:hidden">{contextLabel}</span>
+                    <Input
+                      aria-label={`${contextLabel}: ${model}`}
+                      value={contextWindow}
+                      onChange={(event) =>
+                        updateDraft({
+                          contextWindowByModel: new Map(draft.contextWindowByModel).set(model, event.target.value),
+                        })
+                      }
+                      placeholder="e.g. 32768"
+                      inputMode="numeric"
+                      autoComplete="off"
+                    />
+                  </label>
                   <label className="flex items-center gap-2 text-sm">
                     <Checkbox
                       aria-label={`${reasoningLabel}: ${model}`}
@@ -249,7 +263,7 @@ function ModelReasoningFields({
                         })
                       }
                     />
-                    <span className="min-w-0 break-all">{model}</span>
+                    <span className="md:sr-only">{reasoningLabel}</span>
                   </label>
                   {reasoning.supportsReasoning ? (
                     <>

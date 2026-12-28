@@ -37,7 +37,7 @@ export const emptyReasoningDraft: ReasoningDraft = {
 };
 
 // Per-model settings the dialogs apply uniformly across every model ID entered
-// for the source, except reasoning, which is keyed by model ID. Pricing is USD
+// for the source, except reasoning and context window, which are keyed by model ID. Pricing is USD
 // per 1M tokens; blank means "unknown" (cost settles at $0 for that model).
 export type ModelSourceDraft = {
   supportsChatCompletions: boolean;
@@ -48,7 +48,7 @@ export type ModelSourceDraft = {
   supportsTools: boolean;
   supportsVision: boolean;
   reasoningByModel: Map<string, ReasoningDraft>;
-  contextWindow: string;
+  contextWindowByModel: Map<string, string>;
   maxOutputTokens: string;
   inputPer1M: string;
   cachedInputPer1M: string;
@@ -65,7 +65,7 @@ export const initialModelSourceDraft: ModelSourceDraft = {
   supportsTools: false,
   supportsVision: false,
   reasoningByModel: new Map(),
-  contextWindow: "",
+  contextWindowByModel: new Map(),
   maxOutputTokens: "",
   inputPer1M: "",
   cachedInputPer1M: "",
@@ -73,11 +73,40 @@ export const initialModelSourceDraft: ModelSourceDraft = {
   audioPerMinute: "",
 };
 
+export type ModelSourceDraftPatch =
+  | Partial<ModelSourceDraft>
+  | ((state: ModelSourceDraft) => Partial<ModelSourceDraft>);
+
 export function modelSourceDraftReducer(
   state: ModelSourceDraft,
-  patch: Partial<ModelSourceDraft>,
+  patch: ModelSourceDraftPatch,
 ): ModelSourceDraft {
-  return { ...state, ...patch };
+  return { ...state, ...(typeof patch === "function" ? patch(state) : patch) };
+}
+
+// The column is a database Integer; PostgreSQL rejects anything wider.
+const MAX_CONTEXT_WINDOW = 2_147_483_647;
+
+// Blank means "not configured" (null); undefined means the text is not a valid window.
+export function parseContextWindowInput(value: string): number | null | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  return parsed >= 1 && parsed <= MAX_CONTEXT_WINDOW ? parsed : undefined;
+}
+
+// First model whose context window text is invalid. A model whose text still equals
+// its initial text keeps its stored value, so it is not checked again.
+export function invalidContextWindowModel(
+  models: string[],
+  inputs: Map<string, string>,
+  initialInputs: Map<string, string> = new Map(),
+): string | undefined {
+  return models.find((model) => {
+    const input = inputs.get(model) ?? "";
+    return input !== (initialInputs.get(model) ?? "") && parseContextWindowInput(input) === undefined;
+  });
 }
 
 function parsePositiveInt(value: string): number | undefined {
@@ -191,7 +220,6 @@ export function modelInputsFromForm(
   values: ModelSourceFormValues,
   draft: ModelSourceDraft,
 ): ModelSourceModelInput[] {
-  const contextWindow = parsePositiveInt(draft.contextWindow);
   const maxOutputTokens = parsePositiveInt(draft.maxOutputTokens);
   const inputPer1M = parseNonNegativeFloat(draft.inputPer1M);
   const cachedInputPer1M = parseNonNegativeFloat(draft.cachedInputPer1M);
@@ -200,7 +228,7 @@ export function modelInputsFromForm(
   return splitModelIds(values.models).map((model) => ({
     model,
     displayName: model,
-    contextWindow,
+    contextWindow: parseContextWindowInput(draft.contextWindowByModel.get(model) ?? "") ?? null,
     maxOutputTokens,
     supportsStreaming: draft.supportsStreaming,
     supportsTools: draft.supportsTools,
@@ -259,7 +287,7 @@ export function reasoningMetadataForModel(
     : mergeReasoningMetadata(stored, draft.supportsReasoning, efforts, draft.defaultEffort);
 }
 
-// Derive the draft from an existing source. Apart from reasoning, the create UI
+// Derive the draft from an existing source. Apart from reasoning and context window, the create UI
 // applies one set of per-model settings to every model, so editing mirrors that
 // by reading the first model's values as the representative settings.
 export function draftFromSource(source: ModelSource): ModelSourceDraft {
@@ -275,7 +303,9 @@ export function draftFromSource(source: ModelSource): ModelSourceDraft {
     reasoningByModel: new Map(
       source.models.map((model) => [model.model, parseReasoningMetadata(model.rawMetadataJson)]),
     ),
-    contextWindow: numberToInput(firstModel?.contextWindow),
+    contextWindowByModel: new Map(
+      source.models.map((model) => [model.model, numberToInput(model.contextWindow)]),
+    ),
     maxOutputTokens: numberToInput(firstModel?.maxOutputTokens),
     inputPer1M: numberToInput(firstModel?.inputPer1M),
     cachedInputPer1M: numberToInput(firstModel?.cachedInputPer1M),
