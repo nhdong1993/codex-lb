@@ -25,6 +25,7 @@ import {
   mergeUpstreamModelMetadata,
   modelRowsFromSource,
   modelSourceDraftReducer,
+  parseContextWindowInput,
   parseNonNegativeFloat,
   parsePositiveInt,
   reasoningKey,
@@ -43,7 +44,6 @@ import type {
 } from "@/features/model-sources/schemas";
 
 type ModelDraftChangeFlags = {
-  contextWindow: boolean;
   maxOutputTokens: boolean;
   inputPer1M: boolean;
   cachedInputPer1M: boolean;
@@ -60,7 +60,6 @@ function getModelDraftChangeFlags(
   initialDraft: ModelSourceDraft,
 ): ModelDraftChangeFlags {
   return {
-    contextWindow: draft.contextWindow !== initialDraft.contextWindow,
     maxOutputTokens: draft.maxOutputTokens !== initialDraft.maxOutputTokens,
     inputPer1M: draft.inputPer1M !== initialDraft.inputPer1M,
     cachedInputPer1M: draft.cachedInputPer1M !== initialDraft.cachedInputPer1M,
@@ -87,7 +86,6 @@ function hasAnyModelDraftChange(flags: ModelDraftChangeFlags): boolean {
 // A row with no stored model takes every unanimous source-wide setting.
 function newRowChangeFlags(draft: ModelSourceDraft): ModelDraftChangeFlags {
   return {
-    contextWindow: true,
     maxOutputTokens: true,
     inputPer1M: true,
     cachedInputPer1M: true,
@@ -134,6 +132,7 @@ function rowSignature(rows: ModelRow[]): string {
       row.subagentsAllowed,
       row.fastMode,
       reasoningKey(row.reasoning),
+      parseContextWindowInput(row.contextWindow) ?? null,
       row.originModel,
     ]),
   );
@@ -200,7 +199,7 @@ function buildModelInputs(
         existingModel?.displayName && existingModel.displayName !== existingModel.model
           ? existingModel.displayName
           : model,
-      contextWindow: flags.contextWindow ? parsePositiveInt(draft.contextWindow) : existingModel?.contextWindow ?? null,
+      contextWindow: parseContextWindowInput(row.contextWindow) ?? null,
       maxOutputTokens: flags.maxOutputTokens
         ? parsePositiveInt(draft.maxOutputTokens)
         : existingModel?.maxOutputTokens ?? null,
@@ -314,7 +313,7 @@ export function ModelSourceEditDialog({
   const { t } = useTranslation();
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[min(64rem,calc(100%-2rem))]">
         <DialogHeader>
 	          <DialogTitle>{t("modelSources.editDialog.title")}</DialogTitle>
 	          <DialogDescription>{t("modelSources.editDialog.description")}</DialogDescription>

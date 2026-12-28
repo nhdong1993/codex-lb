@@ -691,6 +691,103 @@ test("the model source editor saves reasoning per model", async ({ page }) => {
   });
 });
 
+test("the model source editor saves the context window per model", async ({ page }) => {
+  const created = await page.request.post("/api/model-sources/", {
+    data: {
+      name: "smoke-context",
+      baseUrl: "http://127.0.0.1:9/v1",
+      models: [
+        { model: "relay/a", contextWindow: 131072 },
+        { model: "relay/b", contextWindow: 256000 },
+        { model: "relay/c" },
+      ],
+    },
+  });
+  expect(created.ok()).toBe(true);
+  const sourceId = ((await created.json()) as { id: string }).id;
+  const context = (dialog: Locator, model: string) =>
+    dialog.getByRole("textbox", { name: `Context window for ${model}`, exact: true });
+  const expectFits = async (dialog: Locator, width: number) => {
+    // The dialog zooms in from 95%, so wait for the settled width.
+    await expect
+      .poll(async () => Math.abs(((await dialog.boundingBox())?.width ?? 0) - Math.min(1024, width - 32)))
+      .toBeLessThanOrEqual(1);
+    expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  };
+
+  for (const size of [
+    { width: 1440, height: 900 },
+    { width: 768, height: 1024 },
+    { width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize(size);
+    await page.goto("/settings?section=models", { waitUntil: "domcontentloaded" });
+    await acceptTelemetryConsentIfShown(page);
+
+    await page.getByRole("button", { name: "Add source" }).click();
+    const create = page.getByRole("dialog", { name: "Create model source" });
+    await expect(create).toBeVisible();
+    await expectFits(create, size.width);
+    await page.keyboard.press("Escape");
+    await expect(create).toBeHidden();
+
+    await page.getByRole("button", { name: "Edit smoke-context model source" }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit model source" });
+    await expect(context(dialog, "relay/a")).toHaveValue("131072");
+    await expectFits(dialog, size.width);
+    const widest = context(dialog, "relay/c");
+    await widest.fill("2147483647");
+    expect(await widest.evaluate((input) => input.scrollWidth <= input.clientWidth)).toBe(true);
+    // One 36px control plus the row's 12px padding.
+    expect(await widest.evaluate((input) => input.closest("[class*='grid-cols-']")?.clientHeight)).toBe(48);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+  }
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.goto("/settings?section=models", { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Edit smoke-context model source" }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit model source" });
+    await expect(context(dialog, "relay/b")).toHaveValue("256000");
+    await expectFits(dialog, 1440);
+    // The runner's output folder is temporary; set SMOKE_SCREENSHOT_DIR to keep the pictures.
+    const screenshotDir = process.env.SMOKE_SCREENSHOT_DIR;
+    if (screenshotDir) {
+      await dialog.screenshot({ path: `${screenshotDir}/model-source-context-${colorScheme}.png` });
+    }
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+  }
+
+  await page.getByRole("button", { name: "Edit smoke-context model source" }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit model source" });
+  await context(dialog, "relay/b").fill("272000");
+  const update = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `/api/model-sources/${sourceId}` && response.request().method() === "PATCH",
+  );
+  await dialog.getByRole("button", { name: "Save" }).click();
+  expect((await update).ok()).toBe(true);
+  await expect(dialog).toBeHidden();
+
+  const listed = (await (await page.request.get("/api/model-sources/")).json()) as {
+    sources: { id: string; models: { model: string; contextWindow: number | null }[] }[];
+  };
+  const models = listed.sources.find((source) => source.id === sourceId)?.models ?? [];
+  expect(Object.fromEntries(models.map((model) => [model.model, model.contextWindow]))).toEqual({
+    "relay/a": 131072,
+    "relay/b": 272000,
+    "relay/c": null,
+  });
+
+  await page.getByRole("button", { name: "Edit smoke-context model source" }).click();
+  await expect(context(dialog, "relay/a")).toHaveValue("131072");
+  await expect(context(dialog, "relay/b")).toHaveValue("272000");
+  await expect(context(dialog, "relay/c")).toHaveValue("");
+});
+
 test("long Settings lists scroll inside a bounded frame instead of lengthening the page", async ({ page }) => {
   const longLists = (count: number): Record<string, unknown> => {
     const rows = Array.from({ length: count }, (_, index) => String(index + 1).padStart(3, "0"));

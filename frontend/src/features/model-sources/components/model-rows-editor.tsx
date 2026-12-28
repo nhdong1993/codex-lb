@@ -10,20 +10,24 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
+  DEFAULT_SOURCE_CONTEXT_WINDOW,
   bulkModelRows,
   findReasoningEffort,
   newModelRow,
   parseBulkModelEntries,
+  parseContextWindowInput,
   parseReasoningEffortsInput,
+  sharedContextWindow,
   sharedReasoning,
   type ModelRow,
   type ModelSourceFormValues,
   type RowReasoning,
 } from "@/features/model-sources/components/model-source-form";
+import { formatNumber } from "@/utils/formatters";
 
 const FILTER_MIN_ROWS = 6;
 // Fixed switch/button columns keep the header aligned with every row.
-const ROW_GRID = "grid grid-cols-[2.25rem_minmax(0,1fr)_minmax(0,1fr)_6rem_3.75rem_3.75rem_2rem] gap-2";
+const ROW_GRID = "grid grid-cols-[2.25rem_minmax(0,1fr)_minmax(0,1fr)_7rem_6rem_3.75rem_3.75rem_2rem] gap-2";
 const BULK_INPUT_ID = "model-source-bulk-models";
 
 const REASONING_STATES = {
@@ -40,8 +44,11 @@ export function ModelRowsEditor({ control }: ModelRowsEditorProps) {
   const { t } = useTranslation();
   const { fields, append, remove } = useFieldArray({ control, name: "models" });
   const rows = useWatch({ control, name: "models" });
-  const { errors, defaultValues } = useFormState({ control, name: "models" });
-  const [filter, setFilter] = useState("");
+  const { errors, defaultValues, submitCount } = useFormState({ control, name: "models" });
+  // Each Save clears the filter, so no row error stays hidden behind it.
+  const [filterState, setFilterState] = useState({ text: "", submitCount });
+  const filter = submitCount === filterState.submitCount ? filterState.text : "";
+  const setFilter = (text: string) => setFilterState({ text, submitCount });
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkText, setBulkText] = useState("");
   const [bulkInvalid, setBulkInvalid] = useState(false);
@@ -58,11 +65,14 @@ export function ModelRowsEditor({ control }: ModelRowsEditorProps) {
       );
     });
   const enabledCount = rows.filter((row) => row.isEnabled).length;
+  const hasBlankContextWindow = rows.some(
+    (row) => row.isEnabled && parseContextWindowInput(row.contextWindow) === null,
+  );
   const listError = errors.models?.root?.message ?? errors.models?.message;
 
   const addRow = () => {
     setFilter("");
-    append(newModelRow("", "", sharedReasoning(rows)));
+    append(newModelRow("", "", sharedReasoning(rows), sharedContextWindow(rows)));
   };
 
   const applyBulk = () => {
@@ -74,7 +84,8 @@ export function ModelRowsEditor({ control }: ModelRowsEditorProps) {
     // Pasting into a fresh form replaces its untouched blank rows.
     const blankRows = rows.flatMap((row, index) => (!row.model.trim() && row.originModel === null ? [index] : []));
     const added = bulkModelRows(rows, entries, (defaultValues?.models ?? []) as ModelRow[]);
-    remove(blankRows);
+    // A paste that adds nothing keeps the rows being filled in.
+    if (added.length > 0) remove(blankRows);
     append(added, { shouldFocus: false });
     setFilter("");
     setBulkText("");
@@ -115,11 +126,12 @@ export function ModelRowsEditor({ control }: ModelRowsEditorProps) {
       {/* Narrow screens scroll the table sideways so the ID inputs stay usable;
           inline-size containment keeps the table from widening the dialog. */}
       <div className="overflow-x-auto rounded-md border [contain:inline-size]">
-        <div className="min-w-[40rem]">
+        <div className="min-w-[47.5rem]">
           <div className={`${ROW_GRID} items-center border-b bg-muted/40 px-2 py-1.5 text-xs font-medium text-muted-foreground`}>
             <span>{t("modelSources.models.enabled")}</span>
             <span>{t("modelSources.models.modelId")}</span>
             <span>{t("modelSources.models.upstreamModel")}</span>
+            <span>{t("modelSources.models.contextWindow")}</span>
             <span>{t("modelSources.capabilities.reasoning")}</span>
             <span className="leading-tight">{t("modelSources.models.subagents")}</span>
             <span className="leading-tight">{t("modelSources.models.fastMode")}</span>
@@ -170,6 +182,25 @@ export function ModelRowsEditor({ control }: ModelRowsEditorProps) {
                             aria-label={t("modelSources.models.upstreamAria", { index: index + 1 })}
                             placeholder={t("modelSources.models.upstreamPlaceholder")}
                             autoComplete="off"
+                          />
+                        </FormControl>
+                        <FormMessage className="text-xs" />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={control}
+                    name={`models.${index}.contextWindow`}
+                    render={({ field: contextField }) => (
+                      <FormItem className="gap-1">
+                        <FormControl>
+                          <Input
+                            {...contextField}
+                            aria-label={t("modelSources.models.contextWindowAria", { model: rowLabel })}
+                            placeholder={t("modelSources.models.contextWindowPlaceholder")}
+                            inputMode="numeric"
+                            autoComplete="off"
+                            className="px-1"
                           />
                         </FormControl>
                         <FormMessage className="text-xs" />
@@ -232,6 +263,11 @@ export function ModelRowsEditor({ control }: ModelRowsEditorProps) {
         </div>
       </div>
       {listError ? <p className="text-sm text-destructive">{listError}</p> : null}
+      {hasBlankContextWindow ? (
+        <p className="text-xs text-amber-700 dark:text-amber-300">
+          {t("modelSources.fields.contextWindowDefault", { tokens: formatNumber(DEFAULT_SOURCE_CONTEXT_WINDOW) })}
+        </p>
+      ) : null}
 
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" size="sm" onClick={addRow}>

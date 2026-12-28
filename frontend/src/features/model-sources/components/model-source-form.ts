@@ -8,6 +8,18 @@ import type {
 } from "@/features/model-sources/schemas";
 
 const MAX_MODEL_ID_LENGTH = 255;
+// The model_source_models.context_window column is a PostgreSQL integer.
+const MAX_CONTEXT_WINDOW = 2_147_483_647;
+
+// Blank means "no override" (null); undefined means the text is not a whole
+// number the column can hold, so the form refuses it.
+export function parseContextWindowInput(value: string): number | null | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  return parsed >= 1 && parsed <= MAX_CONTEXT_WINDOW ? parsed : undefined;
+}
 
 // Mirrors DEFAULT_SOURCE_CONTEXT_WINDOW in app/modules/model_sources/catalog.py:
 // the window the model catalog advertises for a source model without one.
@@ -33,6 +45,7 @@ export type ModelRow = {
   subagentsAllowed: boolean;
   fastMode: boolean;
   reasoning: RowReasoning;
+  contextWindow: string;
   originModel: string | null;
 };
 
@@ -64,6 +77,7 @@ export function createModelSourceFormSchema(t: TFunction) {
             effortsInput: z.string(),
             defaultEffort: z.string(),
           }),
+          contextWindow: z.string(),
           originModel: z.string().nullable(),
         }),
       )
@@ -83,6 +97,13 @@ export function createModelSourceFormSchema(t: TFunction) {
           if (modelError) {
             ctx.addIssue({ code: "custom", path: [index, "model"], message: modelError });
           }
+          if (parseContextWindowInput(row.contextWindow) === undefined) {
+            ctx.addIssue({
+              code: "custom",
+              path: [index, "contextWindow"],
+              message: t("modelSources.validation.contextWindowInvalid"),
+            });
+          }
           if (row.upstreamModel.trim().length > MAX_MODEL_ID_LENGTH) {
             ctx.addIssue({
               code: "custom",
@@ -99,8 +120,17 @@ export type ModelSourceFormValues = z.infer<ReturnType<typeof createModelSourceF
 
 export type ModelEntry = { model: string; upstreamModel?: string };
 
-export function newModelRow(model = "", upstreamModel = "", reasoning = AUTO_REASONING): ModelRow {
-  return { model, upstreamModel, isEnabled: true, subagentsAllowed: true, fastMode: false, reasoning, originModel: null };
+export function newModelRow(model = "", upstreamModel = "", reasoning = AUTO_REASONING, contextWindow = ""): ModelRow {
+  return {
+    model,
+    upstreamModel,
+    isEnabled: true,
+    subagentsAllowed: true,
+    fastMode: false,
+    reasoning,
+    contextWindow,
+    originModel: null,
+  };
 }
 
 // The reasoning every row has in common, else Auto.
@@ -109,6 +139,13 @@ export function sharedReasoning(rows: ModelRow[]): RowReasoning {
   return first && rest.every((row) => reasoningKey(row.reasoning) === reasoningKey(first.reasoning))
     ? first.reasoning
     : AUTO_REASONING;
+}
+
+// The valid context window every row has in common, else blank.
+export function sharedContextWindow(rows: ModelRow[]): string {
+  const values = new Set(rows.map((row) => parseContextWindowInput(row.contextWindow)));
+  const [value] = values;
+  return values.size === 1 && typeof value === "number" ? String(value) : "";
 }
 
 // Bulk paste keeps the original text syntax: ``model`` or ``alias=upstream``
@@ -137,6 +174,7 @@ export function parseBulkModelEntries(value: string): ModelEntry[] | null {
 export function bulkModelRows(existing: ModelRow[], entries: ModelEntry[], stored: ModelRow[] = []): ModelRow[] {
   const present = new Set(existing.map((row) => row.model.trim()));
   const shared = sharedReasoning(existing);
+  const sharedWindow = sharedContextWindow(existing);
   return entries
     .filter((entry) => !present.has(entry.model))
     .map(({ model, upstreamModel = "" }) => {
@@ -145,7 +183,7 @@ export function bulkModelRows(existing: ModelRow[], entries: ModelEntry[], store
         (upstreamModel
           ? [...existing, ...stored].find((row) => row.model.trim() === upstreamModel)
           : undefined);
-      return newModelRow(model, upstreamModel, source?.reasoning ?? shared);
+      return newModelRow(model, upstreamModel, source?.reasoning ?? shared, source?.contextWindow ?? sharedWindow);
     });
 }
 
@@ -160,6 +198,7 @@ export function modelRowsFromSource(source: ModelSource): ModelRow[] {
       subagentsAllowed: metadata.block_subagents !== true,
       fastMode: advertisesFastMode(metadata),
       reasoning: rowReasoningFromMetadata(metadata),
+      contextWindow: numberToInput(model.contextWindow),
       originModel: model.model,
     };
   });
@@ -531,7 +570,6 @@ export type ModelSourceDraft = {
   toolTypes: SourceToolTypeFlags;
   toolTypeStates: SourceToolTypeOverrideStates;
   toolTypesTouched: SourceToolTypeFlags;
-  contextWindow: string;
   maxOutputTokens: string;
   inputPer1M: string;
   cachedInputPer1M: string;
@@ -551,7 +589,6 @@ export const initialModelSourceDraft: ModelSourceDraft = {
   toolTypes: NO_SOURCE_TOOL_TYPES,
   toolTypeStates: INHERIT_SOURCE_TOOL_TYPE_STATES,
   toolTypesTouched: NO_SOURCE_TOOL_TYPES,
-  contextWindow: "",
   maxOutputTokens: "",
   inputPer1M: "",
   cachedInputPer1M: "",
@@ -674,7 +711,6 @@ export function modelInputsFromForm(
   values: ModelSourceFormValues,
   draft: ModelSourceDraft,
 ): ModelSourceModelInput[] {
-  const contextWindow = parsePositiveInt(draft.contextWindow);
   const maxOutputTokens = parsePositiveInt(draft.maxOutputTokens);
   const inputPer1M = parseNonNegativeFloat(draft.inputPer1M);
   const cachedInputPer1M = parseNonNegativeFloat(draft.cachedInputPer1M);
@@ -685,7 +721,7 @@ export function modelInputsFromForm(
     return {
       model,
       displayName: model,
-      contextWindow,
+      contextWindow: parseContextWindowInput(row.contextWindow) ?? null,
       maxOutputTokens,
       supportsStreaming: draft.supportsStreaming,
       supportsTools: draft.supportsTools,
@@ -741,7 +777,6 @@ export function draftFromSource(source: ModelSource): ModelSourceDraft {
     toolTypes: toolStates.enabled,
     toolTypeStates: toolStates.states,
     toolTypesTouched: { ...NO_SOURCE_TOOL_TYPES },
-    contextWindow: numberToInput(firstModel?.contextWindow),
     maxOutputTokens: numberToInput(firstModel?.maxOutputTokens),
     inputPer1M: numberToInput(firstModel?.inputPer1M),
     cachedInputPer1M: numberToInput(firstModel?.cachedInputPer1M),

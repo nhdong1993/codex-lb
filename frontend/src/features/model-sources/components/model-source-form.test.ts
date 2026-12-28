@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next";
 import { describe, expect, it } from "vitest";
+import type { ModelSource, ModelSourceModel } from "@/features/model-sources/schemas";
 import {
   bulkModelRows,
   createModelSourceFormSchema,
@@ -9,10 +10,12 @@ import {
   mergeSubagentMetadata,
   mergeToolTypeMetadata,
   modelInputsFromForm,
+  modelRowsFromSource,
   modelSourceDraftReducer,
   modelsMissingContextWindow,
   newModelRow,
   parseBulkModelEntries,
+  parseContextWindowInput,
   parseReasoningEffortsInput,
   sourceToolTypeStates,
   unanimousExtraExperimentalTools,
@@ -375,5 +378,81 @@ describe("modelsMissingContextWindow", () => {
         { model: "http/old", contextWindow: null, isEnabled: false },
       ]),
     ).toEqual(["http/gpt-6-astra"]);
+  });
+});
+
+describe("model-source per-row context window", () => {
+  const values = { name: "source", baseUrl: "https://example.test/v1", apiKey: "" };
+  const row = (model: string, contextWindow: string, upstreamModel = "") => ({
+    ...newModelRow(model, upstreamModel),
+    contextWindow,
+  });
+
+  it.each([
+    ["", null],
+    ["   ", null],
+    ["1", 1],
+    [" 4096 ", 4096],
+    ["0131072", 131072],
+    ["2147483647", 2147483647],
+    ["0", undefined],
+    ["2147483648", undefined],
+    ["32,768", undefined],
+    ["1e5", undefined],
+    ["1.5", undefined],
+    ["128k", undefined],
+    ["-5", undefined],
+  ])("parses %j as %j", (input, expected) => {
+    expect(parseContextWindowInput(input)).toBe(expected);
+  });
+
+  it("rejects an invalid context window on its own row", () => {
+    const result = schema.safeParse({ ...values, models: [row("a", "272000"), row("b", "128k")] });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues).toEqual([
+      expect.objectContaining({ path: ["models", 1, "contextWindow"], message: "modelSources.validation.contextWindowInvalid" }),
+    ]);
+  });
+
+  it("loads and saves each model's own context window", () => {
+    const base = { id: 1, sourceId: "s", displayName: null, maxOutputTokens: null, supportsStreaming: true, supportsTools: false,
+      supportsVision: false, inputPer1M: null, cachedInputPer1M: null, outputPer1M: null, audioPerMinute: null,
+      rawMetadataJson: null, isEnabled: true, createdAt: "", updatedAt: "" } satisfies Omit<ModelSourceModel, "model" | "contextWindow">;
+    const source = { models: [
+      { ...base, model: "m0", contextWindow: 131072 },
+      { ...base, model: "m1", contextWindow: null },
+    ] } as unknown as ModelSource;
+    const rows = modelRowsFromSource(source);
+    expect(rows.map((r) => r.contextWindow)).toEqual(["131072", ""]);
+
+    const parsed = schema.parse({ ...values, models: [rows[0], { ...rows[1], contextWindow: " 500000 " }, row("m2", "")] });
+    expect(modelInputsFromForm(parsed, initialModelSourceDraft).map((model) => [model.model, model.contextWindow])).toEqual([
+      ["m0", 131072],
+      ["m1", 500000],
+      ["m2", null],
+    ]);
+  });
+
+  it("starts a new row empty unless given a context window", () => {
+    expect(newModelRow("a").contextWindow).toBe("");
+    expect(newModelRow("a", "", undefined, "272000").contextWindow).toBe("272000");
+  });
+
+  it("seeds pasted rows from the stored model, then the upstream target, then the shared value", () => {
+    const entries = parseBulkModelEntries("m0, alias=m1, fresh")!;
+    const stored = [row("m0", "131072"), row("m1", "")];
+    // m0 and m1 were removed from the form; the remaining rows share 256000.
+    const existing = [row("keep-a", "256000"), row("keep-b", " 256000")];
+    expect(bulkModelRows(existing, entries, stored).map((r) => [r.model, r.contextWindow])).toEqual([
+      ["m0", "131072"],
+      ["alias", ""],
+      ["fresh", "256000"],
+    ]);
+  });
+
+  it("seeds nothing shared when rows differ or are invalid", () => {
+    const entries = parseBulkModelEntries("fresh")!;
+    expect(bulkModelRows([row("a", "131072"), row("b", "256000")], entries)[0].contextWindow).toBe("");
+    expect(bulkModelRows([row("a", "128k"), row("b", "128k")], entries)[0].contextWindow).toBe("");
   });
 });

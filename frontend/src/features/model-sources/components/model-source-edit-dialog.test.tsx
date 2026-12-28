@@ -1167,3 +1167,124 @@ describe("ModelSourceEditDialog per-model reasoning", () => {
     expectReasoning("#2", "none · 2");
   });
 });
+
+describe("ModelSourceEditDialog per-model context window", () => {
+  const INVALID = "Use a whole number from 1 to 2147483647";
+
+  function sourceWith(windows: Array<[string, number | null, boolean?]>) {
+    const base = createModelSource().models[0];
+    return createModelSource({
+      models: windows.map(([model, contextWindow, isEnabled = true], index) => ({
+        ...base,
+        id: index + 1,
+        model,
+        displayName: model,
+        contextWindow,
+        isEnabled,
+      })),
+    });
+  }
+
+  function contextInput(model: string) {
+    return screen.getByRole("textbox", { name: `Context window for ${model}` });
+  }
+
+  function renderEdit(source: ModelSource, onSubmit = vi.fn().mockResolvedValue(undefined)) {
+    renderWithProviders(<ModelSourceEditDialog open busy={false} source={source} onOpenChange={vi.fn()} onSubmit={onSubmit} />);
+    return onSubmit;
+  }
+
+  const windows = (models: Array<{ model: string; contextWindow: number | null }>) =>
+    models.map((model) => [model.model, model.contextWindow]);
+
+  it("shows each model's own value and saves a change to one row only", async () => {
+    const user = userEvent.setup();
+    const onSubmit = renderEdit(sourceWith([["m0", 131072], ["m1", 256000], ["m2", 500000, false]]));
+    expect(screen.queryByLabelText("Context Window")).not.toBeInTheDocument();
+    expect(contextInput("m0")).toHaveValue("131072");
+    expect(contextInput("m1")).toHaveValue("256000");
+    expect(contextInput("m2")).toHaveValue("500000");
+
+    await user.clear(contextInput("m1"));
+    await user.type(contextInput("m1"), "272000");
+    const models = (await submitAndGetPayload(onSubmit, user)).models;
+    expect(windows(models)).toEqual([["m0", 131072], ["m1", 272000], ["m2", 500000]]);
+    expect(models[2].isEnabled).toBe(false);
+  });
+
+  it("saves a cleared row as null", async () => {
+    const user = userEvent.setup();
+    const onSubmit = renderEdit(sourceWith([["m0", 131072], ["m1", 256000]]));
+    await user.clear(contextInput("m0"));
+    expect(windows((await submitAndGetPayload(onSubmit, user)).models)).toEqual([["m0", null], ["m1", 256000]]);
+  });
+
+  it("sends no models when the value is retyped in an equivalent form", async () => {
+    const user = userEvent.setup();
+    const onSubmit = renderEdit(sourceWith([["m0", 131072]]));
+    await user.clear(contextInput("m0"));
+    await user.type(contextInput("m0"), "0131072");
+    expect((await submitAndGetPayload(onSubmit, user)).models).toBeUndefined();
+  });
+
+  it("keeps a row's value through a rename", async () => {
+    const user = userEvent.setup();
+    const onSubmit = renderEdit(sourceWith([["m0", 131072], ["m1", 256000]]));
+    await user.clear(screen.getByLabelText("Model ID 1"));
+    await user.type(screen.getByLabelText("Model ID 1"), "renamed");
+    expect(windows((await submitAndGetPayload(onSubmit, user)).models)).toEqual([["renamed", 131072], ["m1", 256000]]);
+  });
+
+  it("blocks an invalid value and clears the filter so the error is visible", async () => {
+    const user = userEvent.setup();
+    const onSubmit = renderEdit(sourceWith(Array.from({ length: 6 }, (_, index) => [`m-${index + 1}`, 131072] as [string, number])));
+    await user.clear(contextInput("m-6"));
+    await user.type(contextInput("m-6"), "32,768");
+    await user.type(screen.getByRole("textbox", { name: "Filter models" }), "m-1");
+    expect(screen.queryByRole("textbox", { name: "Context window for m-6" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(INVALID)).toBeInTheDocument();
+    expect(contextInput("m-6")).toHaveValue("32,768");
+    expect(screen.getByRole("textbox", { name: "Filter models" })).toHaveValue("");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("seeds an added row with the shared value", async () => {
+    const user = userEvent.setup();
+    renderEdit(sourceWith([["m0", 131072], ["m1", 131072]]));
+    await user.click(screen.getByRole("button", { name: "Add model" }));
+    expect(contextInput("#3")).toHaveValue("131072");
+  });
+
+  it("leaves an added row empty when the rows differ", async () => {
+    const user = userEvent.setup();
+    renderEdit(sourceWith([["m0", 131072], ["m1", 256000]]));
+    await user.click(screen.getByRole("button", { name: "Add model" }));
+    expect(contextInput("#3")).toHaveValue("");
+  });
+
+  it("keeps a draft row when a paste only lists existing IDs", async () => {
+    const user = userEvent.setup();
+    renderEdit(sourceWith([["m0", 131072], ["m1", 256000]]));
+    await user.click(screen.getByRole("button", { name: "Add model" }));
+    await user.type(contextInput("#3"), "500000");
+    await user.click(screen.getByRole("button", { name: "Paste list" }));
+    await user.type(screen.getByRole("textbox", { name: /One entry per line/ }), "m0");
+    await user.click(screen.getByRole("button", { name: "Add to list" }));
+    expect(contextInput("#3")).toHaveValue("500000");
+  });
+
+  it("saves null for a pasted alias whose seeded value was cleared", async () => {
+    const user = userEvent.setup();
+    const onSubmit = renderEdit(sourceWith([["m0", 131072], ["m1", 256000]]));
+    await user.click(screen.getByRole("button", { name: "Remove m0" }));
+    await user.click(screen.getByRole("button", { name: "Paste list" }));
+    await user.type(screen.getByRole("textbox", { name: /One entry per line/ }), "alias=m0");
+    await user.click(screen.getByRole("button", { name: "Add to list" }));
+    expect(contextInput("alias")).toHaveValue("131072");
+
+    await user.clear(contextInput("alias"));
+    expect(windows((await submitAndGetPayload(onSubmit, user)).models)).toEqual([["m1", 256000], ["alias", null]]);
+  });
+});

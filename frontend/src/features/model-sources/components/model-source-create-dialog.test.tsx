@@ -31,15 +31,42 @@ describe("ModelSourceCreateDialog", () => {
     });
   });
 
-  it("shows the default context window only while the field is blank", async () => {
+  it("shows the default context window hint while an enabled row is blank", async () => {
     const user = userEvent.setup();
     renderWithProviders(<ModelSourceCreateDialog open busy={false} onOpenChange={vi.fn()} onSubmit={vi.fn()} />);
     const hint =
-      "Blank inherits the context window from a matching registry model, or falls back to 128,000 tokens when no match exists.";
+      "A blank context window sets no override for that model: its metadata decides first, then a matching registry model, then the 128,000-token default.";
 
+    expect(screen.queryByLabelText("Context Window")).not.toBeInTheDocument();
     expect(screen.getByText(hint)).toBeInTheDocument();
-    await user.type(screen.getByLabelText("Context Window"), "272000");
+    await user.type(screen.getByRole("textbox", { name: "Context window for #1" }), "272000");
     expect(screen.queryByText(hint)).not.toBeInTheDocument();
+  });
+
+  it("creates each model with its own context window", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    renderWithProviders(<ModelSourceCreateDialog open busy={false} onOpenChange={vi.fn()} onSubmit={onSubmit} />);
+    await fillSource(user);
+    await user.type(screen.getByLabelText("Model ID 1"), "http/a");
+    await user.type(screen.getByRole("textbox", { name: "Context window for http/a" }), "272000");
+    await user.click(screen.getByRole("button", { name: "Add model" }));
+    await user.clear(screen.getByRole("textbox", { name: "Context window for #2" }));
+    await user.type(screen.getByLabelText("Model ID 2"), "http/b");
+    await user.type(screen.getByRole("textbox", { name: "Context window for http/b" }), "500000");
+    await user.click(screen.getByRole("button", { name: "Add model" }));
+    await user.type(screen.getByLabelText("Model ID 3"), "http/c");
+    await user.clear(screen.getByRole("textbox", { name: "Context window for http/c" }));
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(
+      onSubmit.mock.calls[0][0].models.map((model: { model: string; contextWindow: number | null }) => [model.model, model.contextWindow]),
+    ).toEqual([
+      ["http/a", 272000],
+      ["http/b", 500000],
+      ["http/c", null],
+    ]);
   });
 
   it("writes explicit opt-outs when Reasoning is Off or Web search is toggled on then off during create", async () => {
