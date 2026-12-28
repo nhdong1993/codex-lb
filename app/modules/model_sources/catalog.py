@@ -22,6 +22,10 @@ SOURCE_MODEL_PRIORITY_BASE = 1000
 # payloads regardless of normalization order.
 _SEARCH_TOOL_TYPES = frozenset({"web_search", "web_search_preview"})
 
+# Codex parses ``default_verbosity`` as this enum and rejects the whole catalog
+# on any other value, so an operator typo must not reach the wire.
+_CODEX_VERBOSITY_LEVELS = frozenset({"low", "medium", "high"})
+
 
 def source_models_to_upstream_models(sources: list[ModelSource]) -> list[UpstreamModel]:
     models: list[UpstreamModel] = []
@@ -77,6 +81,15 @@ def _to_upstream_model(source: ModelSource, source_model: ModelSourceModel) -> U
         _default_reasoning_level_from_metadata(raw, reasoning_levels) if reasoning_opted_in else None
     )
     base_instructions = raw.get("base_instructions")
+    support_verbosity = raw.get("support_verbosity") is True
+    default_verbosity_raw = raw.get("default_verbosity")
+    default_verbosity = (
+        default_verbosity_raw.strip()
+        if support_verbosity
+        and isinstance(default_verbosity_raw, str)
+        and default_verbosity_raw.strip() in _CODEX_VERBOSITY_LEVELS
+        else None
+    )
     return UpstreamModel(
         slug=source_model.model,
         display_name=display_name,
@@ -87,8 +100,9 @@ def _to_upstream_model(source: ModelSource, source_model: ModelSourceModel) -> U
         supported_reasoning_levels=reasoning_levels,
         default_reasoning_level=default_reasoning_level,
         supports_reasoning_summaries=reasoning_opted_in and raw.get("supports_reasoning_summaries") is True,
-        support_verbosity=False,
-        default_verbosity=None,
+        support_verbosity=support_verbosity,
+        default_verbosity=default_verbosity,
+        # Source models are served over HTTP only; the websocket path refuses them.
         prefer_websockets=False,
         supports_parallel_tool_calls=source_model.supports_tools,
         supported_in_api=True,
