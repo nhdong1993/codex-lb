@@ -21,7 +21,7 @@ def test_images_default_model_migration_keeps_data_downgrades_and_reupgrades(tmp
     url = f"sqlite+aiosqlite:///{database}"
     config = _build_alembic_config(url)
     script = ScriptDirectory.from_config(config)
-    assert script.get_heads() == [REVISION]
+    assert script.get_heads() == ["20261229_010000_add_api_key_allowed_image_models"]
     assert script.get_revision(REVISION).down_revision == PARENT
     run_upgrade(url, PARENT, bootstrap_legacy=False)
     engine = create_engine(f"sqlite:///{database}")

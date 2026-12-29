@@ -20,7 +20,7 @@ def test_client_app_tags_migration_backfill_downgrade_reupgrade_and_single_head(
     database = tmp_path / "client-app-tags.db"
     url = f"sqlite+aiosqlite:///{database}"
     config = _build_alembic_config(url)
-    assert ScriptDirectory.from_config(config).get_heads() == ["20261229_000000_add_images_default_model"]
+    assert ScriptDirectory.from_config(config).get_heads() == ["20261229_010000_add_api_key_allowed_image_models"]
     run_upgrade(url, PARENT, bootstrap_legacy=False)
     engine = create_engine(f"sqlite:///{database}")
     try:

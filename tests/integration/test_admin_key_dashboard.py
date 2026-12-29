@@ -24,6 +24,7 @@ PROFILE_FIELDS = {
     "expiresAt",
     "lastUsedAt",
     "allowedModels",
+    "allowedImageModels",
     "enforcedModel",
     "allowedReasoningEfforts",
     "enforcedReasoningEffort",

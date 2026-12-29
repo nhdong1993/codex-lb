@@ -16,7 +16,7 @@ def test_source_websocket_migration_defaults_and_round_trip(tmp_path: Path):
     path = tmp_path / "source-ws.db"
     url = f"sqlite+aiosqlite:///{path}"
     config = _build_alembic_config(url)
-    assert ScriptDirectory.from_config(config).get_heads() == ["20261229_000000_add_images_default_model"]
+    assert ScriptDirectory.from_config(config).get_heads() == ["20261229_010000_add_api_key_allowed_image_models"]
     run_upgrade(url, PARENT, bootstrap_legacy=False)
     engine = create_engine(f"sqlite:///{path}")
     try:

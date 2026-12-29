@@ -21,7 +21,7 @@ COLUMNS = {
 def test_upgrade_preserves_existing_accounts_and_round_trips(tmp_path: Path):
     url = f"sqlite+aiosqlite:///{tmp_path / 'subscription.db'}"
     config = _build_alembic_config(url)
-    assert ScriptDirectory.from_config(config).get_heads() == ["20261229_000000_add_images_default_model"]
+    assert ScriptDirectory.from_config(config).get_heads() == ["20261229_010000_add_api_key_allowed_image_models"]
     run_upgrade(url, PARENT, bootstrap_legacy=False)
     engine = create_engine(url.replace("+aiosqlite", ""))
     try:

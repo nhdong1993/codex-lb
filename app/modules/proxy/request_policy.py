@@ -10,6 +10,7 @@ from app.core.clients.proxy import ProxyResponseError
 from app.core.errors import OpenAIErrorEnvelope, openai_error
 from app.core.exceptions import ProxyModelNotAllowed, ProxyReasoningEffortNotAllowed
 from app.core.openai.exceptions import ClientPayloadError
+from app.core.openai.images import is_supported_image_model
 from app.core.openai.model_registry import ModelRegistry, canonical_service_tier_value, get_model_registry
 from app.core.openai.requests import (
     ResponsesCompactRequest,
@@ -130,6 +131,18 @@ def validate_model_access(api_key: ApiKeyData | None, model: str | None) -> None
     allowed_models = {resolve_model_alias(allowed_model) for allowed_model in api_key.allowed_models}
     effective_model = resolve_model_alias(model)
     if model is None or effective_model in allowed_models:
+        return
+    raise ProxyModelNotAllowed(f"This API key does not have access to model '{model}'")
+
+
+def effective_image_model(api_key: ApiKeyData | None, requested_model: str) -> str:
+    """Apply the key's enforced model to an Images request; one that is not an image model governs text only."""
+    enforced = api_key.enforced_model if api_key is not None else None
+    return enforced if enforced is not None and is_supported_image_model(enforced) else requested_model
+
+
+def validate_image_model_access(api_key: ApiKeyData | None, model: str) -> None:
+    if api_key is None or api_key.allowed_image_models is None or model in api_key.allowed_image_models:
         return
     raise ProxyModelNotAllowed(f"This API key does not have access to model '{model}'")
 

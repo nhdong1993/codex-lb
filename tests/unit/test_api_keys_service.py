@@ -97,6 +97,9 @@ class _FakeApiKeysRepository(ApiKeysRepositoryProtocol):
             row.source_assignments = self._source_assignments.get(key_id, [])
         return row
 
+    async def lock(self, key_id: str) -> None:
+        del key_id
+
     async def get_for_limit_enforcement(self, key_id: str) -> ApiKey | None:
         return await self.get_by_id(key_id)
 
@@ -150,6 +153,7 @@ class _FakeApiKeysRepository(ApiKeysRepositoryProtocol):
         name: str | _Unset = _UNSET,
         usage_group: str | None | _Unset = _UNSET,
         allowed_models: str | None | _Unset = _UNSET,
+        allowed_image_models: str | None | _Unset = _UNSET,
         apply_to_codex_model: bool | _Unset = _UNSET,
         enforced_model: str | None | _Unset = _UNSET,
         enforced_reasoning_effort: str | None | _Unset = _UNSET,
@@ -173,6 +177,7 @@ class _FakeApiKeysRepository(ApiKeysRepositoryProtocol):
         for field, value in {
             "name": name,
             "allowed_models": allowed_models,
+            "allowed_image_models": allowed_image_models,
             "apply_to_codex_model": apply_to_codex_model,
             "enforced_model": enforced_model,
             "enforced_reasoning_effort": enforced_reasoning_effort,

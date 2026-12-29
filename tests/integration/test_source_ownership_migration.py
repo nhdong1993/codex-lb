@@ -13,7 +13,7 @@ from app.db.migrate import _build_alembic_config, check_schema_drift, run_upgrad
 pytestmark = pytest.mark.integration
 PARENT = "20260923_000000_add_new_account_warmup_setting"
 REVISION = "20260926_000000_add_source_ownership"
-HEAD = "20261229_000000_add_images_default_model"
+HEAD = "20261229_010000_add_api_key_allowed_image_models"
 
 
 def test_source_ownership_migration_preserves_historical_logs(tmp_path: Path):

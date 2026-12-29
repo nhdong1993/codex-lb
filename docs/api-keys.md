@@ -31,6 +31,8 @@ Keys can also be scoped to specific accounts, so a key draws quota only from the
 
 Open `/key-dashboard` and enter an active API key to view that key's name and masked prefix, lifecycle and policy details, configured usage limits, lifetime request/token/cost totals, and latest request logs with the calling app and reasoning effort. This page does not require the administrator dashboard password. While the browser tab is visible, the open Overview or Group keys tab refreshes itself every 30 seconds; a later request-log page stays where it is until you change pages or click Refresh.
 
+The Overview tab lists the key's assigned models in two panels, **Regular models** and **Image models**, with the exact names to use in a client.
+
 Beside the usage limits, the small **Usage over time** panel plots this key's requests, tokens, or USD cost per hour for the last 24 hours or 7 days, with the total and the hourly peak. Point at the line to read one hour in your browser's time zone. It refreshes every 5 minutes and when you click Refresh, and excludes internal warmup traffic. It shows what was consumed, not past percentages of a limit.
 
 The **Group keys** tab compares usage across keys in the same usage group over the last 30 days. Administrators assign a group in the **Usage group** field when creating or editing an API key. Use the same group name on each member; names are case-sensitive and surrounding spaces are trimmed. Leave the field blank to remove a key from sharing. Existing keys start without a group.
@@ -48,6 +50,14 @@ The key is sent only as a Bearer header and stays in the current tab's memory by
 Select a key on the **APIs** page and click **Open key dashboard** to see its Overview (including the usage panel) and Group keys tabs without the key itself. This also works for disabled and expired keys, whose holders can no longer sign in to `/key-dashboard`. There is no Install tab: setup scripts contain the raw key, and codex-lb stores only its hash.
 
 Only administrators can open this view; guests and API key holders are refused by the server. It shows the same privacy-safe fields the holder sees and changes nothing: limits, last-used time, and any key remembered on `/key-dashboard` in the same browser stay as they are.
+
+## Image models
+
+Each key has its own list of allowed image models, separate from **Allowed models**. The default is every image model, also for a key whose regular models are restricted. In the key's create or edit dialog, pick names under **Allowed image models**, or tick **Turn off the Images API for this key**. Both apply to `/v1/images/generations`, `/v1/images/edits` and the Codex image endpoints; a model outside the list gets `403 model_not_allowed`. The setting does not cover the built-in `image_generation` tool of the Responses API.
+
+A key created before this setting whose allowed models include `gpt-image-*` names keeps exactly those image models until you change its image list. An enforced model applies to images only when it is an image model.
+
+In the API, send `allowedImageModels`: `null` allows all, `["gpt-image-2"]` allows one, and `[]` turns images off.
 
 ## Reserved accounts
 

@@ -1326,6 +1326,8 @@ class ApiKey(Base):
     key_prefix: Mapped[str] = mapped_column(String, nullable=False)
     usage_group: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     allowed_models: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # NULL: not configured (image names in ``allowed_models``, else all). JSON ``null``: all. ``[]``: none.
+    allowed_image_models: Mapped[str | None] = mapped_column(Text, nullable=True)
     apply_to_codex_model: Mapped[bool] = mapped_column(
         Boolean,
         default=False,

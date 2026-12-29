@@ -341,6 +341,7 @@ from app.modules.proxy.request_policy import (
     apply_enforced_service_tier_model_fallback,
     apply_model_plan_service_tier_fallback,
     apply_prohibit_fast_mode,
+    effective_image_model,
     enforce_strict_function_tools_format,
     enforce_strict_text_format,
     extract_source_reasoning_effort,
@@ -355,6 +356,7 @@ from app.modules.proxy.request_policy import (
     restore_source_reasoning_effort,
     sanitize_source_chat_payload,
     strip_terminal_compaction_trigger_input,
+    validate_image_model_access,
     validate_model_access,
     validate_top_level_compaction_trigger_input_shape,
 )
@@ -3785,29 +3787,10 @@ async def _proxy_images_generation_request(
     # a deterministic 400 at the API boundary.
     settings = proxy_service_module.get_settings()
     requested_model = payload.model  # may be None; resolved below.
-    effective_model = _effective_model_for_api_key(
+    effective_model = effective_image_model(
         api_key,
         requested_model or settings.images_default_model,
     )
-    if not images_service_module.is_supported_image_model(effective_model):
-        record_images_route_observability(
-            route=route,
-            model=effective_model,
-            stream=stream_requested,
-            status=400,
-            outcome="invalid_request",
-            started_at=started_at,
-        )
-        return _logged_error_json_response(
-            request,
-            400,
-            images_service_module.make_invalid_request_error(
-                f"Effective model '{effective_model}' is not a 'gpt-image-*' model. "
-                f"This API key is pinned to '{effective_model}' which cannot be used on "
-                f"/v1/images/* routes; use a key that allows gpt-image models.",
-                param="model",
-            ),
-        )
     if effective_model != requested_model:
         # Rebind ``payload.model`` so the validation matrix below, the
         # downstream translation, request logging, and tool config all
@@ -3832,7 +3815,7 @@ async def _proxy_images_generation_request(
     host_model = resolve_default_host_model()
 
     try:
-        validate_model_access(api_key, effective_model)
+        validate_image_model_access(api_key, effective_model)
     except ProxyModelNotAllowed:
         record_images_route_observability(
             route=route,
@@ -3937,29 +3920,10 @@ async def _proxy_images_edit_request(
     # ``_proxy_images_generation_request``.
     settings = proxy_service_module.get_settings()
     requested_model = payload.model
-    effective_model = _effective_model_for_api_key(
+    effective_model = effective_image_model(
         api_key,
         requested_model or settings.images_default_model,
     )
-    if not images_service_module.is_supported_image_model(effective_model):
-        record_images_route_observability(
-            route=route,
-            model=effective_model,
-            stream=stream_requested,
-            status=400,
-            outcome="invalid_request",
-            started_at=started_at,
-        )
-        return _logged_error_json_response(
-            request,
-            400,
-            images_service_module.make_invalid_request_error(
-                f"Effective model '{effective_model}' is not a 'gpt-image-*' model. "
-                f"This API key is pinned to '{effective_model}' which cannot be used on "
-                f"/v1/images/* routes; use a key that allows gpt-image models.",
-                param="model",
-            ),
-        )
     if effective_model != requested_model:
         payload = payload.model_copy(update={"model": effective_model})
 
@@ -3981,7 +3945,7 @@ async def _proxy_images_edit_request(
     host_model = resolve_default_host_model()
 
     try:
-        validate_model_access(api_key, effective_model)
+        validate_image_model_access(api_key, effective_model)
     except ProxyModelNotAllowed:
         record_images_route_observability(
             route=route,

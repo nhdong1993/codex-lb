@@ -18,6 +18,7 @@ class KeyDashboardProfile(DashboardModel):
     expires_at: datetime | None = None
     last_used_at: datetime | None = None
     allowed_models: list[str] | None = None
+    allowed_image_models: list[str] | None = None
     enforced_model: str | None = None
     allowed_reasoning_efforts: list[str] | None = None
     enforced_reasoning_effort: str | None = None

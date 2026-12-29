@@ -9,7 +9,7 @@ pipeline.
 
 ### Requirement: OpenAI-compatible image generation endpoint
 
-The system SHALL expose `POST /v1/images/generations` and accept the OpenAI Images API request shape (`model`, `prompt`, `n`, `size`, `quality`, `background`, `output_format`, `output_compression`, `moderation`, `partial_images`, `stream`, `user`). The endpoint MUST require `model` to be an admitted image model name (see "Image model names are admitted by pattern"). When `model` is omitted, the effective model MUST resolve as the API key's `enforced_model`, otherwise the effective `images_default_model` (dashboard value, else `CODEX_LB_IMAGES_DEFAULT_MODEL`, else `gpt-image-2`). The endpoint MUST NOT expose the internal "host" Responses model used to invoke the built-in `image_generation` tool.
+The system SHALL expose `POST /v1/images/generations` and accept the OpenAI Images API request shape (`model`, `prompt`, `n`, `size`, `quality`, `background`, `output_format`, `output_compression`, `moderation`, `partial_images`, `stream`, `user`). The endpoint MUST require `model` to be an admitted image model name (see "Image model names are admitted by pattern"). When `model` is omitted, the effective model MUST resolve as the API key's `enforced_model` when it is an image model, otherwise the effective `images_default_model` (dashboard value, else `CODEX_LB_IMAGES_DEFAULT_MODEL`, else `gpt-image-2`). The endpoint MUST NOT expose the internal "host" Responses model used to invoke the built-in `image_generation` tool.
 
 #### Scenario: Compatible image generation request returns a JSON envelope
 
@@ -98,9 +98,9 @@ When a client requests `stream=true` on `/v1/images/generations` or `/v1/images/
 
 ### Requirement: Image routes participate in usage accounting and policy
 
-The system SHALL apply API-key allowed-model policy and model-scoped usage
+The system SHALL apply the API key's image-model policy and model-scoped usage
 limits to `/v1/images/*` using the effective public image model: the API key's
-`enforced_model` when present, otherwise the requested model or configured image
+`enforced_model` when it is an image model, otherwise the requested model or configured image
 default. The system SHALL record that effective public image value in the
 request log's `model` column once the
 upstream response id becomes known. When upstream reports image input or output
@@ -119,8 +119,8 @@ image response and transfer ownership to the tracked retrying release fallback.
 
 #### Scenario: API key allowed-model policy blocks gpt-image-2
 
-- **GIVEN** an API key has no enforced model
-- **WHEN** its `allowed_models` list does not include `gpt-image-2`
+- **GIVEN** an API key has no enforced image model
+- **WHEN** its image policy does not include `gpt-image-2`, or allows no image model
 - **THEN** requests to `/v1/images/generations` or `/v1/images/edits` with `model=gpt-image-2` return 403 `model_not_allowed`
 
 #### Scenario: Request log surfaces the publicly requested image model
@@ -154,6 +154,12 @@ image response and transfer ownership to the tracked retrying release fallback.
 - **AND** settlement ownership transfers to a persistence-drained fallback release task
 - **AND** transient release failures keep that task tracked and retrying until release succeeds or graceful persistence drain reports timeout
 - **AND** a successful fallback restores pre-reserved quota exactly once without recording `response.usage` or starting a second image settlement
+
+#### Scenario: Regular model restrictions do not block images
+
+- **GIVEN** an API key that allows or enforces only regular models and has no image policy
+- **WHEN** it sends a valid image generation or edit request with an admitted image model
+- **THEN** the request is authorized with that image model
 
 ### Requirement: Image routes expose bounded operational observability
 
@@ -334,7 +340,7 @@ The Images adapter MUST accept `gpt-image-2.5-sunburst`, `gpt-image-2.5-flare`, 
 
 Existing trailing-slash and mounted-path behavior MUST remain equivalent for these names.
 
-After existing request-schema admission, the effective public image model MUST be the API key's `enforced_model` when present. Otherwise it is the explicit requested model, and otherwise the effective `images_default_model`. Cross-field parameter validation, allowed-model checks, model-scoped reservations, tool forwarding and request accounting MUST use that effective public model. The adapter MUST forward that effective ID unchanged in the internal `image_generation` tool's `model`, independently of the Responses host model. An enforced non-image model MUST continue to produce HTTP 400 with `param: model` on the Images routes.
+After existing request-schema admission, the effective public image model MUST be the API key's `enforced_model` when that is an image model. Otherwise it is the explicit requested model, and otherwise the effective `images_default_model`. Cross-field parameter validation, image-policy checks, model-scoped reservations, tool forwarding and request accounting MUST use that effective public model. The adapter MUST forward that effective ID unchanged in the internal `image_generation` tool's `model`, independently of the Responses host model. An enforced model that is not an image model MUST have no effect on the Images routes.
 
 On the verified paid ChatGPT path, upstream reports `gpt-image-2-codex` for every request, whatever model is requested. The requested name therefore serves client compatibility, API-key policy and accounting; it does not select an engine. The built-in default MUST remain `gpt-image-2`.
 
@@ -457,7 +463,7 @@ Profile selection MUST be:
 
 A name that is not admitted MUST return HTTP 400 with an OpenAI `invalid_request_error` and `param: model`, without opening an upstream request. A name that is syntactically valid but mistyped (for example `gpt-image-2.6-flar`) is admitted. The upstream paid ChatGPT path does not select an engine by name, so the adapter does not try to detect such typos.
 
-API-key `allowed_models` and `enforced_model` checks MUST keep comparing exact effective IDs, so pattern admission MUST NOT widen what a restricted key may use.
+API-key image-policy and `enforced_model` checks MUST keep comparing exact effective IDs, so pattern admission MUST NOT widen what a restricted key may use.
 
 #### Scenario: New and future names are admitted and forwarded unchanged
 
@@ -487,7 +493,7 @@ API-key `allowed_models` and `enforced_model` checks MUST keep comparing exact e
 - an explicit `null` returns the setting to inheritance;
 - a string is stored when it is an admitted image model name. Any other string, including an empty one, MUST return HTTP 400 and change nothing.
 
-Images routes MUST read the setting through the request-bound dashboard overlay. The effective model MUST resolve in this order: the API key's `enforced_model`; otherwise the requested model; otherwise the effective `images_default_model`. A saved value MUST apply on the replica that accepted the PUT for the next request, and on other replicas after the existing settings-snapshot invalidation.
+Images routes MUST read the setting through the request-bound dashboard overlay. The effective model MUST resolve in this order: the API key's `enforced_model` when it is an image model; otherwise the requested model; otherwise the effective `images_default_model`. A saved value MUST apply on the replica that accepted the PUT for the next request, and on other replicas after the existing settings-snapshot invalidation.
 
 The dashboard MUST show the setting as one row in Settings → Advanced → Models, using the shared inherited affordance.
 - Saving an empty field sends `null`.

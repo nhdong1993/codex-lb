@@ -170,6 +170,10 @@ class ApiKeysRepository:
         result = await self._session.execute(self._select_api_key().where(ApiKey.id == key_id))
         return result.scalar_one_or_none()
 
+    async def lock(self, key_id: str) -> None:
+        """Hold the key's row until commit. ``SELECT ... FOR UPDATE`` would be ignored by SQLite."""
+        await self._session.execute(update(ApiKey).where(ApiKey.id == key_id).values(name=ApiKey.name))
+
     async def get_for_limit_enforcement(self, key_id: str) -> ApiKey | None:
         """Admission-path load for ``enforce_limits_for_request``.
 
@@ -352,6 +356,7 @@ class ApiKeysRepository:
         name: str | _Unset = _UNSET,
         usage_group: str | None | _Unset = _UNSET,
         allowed_models: str | None | _Unset = _UNSET,
+        allowed_image_models: str | None | _Unset = _UNSET,
         apply_to_codex_model: bool | _Unset = _UNSET,
         enforced_model: str | None | _Unset = _UNSET,
         enforced_reasoning_effort: str | None | _Unset = _UNSET,
@@ -380,6 +385,9 @@ class ApiKeysRepository:
         if allowed_models is not _UNSET:
             assert allowed_models is None or isinstance(allowed_models, str)
             row.allowed_models = allowed_models
+        if allowed_image_models is not _UNSET:
+            assert allowed_image_models is None or isinstance(allowed_image_models, str)
+            row.allowed_image_models = allowed_image_models
         if apply_to_codex_model is not _UNSET:
             assert isinstance(apply_to_codex_model, bool)
             row.apply_to_codex_model = apply_to_codex_model

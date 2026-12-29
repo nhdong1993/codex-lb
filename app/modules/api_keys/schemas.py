@@ -29,6 +29,7 @@ class ApiKeyCreateRequest(DashboardModel):
     usage_group: Annotated[str, StringConstraints(strip_whitespace=True, max_length=128)] | None = None
     name: str = Field(min_length=1, max_length=128)
     allowed_models: list[str] | None = None
+    allowed_image_models: list[str] | None = None
     apply_to_codex_model: bool = False
     enforced_model: str | None = Field(default=None, min_length=1)
     enforced_reasoning_effort: str | None = Field(
@@ -51,6 +52,7 @@ class ApiKeyUpdateRequest(DashboardModel):
     usage_group: Annotated[str, StringConstraints(strip_whitespace=True, max_length=128)] | None = None
     name: str | None = Field(default=None, min_length=1, max_length=128)
     allowed_models: list[str] | None = None
+    allowed_image_models: list[str] | None = None
     apply_to_codex_model: bool | None = None
     enforced_model: str | None = Field(default=None, min_length=1)
     enforced_reasoning_effort: str | None = Field(
@@ -84,6 +86,7 @@ class ApiKeyResponse(DashboardModel):
     name: str
     key_prefix: str
     allowed_models: list[str] | None
+    allowed_image_models: list[str] | None
     apply_to_codex_model: bool = False
     enforced_model: str | None
     enforced_reasoning_effort: str | None

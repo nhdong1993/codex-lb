@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.core.auth.api_key_cache import get_api_key_cache
 from app.core.cache.invalidation import NAMESPACE_API_KEY, get_cache_invalidation_poller
+from app.core.openai.images import is_supported_image_model
 from app.core.usage.pricing import (
     UsageTokens,
     calculate_cost_from_usage,
@@ -59,6 +60,8 @@ class ApiKeysRepositoryProtocol(Protocol):
 
     async def get_by_id(self, key_id: str) -> ApiKey | None: ...
 
+    async def lock(self, key_id: str) -> None: ...
+
     async def get_for_limit_enforcement(self, key_id: str) -> ApiKey | None: ...
 
     async def get_by_hash(self, key_hash: str) -> ApiKey | None: ...
@@ -86,6 +89,7 @@ class ApiKeysRepositoryProtocol(Protocol):
         name: str | _Unset = ...,
         usage_group: str | None | _Unset = ...,
         allowed_models: str | None | _Unset = ...,
+        allowed_image_models: str | None | _Unset = ...,
         apply_to_codex_model: bool | _Unset = ...,
         enforced_model: str | None | _Unset = ...,
         enforced_reasoning_effort: str | None | _Unset = ...,
@@ -288,6 +292,8 @@ class LimitRuleInput:
 class ApiKeyCreateData:
     name: str
     allowed_models: list[str] | None
+    allowed_image_models: list[str] | None = None
+    allowed_image_models_set: bool = False
     apply_to_codex_model: bool = False
     enforced_model: str | None = None
     enforced_reasoning_effort: str | None = None
@@ -312,6 +318,8 @@ class ApiKeyUpdateData:
     usage_group_set: bool = False
     allowed_models: list[str] | None = None
     allowed_models_set: bool = False
+    allowed_image_models: list[str] | None = None
+    allowed_image_models_set: bool = False
     apply_to_codex_model: bool | None = None
     apply_to_codex_model_set: bool = False
     enforced_model: str | None = None
@@ -357,6 +365,8 @@ class ApiKeyData:
     created_at: datetime
     last_used_at: datetime | None
     allowed_reasoning_efforts: list[str] | None = None
+    # ``None`` allows every image model and ``[]`` none, unlike ``allowed_models`` where both mean all.
+    allowed_image_models: list[str] | None = None
     apply_to_codex_model: bool = False
     traffic_class: str = TRAFFIC_CLASS_FOREGROUND
     transport_policy_override: str | None = None
@@ -496,6 +506,9 @@ class ApiKeysService:
         expires_at = _normalize_expires_at(payload.expires_at)
         plain_key = _generate_plain_key()
         normalized_allowed_models = _normalize_allowed_models(payload.allowed_models)
+        stored_image_models = (
+            _serialize_image_models(payload.allowed_image_models) if payload.allowed_image_models_set else None
+        )
         assigned_account_ids = await self._resolve_assigned_account_ids(payload.assigned_account_ids)
         assigned_source_ids = await self._resolve_assigned_source_ids(payload.assigned_source_ids)
         reserved_account_ids = await self._resolve_assigned_account_ids(payload.reserved_account_ids)
@@ -506,7 +519,10 @@ class ApiKeysService:
         traffic_class = _normalize_traffic_class(payload.traffic_class)
         transport_policy_override = _normalize_transport_policy_override(payload.transport_policy_override)
         usage_sections = _normalize_usage_sections(payload.usage_sections)
-        _validate_model_enforcement(enforced_model=enforced_model, allowed_models=normalized_allowed_models)
+        regular_models, image_models = _model_policies(normalized_allowed_models, stored_image_models)
+        _validate_model_enforcement(
+            enforced_model=enforced_model, allowed_models=regular_models, allowed_image_models=image_models
+        )
         _validate_reasoning_effort_policy(
             enforced_reasoning_effort=enforced_reasoning_effort,
             allowed_reasoning_efforts=allowed_reasoning_efforts,
@@ -518,6 +534,7 @@ class ApiKeysService:
             key_hash=_hash_key(plain_key),
             key_prefix=plain_key[:15],
             allowed_models=_serialize_allowed_models(normalized_allowed_models),
+            allowed_image_models=stored_image_models,
             apply_to_codex_model=bool(payload.apply_to_codex_model),
             enforced_model=enforced_model,
             enforced_reasoning_effort=enforced_reasoning_effort,
@@ -627,6 +644,17 @@ class ApiKeysService:
         _retry_attempt: int = 0,
     ) -> ApiKeyData:
         expires_at = _normalize_expires_at(payload.expires_at) if payload.expires_at_set else None
+        model_policy_set = payload.allowed_models_set or payload.allowed_image_models_set or payload.enforced_model_set
+        if model_policy_set:
+            # The three fields are checked together, so no other writer may change one between the read and the commit.
+            try:
+                await self._repository.lock(key_id)
+            except OperationalError as exc:
+                await self._repository.rollback()
+                if not _is_sqlite_database_locked(exc) or _retry_attempt >= _SQLITE_BUSY_RETRY_ATTEMPTS - 1:
+                    raise
+                await asyncio.sleep(_SQLITE_BUSY_RETRY_BASE_SECONDS * (2**_retry_attempt))
+                return await self.update_key(key_id, payload, _retry_attempt=_retry_attempt + 1)
         existing = await self._repository.get_by_id(key_id)
         if existing is None:
             raise ApiKeyNotFoundError(f"API key not found: {key_id}")
@@ -634,7 +662,18 @@ class ApiKeysService:
         if payload.allowed_models_set:
             allowed_models = _normalize_allowed_models(payload.allowed_models)
         else:
-            allowed_models = None
+            allowed_models = _deserialize_allowed_models(existing.allowed_models)
+        stored_image_models = existing.allowed_image_models
+        if payload.allowed_image_models_set:
+            stored_image_models = _serialize_image_models(payload.allowed_image_models)
+        elif payload.allowed_models_set and stored_image_models is None:
+            # A list without image names is about regular models only: keep the inherited image names.
+            inherited = _image_names(_deserialize_allowed_models(existing.allowed_models))
+            if inherited and not _image_names(allowed_models):
+                if allowed_models:
+                    allowed_models = [*allowed_models, *inherited]
+                else:
+                    stored_image_models = _serialize_image_models(inherited)
         if payload.assigned_account_ids_set:
             assigned_account_ids = await self._resolve_assigned_account_ids(payload.assigned_account_ids)
             account_assignment_scope_enabled: bool | _Unset = bool(assigned_account_ids)
@@ -706,16 +745,15 @@ class ApiKeysService:
         if payload.usage_sections_set:
             usage_sections = _normalize_usage_sections(payload.usage_sections)
 
-        if payload.allowed_models_set or payload.enforced_model_set:
-            effective_allowed_models = (
-                allowed_models if payload.allowed_models_set else _deserialize_allowed_models(existing.allowed_models)
-            )
+        if model_policy_set:
+            regular_models, image_models = _model_policies(allowed_models, stored_image_models)
             effective_enforced_model = (
                 enforced_model if payload.enforced_model_set else _normalize_model_slug(existing.enforced_model)
             )
             _validate_model_enforcement(
                 enforced_model=effective_enforced_model,
-                allowed_models=effective_allowed_models,
+                allowed_models=regular_models,
+                allowed_image_models=image_models,
             )
 
         if payload.enforced_reasoning_effort_set or payload.allowed_reasoning_efforts_set:
@@ -758,6 +796,9 @@ class ApiKeysService:
                 name=_normalize_name(payload.name or "") if payload.name_set else _UNSET,
                 usage_group=_normalize_usage_group(payload.usage_group) if payload.usage_group_set else _UNSET,
                 allowed_models=_serialize_allowed_models(allowed_models) if payload.allowed_models_set else _UNSET,
+                allowed_image_models=(
+                    stored_image_models if stored_image_models != existing.allowed_image_models else _UNSET
+                ),
                 apply_to_codex_model=apply_to_codex_model,
                 enforced_model=enforced_model if payload.enforced_model_set else _UNSET,
                 enforced_reasoning_effort=(
@@ -818,6 +859,7 @@ class ApiKeysService:
             or payload.name_set
             or payload.usage_group_set
             or payload.allowed_models_set
+            or payload.allowed_image_models_set
             or payload.apply_to_codex_model_set
             or payload.enforced_model_set
             or payload.enforced_reasoning_effort_set
@@ -1487,6 +1529,49 @@ def _serialize_allowed_models(allowed_models: list[str] | None) -> str | None:
     return json.dumps(allowed_models)
 
 
+def _serialize_image_models(models: list[str] | None) -> str:
+    """Serialize an explicit policy: ``null`` is every image model, unlike SQL NULL (not configured)."""
+    unsupported = [model for model in models or [] if not is_supported_image_model(model)]
+    if unsupported:
+        raise ApiKeyValidationError(f"Unsupported image models: {', '.join(map(repr, unsupported))}")
+    return json.dumps(None if models is None else list(dict.fromkeys(models)))
+
+
+def _deserialize_image_models(payload: str) -> list[str] | None:
+    try:
+        parsed = json.loads(payload)
+    except json.JSONDecodeError:
+        return []
+    if parsed is None:
+        return None
+    # Anything malformed denies as a whole: this list grants access.
+    valid = isinstance(parsed, list) and all(
+        isinstance(name, str) and is_supported_image_model(name) for name in parsed
+    )
+    return parsed if valid else []
+
+
+def _image_names(models: list[str] | None) -> list[str]:
+    return [model for model in models or [] if is_supported_image_model(model)]
+
+
+def _model_policies(
+    allowed_models: list[str] | None, stored_image_models: str | None
+) -> tuple[list[str] | None, list[str] | None]:
+    """Split the stored values into the regular-model and the image-model policy.
+
+    ``allowed_models`` may still carry image names (written by older clients or directly by an
+    external shop); they are the image policy until the key gets one of its own.
+    """
+    inherited = _image_names(allowed_models)
+    regular_models = [model for model in allowed_models or [] if model not in inherited]
+    image_models = _deserialize_image_models(stored_image_models) if stored_image_models is not None else None
+    if stored_image_models is None and inherited:
+        image_models = inherited
+    # An empty regular list means "all", so a list of image names only is kept to go on denying regular models.
+    return regular_models or allowed_models, image_models
+
+
 def _serialize_allowed_reasoning_efforts(allowed_reasoning_efforts: list[str] | None) -> str | None:
     if allowed_reasoning_efforts is None:
         return None
@@ -1681,7 +1766,13 @@ def _normalize_transport_policy_override_lenient(value: str | None) -> str | Non
     return None
 
 
-def _validate_model_enforcement(*, enforced_model: str | None, allowed_models: list[str] | None) -> None:
+def _validate_model_enforcement(
+    *, enforced_model: str | None, allowed_models: list[str] | None, allowed_image_models: list[str] | None = None
+) -> None:
+    if enforced_model is not None and is_supported_image_model(enforced_model):
+        if allowed_image_models is not None and enforced_model not in allowed_image_models:
+            raise ApiKeyValidationError("enforced_model is an image model that allowed_image_models does not allow")
+        return
     if enforced_model is None or not allowed_models:
         return
     if enforced_model not in allowed_models:
@@ -1891,6 +1982,7 @@ def _to_created_data(data: ApiKeyData, key: str) -> ApiKeyCreatedData:
         usage_group=data.usage_group,
         key_prefix=data.key_prefix,
         allowed_models=data.allowed_models,
+        allowed_image_models=data.allowed_image_models,
         apply_to_codex_model=data.apply_to_codex_model,
         enforced_model=data.enforced_model,
         enforced_reasoning_effort=data.enforced_reasoning_effort,
@@ -1923,12 +2015,16 @@ def _to_api_key_data(
     limits = [_to_limit_rule_data(limit) for limit in row.limits] if row.limits else []
     account_assignments = getattr(row, "account_assignments", [])
     source_assignments = getattr(row, "source_assignments", [])
+    allowed_models, allowed_image_models = _model_policies(
+        _deserialize_allowed_models(row.allowed_models), row.allowed_image_models
+    )
     return ApiKeyData(
         id=row.id,
         name=row.name,
         usage_group=row.usage_group,
         key_prefix=row.key_prefix,
-        allowed_models=_deserialize_allowed_models(row.allowed_models),
+        allowed_models=allowed_models,
+        allowed_image_models=allowed_image_models,
         apply_to_codex_model=getattr(row, "apply_to_codex_model", False),
         enforced_model=_normalize_model_slug(row.enforced_model),
         enforced_reasoning_effort=_normalize_reasoning_effort_lenient(row.enforced_reasoning_effort),

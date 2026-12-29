@@ -107,6 +107,7 @@ class KeyDashboardService:
             expires_at=api_key.expires_at,
             last_used_at=api_key.last_used_at,
             allowed_models=api_key.allowed_models,
+            allowed_image_models=api_key.allowed_image_models,
             enforced_model=api_key.enforced_model,
             allowed_reasoning_efforts=api_key.allowed_reasoning_efforts,
             enforced_reasoning_effort=api_key.enforced_reasoning_effort,

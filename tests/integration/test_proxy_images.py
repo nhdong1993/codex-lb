@@ -183,7 +183,7 @@ async def test_images_generations_model_policy_rejection_records_route_observabi
         del args, kwargs
         raise ProxyModelNotAllowed("This API key does not have access to model 'gpt-image-2'")
 
-    monkeypatch.setattr(proxy_api_module, "validate_model_access", reject_model_access)
+    monkeypatch.setattr(proxy_api_module, "validate_image_model_access", reject_model_access)
 
     with caplog.at_level(logging.WARNING, logger="app.modules.proxy.api"):
         response = await async_client.post(
@@ -2741,7 +2741,7 @@ async def test_image25_route_parameter_rejections(async_client, image25_upstream
         ("variant", "gpt-image-2", "max", 200, None),
         ("variant", "other_variant", "max", 200, None),
         ("variant", None, "max", 200, None),
-        ("gpt-5.5", "variant", "low", 400, "model"),
+        ("gpt-5.5", "variant", "low", 200, None),
     ],
 )
 async def test_image25_effective_policy(

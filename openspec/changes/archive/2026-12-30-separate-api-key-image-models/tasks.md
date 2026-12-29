@@ -1,0 +1,5 @@
+- [x] Store the policy, keep inherited image names on regular-model edits, and serialize concurrent policy writes, with tests on SQLite and PostgreSQL.
+- [x] Check the policy on both Images routes and the Codex alias.
+- [x] Add the image-model control to the API key dialogs, table and detail.
+- [x] Redesign the assigned models on both key-dashboard views.
+- [x] Check rendering at desktop, tablet, and mobile widths in light and dark themes, in Vietnamese and English.
