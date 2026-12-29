@@ -29,6 +29,7 @@ from app.core.config.settings import Settings
 from app.core.errors import OpenAIErrorEnvelope
 from app.core.exceptions import ProxyModelNotAllowed, ProxyRateLimitError
 from app.core.multipart import MultipartPolicy
+from app.core.openai.images import SUPPORTED_IMAGE_MODELS
 from app.core.openai.model_registry import get_model_registry
 from app.db.models import Account, AccountStatus, ApiKeyUsageReservation, DashboardSettings, RequestLog
 from app.db.session import SessionLocal
@@ -37,7 +38,15 @@ from app.modules.proxy.account_cache import get_account_selection_cache
 
 pytestmark = pytest.mark.integration
 
-IMAGE_25_MODELS = ["gpt-image-2.5-sunburst", "gpt-image-2.5-flare"]
+# Models on the GPT Image 2.5 profile: the named 2.5/2.6 IDs plus a future
+# name admitted only by pattern.
+IMAGE_25_MODELS = [
+    "gpt-image-2.5-sunburst",
+    "gpt-image-2.5-flare",
+    "gpt-image-2.6-sunburst",
+    "gpt-image-2.6-flare",
+    "gpt-image-3",
+]
 
 
 class _NeverReadStream(AsyncByteStream):
@@ -141,7 +150,7 @@ def _disable_http_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "model",
-    ["dall-e-3", "gpt-image-2.5-unknown", "gpt-image-2.5-sunburst-2026-09-08", "gpt-image-2.5-flare-2026-09-08"],
+    ["dall-e-3", "gpt-image-2.5_unknown", "gpt-image-2.6-", "gpt-image-" + "a" * 55, "gpt-image-2\n"],
 )
 async def test_images_generations_unsupported_model_returns_400(async_client, caplog, model, monkeypatch):
     async def unexpected_upstream(*args, **kwargs):
@@ -2655,10 +2664,48 @@ async def test_image25_routes_preserve_options(
     else:
         assert set(response.json()) == {"created", "data", "usage"}
         assert response.json()["data"] == [{"b64_json": "IMAGE_25"}]
-    assert observations and all(obs["model"] == model for obs in observations)
-    assert f"model={model}" in caplog.text
+    label = model if model in SUPPORTED_IMAGE_MODELS else "other"
+    assert observations and all(obs["model"] == label for obs in observations)
+    assert f"model={label} " in caplog.text
     assert "private test prompt" not in caplog.text
     assert "IMAGE_25" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_image_route_labels_stay_bounded_for_pattern_names(async_client, image25_upstream, caplog, monkeypatch):
+    from app.modules.proxy import images_observability
+
+    observations = []
+
+    class Metric:
+        def labels(self, **labels):
+            observations.append(labels["model"])
+            return self
+
+        def inc(self):
+            pass
+
+        def observe(self, value):
+            pass
+
+    monkeypatch.setattr(images_observability, "PROMETHEUS_AVAILABLE", True)
+    monkeypatch.setattr(images_observability, "image_requests_total", Metric())
+    monkeypatch.setattr(images_observability, "image_request_duration_seconds", Metric())
+    await _import_account(async_client, "acc_labels", "labels@example.com")
+    models = ["gpt-image-3", "gpt-image-latest", "gpt-image-2.6-flare", "dall-e-3"]
+    with caplog.at_level(logging.INFO, logger="app.modules.proxy.api"):
+        for model in models:
+            response = await async_client.post(
+                "/v1/images/generations", json={"model": model, "prompt": "c", "quality": "low"}
+            )
+            assert response.status_code == (400 if model == "dall-e-3" else 200), response.text
+    # Each request feeds the counter and the histogram once.
+    assert observations == [label for label in ["other", "other", "gpt-image-2.6-flare", "invalid"] for _ in range(2)]
+    for label in ("other", "gpt-image-2.6-flare", "invalid"):
+        assert f"images_route_complete route=generations model={label} " in caplog.text
+    assert "model=gpt-image-3 " not in caplog.text
+    assert "model=gpt-image-latest " not in caplog.text
+    assert [p.tools[0]["model"] for p in image25_upstream["payloads"]] == models[:3]
 
 
 @pytest.mark.asyncio

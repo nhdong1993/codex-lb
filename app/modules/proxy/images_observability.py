@@ -9,7 +9,7 @@ from app.core.metrics.prometheus import (
     image_request_duration_seconds,
     image_requests_total,
 )
-from app.core.openai.images import is_supported_image_model
+from app.core.openai.images import SUPPORTED_IMAGE_MODELS, is_supported_image_model
 
 logger = logging.getLogger("app.modules.proxy.api")
 
@@ -22,9 +22,10 @@ IMAGE_ROUTE_STREAM_STATE = "_codex_lb_image_route_stream"
 def _bounded_model_label(model: str | None) -> str:
     if model is None or not model:
         return "unknown"
-    if is_supported_image_model(model):
+    if model in SUPPORTED_IMAGE_MODELS:
         return model
-    return "invalid"
+    # Names admitted only by pattern share one label to keep cardinality bounded.
+    return "other" if is_supported_image_model(model) else "invalid"
 
 
 def image_route_elapsed_seconds(started_at: float) -> float:

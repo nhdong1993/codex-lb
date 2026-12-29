@@ -387,6 +387,16 @@ DEFAULT_PRICING_MODELS: dict[str, ModelPrice] = {
         cached_input_per_1m=2.0,
         output_per_1m=30.0,
     ),
+    "gpt-image-2.6-sunburst": ModelPrice(
+        input_per_1m=5.0,
+        cached_input_per_1m=2.0,
+        output_per_1m=30.0,
+    ),
+    "gpt-image-2.6-flare": ModelPrice(
+        input_per_1m=5.0,
+        cached_input_per_1m=2.0,
+        output_per_1m=30.0,
+    ),
     "gpt-image-2": ModelPrice(
         input_per_1m=5.0,
         cached_input_per_1m=2.0,
@@ -443,6 +453,9 @@ DEFAULT_MODEL_ALIASES: dict[str, str] = {
     "gpt-image-1.5*": "gpt-image-1.5",
     "gpt-image-1-mini*": "gpt-image-1-mini",
     "gpt-image-1*": "gpt-image-1",
+    # Last resort for image names admitted by pattern only (longer aliases
+    # win): an aggregate estimate, not a published price for that name.
+    "gpt-image-*": "gpt-image-2.6-flare",
 }
 
 

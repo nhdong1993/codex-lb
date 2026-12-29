@@ -42,6 +42,7 @@ def _default_put_body() -> dict[str, Any]:
         ("upstreamStreamTransport", "websocket", "upstream_stream_transport"),
         ("prohibitFastMode", True, "prohibit_fast_mode"),
         ("minClientInstallVersion", 2, "min_client_install_version"),
+        ("imagesDefaultModel", "gpt-image-2.6-flare", "images_default_model"),
         ("preferEarlierResetAccounts", False, "prefer_earlier_reset_accounts"),
         ("showResetCreditBadges", False, "show_reset_credit_badges"),
         (

@@ -11,7 +11,7 @@ pytestmark = pytest.mark.integration
 
 PARENT = "20261002_010000_add_credential_generation"
 REVISION = "20261011_020000_add_model_plan_routing_policies"
-HEAD = "20261226_000000_add_client_app_tags"
+HEAD = "20261229_000000_add_images_default_model"
 COLUMN = "model_plan_routing_policies_json"
 
 

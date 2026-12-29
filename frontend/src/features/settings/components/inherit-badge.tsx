@@ -80,7 +80,10 @@ export function InheritBadge({
     );
   }
   return (
-    <Badge variant={provenance.source === "env" ? "outline" : "secondary"} className="text-[10px] font-normal">
+    <Badge
+      variant={provenance.source === "env" ? "outline" : "secondary"}
+      className="max-w-full shrink whitespace-normal text-[10px] font-normal [overflow-wrap:anywhere]"
+    >
       {provenance.source === "env"
         ? t("settings.inherit.environment", { value: formatScalar(provenance.envValue) })
         : t("settings.inherit.default", { value: formatScalar(provenance.default) })}

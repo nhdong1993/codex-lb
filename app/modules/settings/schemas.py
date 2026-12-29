@@ -82,6 +82,7 @@ class DashboardSettingsResponse(DashboardModel):
     proxy_account_lease_token_weight: float = Field(ge=0)
     proxy_account_lease_ttl_seconds: float = Field(gt=0)
     # end C2-2 routing/overload
+    images_default_model: str
     upstream_proxy_routing_enabled: bool
     upstream_proxy_default_pool_id: str | None = None
     prefer_earlier_reset_accounts: bool
@@ -201,6 +202,9 @@ class DashboardSettingsUpdateRequest(DashboardModel):
     proxy_account_lease_token_weight: float | None = Field(default=None, ge=0)
     proxy_account_lease_ttl_seconds: float | None = Field(default=None, gt=0)
     # end C2-2 routing/overload
+    # Tri-state: omitted = unchanged, null = inherit, string = an admitted
+    # image model name (checked in the route, HTTP 400 otherwise).
+    images_default_model: str | None = None
     upstream_proxy_routing_enabled: bool | None = None
     upstream_proxy_default_pool_id: str | None = None
     prefer_earlier_reset_accounts: bool | None = None

@@ -537,6 +537,7 @@ export function createDashboardSettings(
 		proxyAccountInflightPenaltyPct: 2.5,
 		proxyAccountLeaseTokenWeight: 1,
 		proxyAccountLeaseTtlSeconds: 900,
+		imagesDefaultModel: "gpt-image-2",
 		weeklyPaceWorkingDays: "0,1,2,3,4,5,6",
 		weeklyPaceSmoothingMinutes: 30,
 		openaiCacheAffinityMaxAgeSeconds: 300,

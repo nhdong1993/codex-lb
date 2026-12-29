@@ -28,6 +28,7 @@ from app.core.config.settings import get_settings as get_app_settings
 from app.core.config.settings_cache import get_settings_cache
 from app.core.crypto import TokenEncryptor
 from app.core.exceptions import DashboardBadRequestError, DashboardNotFoundError, DashboardSettingsConflictError
+from app.core.openai.images import is_supported_image_model
 from app.core.resilience.toggles import RESILIENCE_TOGGLE_SETTINGS
 from app.core.timeout_invariants import find_timeout_invariant_violations
 from app.core.upstream_proxy import UpstreamProxyRouteError, resolve_proxy_endpoint, sends_plaintext_credentials
@@ -214,6 +215,7 @@ def _dashboard_settings_response(settings, principal: DashboardPrincipal) -> Das
         proxy_account_lease_token_weight=settings.proxy_account_lease_token_weight,
         proxy_account_lease_ttl_seconds=settings.proxy_account_lease_ttl_seconds,
         # end C2-2 routing/overload
+        images_default_model=settings.images_default_model,
         upstream_proxy_routing_enabled=settings.upstream_proxy_routing_enabled,
         upstream_proxy_default_pool_id=settings.upstream_proxy_default_pool_id,
         prefer_earlier_reset_accounts=settings.prefer_earlier_reset_accounts,
@@ -783,6 +785,12 @@ async def update_settings(
         raise DashboardSettingsConflictError(
             "Settings were modified since this form was loaded; reload and retry",
         )
+    if payload.images_default_model is not None and not is_supported_image_model(payload.images_default_model):
+        raise DashboardBadRequestError(
+            "imagesDefaultModel must be gpt-image- followed by lowercase letters or digits"
+            " joined by single '.' or '-', at most 64 characters",
+            code="invalid_images_default_model",
+        )
     if (
         "upstream_proxy_default_pool_id" in payload.model_fields_set
         and payload.upstream_proxy_default_pool_id is not None
@@ -963,6 +971,8 @@ async def update_settings(
                     payload, "proxy_account_lease_ttl_seconds"
                 ),
                 # end C2-2 routing/overload
+                images_default_model=_dashboard_value(payload, "images_default_model"),
+                clear_images_default_model=_clears_dashboard_value(payload, "images_default_model"),
                 upstream_proxy_routing_enabled=(
                     payload.upstream_proxy_routing_enabled
                     if payload.upstream_proxy_routing_enabled is not None
@@ -1210,6 +1220,7 @@ async def update_settings(
             "proxy_account_stream_recovery_reserve",
             "proxy_api_key_fair_share_congestion_threshold_pct",
             *_ROUTING_OVERLOAD_SETTINGS,  # C2-2 routing/overload
+            "images_default_model",
             "upstream_proxy_routing_enabled",
             "upstream_proxy_default_pool_id",
             "prefer_earlier_reset_accounts",
@@ -1291,7 +1302,7 @@ async def update_settings(
     # C2-2 routing/overload: a value that moved between layers without changing
     # the effective number (dashboard set to the inherited value, or cleared)
     # is still a change worth auditing.
-    for field_name in _ROUTING_OVERLOAD_SETTINGS:
+    for field_name in (*_ROUTING_OVERLOAD_SETTINGS, "images_default_model"):
         if field_name not in changed_fields and current.provenance.get(field_name) != updated.provenance.get(
             field_name
         ):

@@ -34,6 +34,7 @@ import { AppearanceSettings } from "@/features/settings/components/appearance-se
 import { ClientAppTagSettings } from "@/features/settings/components/client-app-tag-settings";
 import { DataRetentionSettings } from "@/features/settings/components/data-retention-settings";
 import { GuestAccessSettings } from "@/features/settings/components/guest-access-settings";
+import { ImageDefaultModelSettings } from "@/features/settings/components/image-default-model-settings";
 import { ImportSettings } from "@/features/settings/components/import-settings";
 import { PasswordSettings } from "@/features/settings/components/password-settings";
 import { ResetCreditSettings } from "@/features/settings/components/reset-credit-settings";
@@ -239,7 +240,12 @@ export function SettingsPage() {
           id: "models",
           group: "advanced",
           icon: Database,
-          content: <ModelSourcesSettings disabled={controlsDisabled} />,
+          content: (
+            <>
+              <ImageDefaultModelSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
+              <ModelSourcesSettings disabled={controlsDisabled} />
+            </>
+          ),
         },
         {
           id: "quota-planner",

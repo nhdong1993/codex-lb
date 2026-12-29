@@ -403,6 +403,8 @@ class Settings(BaseSettings):
     # they omit ``model``; it must remain in the ``gpt-image-*`` family. The
     # internal Responses host model used to invoke the ``image_generation``
     # tool is a fixed constant in ``app/modules/proxy/api.py``.
+    # T3 → dashboard (deprecated env alias): ``dashboard_settings.images_default_model``
+    # wins when non-NULL; this value is the inherited fallback.
     images_default_model: str = "gpt-image-2"
     # NOTE: there is intentionally no ``images_max_n`` setting. The
     # upstream ``image_generation`` tool path accepts only a single

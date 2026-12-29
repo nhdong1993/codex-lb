@@ -2035,5 +2035,11 @@
   "dashboard.overview.apiKeys.slots.ageUnderMinute": "<1分钟",
   "dashboard.overview.apiKeys.slots.ageMinutes": "{{count}}分钟",
   "dashboard.overview.apiKeys.slots.ageHours": "{{count}}小时",
-  "dashboard.overview.apiKeys.slots.ageDays": "{{count}}天"
+  "dashboard.overview.apiKeys.slots.ageDays": "{{count}}天",
+  "settings.imageDefaultModel.title": "默认图像模型",
+  "settings.imageDefaultModel.description": "用于省略 model 的 Images 请求。格式为 gpt-image- 后接小写字母或数字，并以单个 . 或 - 连接（最多 64 个字符），例如 gpt-image-2.6-flare。留空则继承。",
+  "settings.imageDefaultModel.label": "默认图像模型",
+  "settings.imageDefaultModel.save": "保存",
+  "settings.imageDefaultModel.note": "付费 ChatGPT 账户无论选择哪个名称，都使用相同的上游引擎（gpt-image-2-codex）渲染；名称仅用于客户端兼容、API 密钥限制和成本估算。",
+  "settings.imageDefaultModel.notSupported": "此服务器尚不支持默认图像模型设置。请在更新部署完成后重试。"
 }

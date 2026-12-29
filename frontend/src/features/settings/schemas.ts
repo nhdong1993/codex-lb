@@ -153,6 +153,9 @@ export const DashboardSettingsSchema = z
     proxyAccountInflightPenaltyPct: z.number().min(0).optional().default(2.5),
     proxyAccountLeaseTokenWeight: z.number().min(0).optional().default(1),
     proxyAccountLeaseTtlSeconds: z.number().positive().optional().default(900),
+    // Effective public image model for requests that omit `model`; absent when
+    // the backend predates the setting (the dashboard then hides the row).
+    imagesDefaultModel: z.string().optional(),
     openaiCacheAffinityMaxAgeSeconds: z
       .number()
       .int()
@@ -290,6 +293,8 @@ export const SettingsUpdateRequestSchema = z
     proxyAccountInflightPenaltyPct: z.number().min(0).max(100).nullable().optional(),
     proxyAccountLeaseTokenWeight: z.number().min(0).nullable().optional(),
     proxyAccountLeaseTtlSeconds: z.number().positive().nullable().optional(),
+    // Tri-state: absent = unchanged, null = inherit, string = store.
+    imagesDefaultModel: z.string().nullable().optional(),
     openaiCacheAffinityMaxAgeSeconds: z.number().int().positive().optional(),
     dashboardSessionTtlSeconds: z.number().int().min(3600).optional(),
     stickyReallocationBudgetThresholdPct: z.number().min(0).max(100).optional(),

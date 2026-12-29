@@ -51,6 +51,7 @@ class DashboardSettingsData:
     proxy_account_lease_token_weight: float
     proxy_account_lease_ttl_seconds: float
     # end C2-2 routing/overload
+    images_default_model: str
     upstream_proxy_routing_enabled: bool
     upstream_proxy_default_pool_id: str | None
     prefer_earlier_reset_accounts: bool
@@ -147,6 +148,8 @@ class DashboardSettingsUpdateData:
     proxy_account_lease_ttl_seconds: float | None
     clear_proxy_account_lease_ttl_seconds: bool
     # end C2-2 routing/overload
+    images_default_model: str | None
+    clear_images_default_model: bool
     upstream_proxy_routing_enabled: bool
     upstream_proxy_default_pool_id: str | None
     prefer_earlier_reset_accounts: bool
@@ -274,6 +277,8 @@ class SettingsService:
             proxy_account_lease_ttl_seconds=payload.proxy_account_lease_ttl_seconds,
             clear_proxy_account_lease_ttl_seconds=payload.clear_proxy_account_lease_ttl_seconds,
             # end C2-2 routing/overload
+            images_default_model=payload.images_default_model,
+            clear_images_default_model=payload.clear_images_default_model,
             upstream_proxy_routing_enabled=payload.upstream_proxy_routing_enabled,
             upstream_proxy_default_pool_id=payload.upstream_proxy_default_pool_id,
             prefer_earlier_reset_accounts=payload.prefer_earlier_reset_accounts,
@@ -381,6 +386,7 @@ _ENVIRONMENT_INHERITABLE_SETTINGS = (
     "proxy_account_lease_token_weight",
     "proxy_account_lease_ttl_seconds",
     # end C2-2 routing/overload
+    "images_default_model",
 )
 # Retention has no environment fallback: NULL = never set from the dashboard =
 # disabled; 0 = explicitly disabled.
@@ -466,6 +472,7 @@ def _settings_data(row: DashboardSettings) -> DashboardSettingsData:
         proxy_account_lease_token_weight=resolved["proxy_account_lease_token_weight"].value,
         proxy_account_lease_ttl_seconds=resolved["proxy_account_lease_ttl_seconds"].value,
         # end C2-2 routing/overload
+        images_default_model=resolved["images_default_model"].value,
         upstream_proxy_routing_enabled=row.upstream_proxy_routing_enabled,
         upstream_proxy_default_pool_id=row.upstream_proxy_default_pool_id,
         prefer_earlier_reset_accounts=row.prefer_earlier_reset_accounts,

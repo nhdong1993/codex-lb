@@ -3,7 +3,9 @@
 ## Purpose
 
 Define API key lifecycle, enforcement, accounting, and dashboard management contracts for downstream clients.
+
 ## Requirements
+
 ### Requirement: API Key creation
 
 The system SHALL allow the admin to create API keys via `POST /api/api-keys` with a `name` (required), `allowedModels` (optional list), `weeklyTokenLimit` (optional integer), `expiresAt` (optional ISO 8601 datetime), `assignedAccountIds` (optional list), and `usageSections` (optional comma-separated string, defaults to `"upstream_limits,account_pool_usage"`). The system MUST generate a key in the format `sk-clb-{48 hex chars}`, store only the `sha256` hash in the database, and return the plain key exactly once in the creation response. The system MUST accept timezone-aware ISO 8601 datetimes for `expiresAt`, normalize them to UTC naive for persistence, and return the expiration as UTC in API responses.
@@ -1994,21 +1996,25 @@ The database SHALL provide an index that supports filtering request logs by API 
 
 ### Requirement: API-key model picker includes supported image models
 
-The dashboard `GET /api/models` endpoint MUST include `gpt-image-2.5-sunburst`, `gpt-image-2.5-flare`, `gpt-image-2`, `gpt-image-1.5`, `gpt-image-1`, and `gpt-image-1-mini`, as defined by the Images adapter's supported-model allowlist, even when the subscription catalog omits them or is empty. Each ID MUST occur once across subscription, adapter, and enabled source entries. Public subscription entries MUST retain their metadata on collisions; adapter-provided image entries MUST have `imageOnly=true`, `sourceOnly=false`, `supportedReasoningEfforts=[]`, and `defaultReasoningEffort=null`. The API-key create and edit dialogs MUST allow selecting these IDs, saving them in `allowedModels`, and restoring the saved selection when reopened. The Automations model picker MUST exclude image-only adapter entries while continuing to offer eligible subscription models.
+The dashboard `GET /api/models` endpoint MUST include every known supported Images ID, as defined by the adapter's known-model set, even when the subscription catalog omits them or is empty. The known IDs are `gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`, `gpt-image-2.5-sunburst`, `gpt-image-2.5-flare`, `gpt-image-2`, `gpt-image-1.5`, `gpt-image-1` and `gpt-image-1-mini`.
+
+Each ID MUST occur once across subscription, adapter and enabled source entries. On a collision, the public subscription entry MUST keep its metadata. Adapter-provided image entries MUST have `imageOnly=true`, `sourceOnly=false`, `supportedReasoningEfforts=[]` and `defaultReasoningEffort=null`. Names that are admitted only by pattern are not listed.
+
+The API-key create and edit dialogs MUST allow selecting these IDs, saving them in `allowedModels`, and restoring the saved selection when reopened. The Automations model picker MUST exclude image-only adapter entries while continuing to offer eligible subscription models.
 
 #### Scenario: Images remain selectable across registry states
 
-- **GIVEN** a bootstrap, refreshed, or empty subscription catalog that omits image models
+- **GIVEN** a bootstrap, refreshed or empty subscription catalog that omits image models
 - **WHEN** the dashboard requests `GET /api/models`
-- **THEN** all six supported Images model IDs appear alongside eligible subscription and source entries
+- **THEN** all eight known Images model IDs appear alongside eligible subscription and source entries
 - **AND** adapter-provided image entries advertise no reasoning efforts
 
 #### Scenario: Duplicate image IDs appear once
 
-- **GIVEN** a supported image ID also occurs in the subscription catalog or an enabled model source
+- **GIVEN** a known image ID, for example `gpt-image-2.6-sunburst`, also occurs in the subscription catalog or an enabled model source
 - **WHEN** the dashboard requests `GET /api/models`
 - **THEN** the ID appears exactly once
-- **AND** an existing public subscription entry retains its metadata
+- **AND** an existing public subscription entry keeps its metadata
 
 #### Scenario: Create and update an image-restricted key
 
@@ -2175,6 +2181,7 @@ Proxy authentication SHALL accept the API key from the `X-Codex-LB-Api-Key` requ
 
 - **WHEN** a key-dashboard endpoint receives the key only in `X-Codex-LB-Api-Key`
 - **THEN** it rejects the request with 401
+
 ### Requirement: API key reserved accounts
 
 `POST /api/api-keys` and `PATCH /api/api-keys/{id}` MUST accept an optional `reservedAccountIds` list. Every API key read contract (create, update, get, list) MUST return `reservedAccountIds`, sorted. An account MUST be reserved by at most one API key. Ids MUST be normalized like `assignedAccountIds` (trimmed, blanks dropped, duplicates removed). A PATCH that omits `reservedAccountIds` MUST leave the reservations unchanged; `[]` MUST release every account the key reserves; a list MUST reserve exactly those accounts and release the key's other accounts. An unknown account id MUST return `400 invalid_api_key_payload`. An account already reserved by another API key MUST return `409 account_reserved_by_other_key`. On either error nothing in the request MUST be committed, including other fields of the same request. When the key has account-assignment scope enabled, its assigned accounts after the write MUST include every reserved account; a key without account-assignment scope MUST stay unscoped. Deleting an API key MUST release its reserved accounts.

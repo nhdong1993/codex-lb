@@ -226,7 +226,7 @@ anything else belongs in `app/core/config/settings.py`.
 | --- | --- | --- | --- |
 | `CODEX_LB_IMAGE_INLINE_ALLOWED_HOSTS` | T3 | `list[str]` | `[]` |
 | `CODEX_LB_IMAGE_INLINE_FETCH_ENABLED` | T3 | `bool` | `True` |
-| `CODEX_LB_IMAGES_DEFAULT_MODEL` | T3 | `str` | `'gpt-image-2'` |
+| `CODEX_LB_IMAGES_DEFAULT_MODEL` | T3 (dashboard) | `str` | `'gpt-image-2'` |
 
 ## Model registry
 

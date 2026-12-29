@@ -112,6 +112,7 @@ const AccountRoutingPolicyPayloadSchema = z.object({
 
 const SettingsPayloadSchema = z.looseObject({
   stickyThreadsEnabled: z.boolean().optional(),
+  imagesDefaultModel: z.string().nullable().optional(),
   subscriptionOverflowSourceId: z.string().nullable().optional(),
   upstreamStreamTransport: z
     .enum(["auto", "http", "websocket"])
@@ -1590,6 +1591,11 @@ export const handlers = [
       ...state.settings,
       ...payload,
       modelPlanRoutingPolicies: payload.modelPlanRoutingPolicies ?? state.settings.modelPlanRoutingPolicies,
+      // null returns to the inherited value (the code default in the mock).
+      imagesDefaultModel:
+        payload.imagesDefaultModel === null
+          ? "gpt-image-2"
+          : (payload.imagesDefaultModel ?? state.settings.imagesDefaultModel),
       version: (state.settings.version ?? 0) + 1,
     });
     if (

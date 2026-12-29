@@ -19,7 +19,9 @@ from app.core.usage.pricing import (
 pytestmark = pytest.mark.unit
 
 
-@pytest.mark.parametrize("model", ["gpt-image-2.5-sunburst", "gpt-image-2.5-flare"])
+@pytest.mark.parametrize(
+    "model", ["gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-2.6-sunburst", "gpt-image-2.6-flare"]
+)
 def test_image_25_canonical_price_and_cached_cost(model):
     resolved = get_pricing_for_model(model)
     assert resolved is not None
@@ -27,6 +29,20 @@ def test_image_25_canonical_price_and_cached_cost(model):
     assert canonical == model
     usage = UsageTokens(input_tokens=1000, cached_input_tokens=200, output_tokens=100)
     assert calculate_cost_from_usage(usage, price) == pytest.approx(0.0074)
+
+
+@pytest.mark.parametrize("model", ["gpt-image-3", "gpt-image-latest"])
+def test_pattern_admitted_image_model_has_estimated_price(model):
+    resolved = get_pricing_for_model(model)
+    assert resolved is not None
+    _, price = resolved
+    usage = UsageTokens(input_tokens=1000, cached_input_tokens=200, output_tokens=100)
+    assert calculate_cost_from_usage(usage, price) == pytest.approx(0.0074)
+
+
+def test_specific_image_aliases_still_win_over_catch_all():
+    assert get_pricing_for_model("gpt-image-2-2026-04-21")[0] == "gpt-image-2"
+    assert get_pricing_for_model("gpt-image-1-mini-2025")[0] == "gpt-image-1-mini"
 
 
 def test_resolve_model_alias_longest_match():

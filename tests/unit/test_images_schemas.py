@@ -42,9 +42,13 @@ class TestV1ImagesGenerationsRequest:
         with pytest.raises(ValidationError):
             V1ImagesGenerationsRequest.model_validate({"model": "gpt-5.2", "prompt": "hi"})
 
-    def test_unknown_gpt_image_variant_raises(self) -> None:
+    def test_malformed_gpt_image_variant_raises(self) -> None:
         with pytest.raises(ValidationError):
-            V1ImagesGenerationsRequest.model_validate({"model": "gpt-image-99", "prompt": "hi"})
+            V1ImagesGenerationsRequest.model_validate({"model": "gpt-image-2.6_flare", "prompt": "hi"})
+
+    def test_future_gpt_image_variant_is_admitted(self) -> None:
+        req = V1ImagesGenerationsRequest.model_validate({"model": "gpt-image-99", "prompt": "hi"})
+        assert req.model == "gpt-image-99"
 
     def test_empty_prompt_rejected(self) -> None:
         with pytest.raises(ValidationError):
@@ -90,14 +94,48 @@ class TestV1ImageResponse:
 class TestIsSupportedImageModel:
     @pytest.mark.parametrize(
         "model",
-        ["gpt-image-2", "gpt-image-1.5", "gpt-image-1", "gpt-image-1-mini"],
+        [
+            # Every image ID OpenAI documented as of 2026-12-29.
+            "gpt-image-1",
+            "gpt-image-1-mini",
+            "gpt-image-1.5",
+            "gpt-image-1.5-2025-12-16",
+            "gpt-image-2",
+            "gpt-image-2-2026-04-21",
+            "gpt-image-2.5-sunburst",
+            "gpt-image-2.5-flare",
+            "gpt-image-2.5-sunburst-2026-09-08",
+            "gpt-image-2.5-flare-2026-09-08",
+            "gpt-image-2.6-sunburst",
+            "gpt-image-2.6-flare",
+            # Future names admitted by pattern.
+            "gpt-image-3",
+            "gpt-image-latest",
+            "gpt-image-2.6.1",
+            "gpt-image-" + "a" * 54,  # exactly 64 characters
+        ],
     )
     def test_supported_models(self, model: str) -> None:
         assert is_supported_image_model(model) is True
 
     @pytest.mark.parametrize(
         "model",
-        ["gpt-5.2", "gpt-5.4", "gpt-image-3", "dall-e-3", "image-2", ""],
+        [
+            "gpt-5.2",
+            "gpt-5.4",
+            "dall-e-3",
+            "chatgpt-image-latest",
+            "image-2",
+            "",
+            "gpt-image-",
+            "gpt-image-2.6_flare",
+            "gpt-image-2..6",
+            "gpt-image-2.6-",
+            "GPT-IMAGE-2",
+            "gpt-image-2\n",
+            "gpt-image-٣",
+            "gpt-image-" + "a" * 55,  # 65 characters
+        ],
     )
     def test_unsupported_models(self, model: str) -> None:
         assert is_supported_image_model(model) is False
@@ -311,7 +349,18 @@ class TestValidateImageRequestParameters:
         assert excinfo.value.param == "moderation"
 
 
-@pytest.mark.parametrize("model", ["gpt-image-2.5-sunburst", "gpt-image-2.5-flare"])
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gpt-image-2.5-sunburst",
+        "gpt-image-2.5-flare",
+        "gpt-image-2.6-sunburst",
+        "gpt-image-2.6-flare",
+        # Names admitted by pattern only take the newest (2.5) profile.
+        "gpt-image-3",
+        "gpt-image-latest",
+    ],
+)
 class TestImage25Parameters:
     @pytest.mark.parametrize("schema", [V1ImagesGenerationsRequest, V1ImagesEditsForm])
     def test_schema_admission(self, model, schema):
@@ -369,7 +418,13 @@ class TestImage25Parameters:
         _validate_default(model=model, partial_images=partial_images)
 
     @pytest.mark.parametrize("suffix", ["-2026-09-08", "-unknown"])
-    def test_unlisted_ids(self, model, suffix):
+    def test_unlisted_ids_are_admitted_by_pattern(self, model, suffix):
+        assert is_supported_image_model(model + suffix)
+        name = model + suffix
+        assert V1ImagesGenerationsRequest.model_validate({"model": name, "prompt": "c"}).model == name
+
+    @pytest.mark.parametrize("suffix", ["_unknown", "-"])
+    def test_malformed_ids_are_rejected(self, model, suffix):
         assert not is_supported_image_model(model + suffix)
         with pytest.raises(ValidationError):
             V1ImagesGenerationsRequest.model_validate({"model": model + suffix, "prompt": "circle"})

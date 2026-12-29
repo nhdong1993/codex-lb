@@ -380,6 +380,7 @@ async def test_settings_api_reports_stream_limit_provenance_in_each_state(async_
         "proxy_account_inflight_penalty_pct",
         "proxy_account_lease_token_weight",
         "proxy_account_lease_ttl_seconds",
+        "images_default_model",
         "request_log_retention_days",
         "usage_history_retention_days",
         "soft_drain_enabled",
@@ -527,6 +528,57 @@ async def test_settings_api_timeout_round_trip_with_provenance_and_null_clear(as
         "default": 600.0,
     }
     assert cleared_payload["provenance"]["sse_keepalive_interval_seconds"]["source"] == "default"
+
+
+@pytest.mark.asyncio
+async def test_settings_api_images_default_model_tri_state(async_client, monkeypatch):
+    from app.modules.settings import service as settings_service
+
+    # Pin the code default first, so a developer's CODEX_LB_IMAGES_DEFAULT_MODEL cannot leak in.
+    base = settings_service.get_settings()
+    unset = base.model_copy(update={"images_default_model": "gpt-image-2"})
+    monkeypatch.setattr(settings_service, "get_settings", lambda: unset)
+
+    initial = await async_client.get("/api/settings")
+    assert initial.status_code == 200
+    assert initial.json()["imagesDefaultModel"] == "gpt-image-2"
+    assert initial.json()["provenance"]["images_default_model"] == {
+        "source": "default",
+        "envValue": "gpt-image-2",
+        "default": "gpt-image-2",
+    }
+
+    saved = await async_client.put("/api/settings", json={"imagesDefaultModel": "gpt-image-2.6-flare"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["imagesDefaultModel"] == "gpt-image-2.6-flare"
+    assert saved.json()["provenance"]["images_default_model"]["source"] == "dashboard"
+
+    # Omitting the field leaves it untouched; malformed names change nothing.
+    unchanged = await async_client.put("/api/settings", json={"warmupModel": "gpt-5.6-sol"})
+    assert unchanged.json()["imagesDefaultModel"] == "gpt-image-2.6-flare"
+    for invalid in ("dall-e-3", "", "gpt-image-2.6_flare", "gpt-image-" + "a" * 55):
+        rejected = await async_client.put("/api/settings", json={"imagesDefaultModel": invalid})
+        assert rejected.status_code == 400, invalid
+    async with SessionLocal() as session:
+        row = await session.get(DashboardSettings, 1)
+        assert row is not None
+        assert row.images_default_model == "gpt-image-2.6-flare"
+
+    # null returns to inheritance; the environment value wins over the default.
+    inherited = base.model_copy(update={"images_default_model": "gpt-image-2.5-sunburst"})
+    monkeypatch.setattr(settings_service, "get_settings", lambda: inherited)
+    cleared = await async_client.put("/api/settings", json={"imagesDefaultModel": None})
+    assert cleared.status_code == 200
+    assert cleared.json()["imagesDefaultModel"] == "gpt-image-2.5-sunburst"
+    assert cleared.json()["provenance"]["images_default_model"] == {
+        "source": "env",
+        "envValue": "gpt-image-2.5-sunburst",
+        "default": "gpt-image-2",
+    }
+    async with SessionLocal() as session:
+        row = await session.get(DashboardSettings, 1)
+        assert row is not None
+        assert row.images_default_model is None
 
 
 @pytest.mark.asyncio

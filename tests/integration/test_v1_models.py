@@ -33,6 +33,8 @@ IMAGE_MODEL_SLUGS = {
     "gpt-image-1-mini",
     "gpt-image-2.5-sunburst",
     "gpt-image-2.5-flare",
+    "gpt-image-2.6-sunburst",
+    "gpt-image-2.6-flare",
 }
 
 EXPECTED_CORE_MODEL_PLANS = {
@@ -1590,7 +1592,9 @@ async def test_dashboard_models_includes_images_independently_of_registry(async_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("supported_in_api", [True, False])
-@pytest.mark.parametrize("model_id", ["gpt-image-2", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare"])
+@pytest.mark.parametrize(
+    "model_id", ["gpt-image-2", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-2.6-sunburst"]
+)
 async def test_dashboard_image_models_deduplicate_registry_and_sources(async_client, supported_in_api, model_id):
     registry = get_model_registry()
     model = replace(

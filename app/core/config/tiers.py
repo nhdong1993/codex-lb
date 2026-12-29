@@ -214,7 +214,6 @@ MIGRATING: Final[dict[str, str]] = {
     "max_decompressed_responses_body_bytes": "backlog",
     "image_inline_fetch_enabled": "backlog",
     "image_inline_allowed_hosts": "backlog",
-    "images_default_model": "backlog",
     "model_registry_enabled": "backlog",
     "model_context_window_overrides": "backlog",
     "proxy_unauthenticated_client_cidrs": "api_firewall_allowlist (related table)",

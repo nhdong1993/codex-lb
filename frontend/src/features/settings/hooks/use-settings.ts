@@ -16,7 +16,7 @@ import {
   updateSettings,
   updateTelemetryConsent,
 } from "@/features/settings/api";
-import type { SettingsUpdateRequest } from "@/features/settings/schemas";
+import type { DashboardSettings, SettingsUpdateRequest } from "@/features/settings/schemas";
 import type {
   AccountProxyBindingRequest,
   TelemetryConsentUpdateRequest,
@@ -24,6 +24,9 @@ import type {
   UpstreamProxyPoolCreateRequest,
   UpstreamProxyPoolMemberRequest,
 } from "@/features/settings/schemas";
+
+/** A PUT carried `imagesDefaultModel` but the replica that answered predates it (HA rollout). */
+class SettingNotSupportedError extends Error {}
 
 export function useSettings() {
   const { t } = useTranslation();
@@ -36,9 +39,19 @@ export function useSettings() {
   const settingsQuery = { data, error, isFetching, isLoading, isPending, isSuccess, refetch };
 
   const updateSettingsMutation = useMutation({
-    mutationFn: (payload: SettingsUpdateRequest) => updateSettings(payload),
-    onSuccess: async (_settings, payload) => {
+    mutationFn: async (payload: SettingsUpdateRequest) => {
+      const saved = await updateSettings(payload);
+      if (payload.imagesDefaultModel !== undefined && saved.imagesDefaultModel === undefined) {
+        throw new SettingNotSupportedError(t("settings.imageDefaultModel.notSupported"));
+      }
+      return saved;
+    },
+    onSuccess: async (saved, payload) => {
       toast.success(t("settings.toasts.saved"));
+      // The PUT response is authoritative: keep it if the refetch below fails, unless a newer version is cached.
+      queryClient.setQueryData<DashboardSettings>(["settings", "detail"], (current) =>
+        current && (current.version ?? 0) > (saved.version ?? 0) ? current : saved,
+      );
       if (payload.clientAppTags) {
         void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
       }
@@ -55,7 +68,7 @@ export function useSettings() {
       } else {
         toast.error(error.message || t("settings.toasts.saveFailed"));
       }
-      if (error instanceof ApiError && error.code === "settings_conflict") {
+      if (error instanceof SettingNotSupportedError || (error instanceof ApiError && error.code === "settings_conflict")) {
         // Another writer committed since this form was loaded; refetch so the
         // next save carries the fresh expectedVersion.
         await queryClient.invalidateQueries({ queryKey: ["settings", "detail"] });

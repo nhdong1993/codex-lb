@@ -43,12 +43,12 @@ DASHBOARD_TIMEOUT_SETTINGS: Final[tuple[str, ...]] = (
 # Every ``Settings`` field whose dashboard column overrides the environment
 # value at runtime (the account-capacity caps have their own consumer path
 # through ``SettingsService`` and are not overlaid here).
-DASHBOARD_OVERRIDE_SETTINGS: Final[tuple[str, ...]] = DASHBOARD_TIMEOUT_SETTINGS
+DASHBOARD_OVERRIDE_SETTINGS: Final[tuple[str, ...]] = (*DASHBOARD_TIMEOUT_SETTINGS, "images_default_model")
 
 
-def dashboard_overrides(row: DashboardSettings) -> dict[str, float]:
+def dashboard_overrides(row: DashboardSettings) -> dict[str, float | str]:
     """Non-NULL dashboard values keyed by ``Settings`` field name."""
-    overrides: dict[str, float] = {}
+    overrides: dict[str, float | str] = {}
     for name in DASHBOARD_OVERRIDE_SETTINGS:
         value = getattr(row, name, None)
         if value is not None:
@@ -65,8 +65,8 @@ class DashboardOverlay:
 
     __slots__ = ("_applied", "_base", "overrides")
 
-    def __init__(self, overrides: Mapping[str, float]) -> None:
-        self.overrides: Mapping[str, float] = dict(overrides)
+    def __init__(self, overrides: Mapping[str, float | str]) -> None:
+        self.overrides: Mapping[str, float | str] = dict(overrides)
         self._base: Settings | None = None
         self._applied: Settings | None = None
 

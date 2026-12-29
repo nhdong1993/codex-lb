@@ -11,7 +11,13 @@ The endpoints themselves are implemented as a thin translation layer over
 Per-model validation matrix (kept here so request validation rejects the
 request *before* any upstream call is opened):
 
-- ``gpt-image-2.5-sunburst`` / ``gpt-image-2.5-flare``:
+Admission: the known IDs below, plus any name of at most 64 characters that
+fully matches ``gpt-image-[a-z0-9]+(?:[.-][a-z0-9]+)*``. The paid ChatGPT
+upstream runs ``gpt-image-2-codex`` whatever is requested (probe 2026-12-29),
+so the name serves compatibility, API-key policy and accounting only.
+
+- Every admitted name other than ``gpt-image-2`` and the legacy IDs (the
+  named ``gpt-image-2.5-*`` / ``gpt-image-2.6-*`` and future names):
     * Same size constraints as ``gpt-image-2``.
     * ``quality`` additionally accepts ``xhigh`` and ``max``.
     * Transparent backgrounds require PNG or WebP output.
@@ -48,13 +54,15 @@ GPT_IMAGE_MODEL_PREFIX: Final[str] = "gpt-image-"
 
 #: Models that take the constrained gpt-image-2 parameter matrix.
 _GPT_IMAGE_2_MODELS: Final[frozenset[str]] = frozenset({"gpt-image-2"})
-_GPT_IMAGE_2_5_MODELS: Final[frozenset[str]] = frozenset({"gpt-image-2.5-sunburst", "gpt-image-2.5-flare"})
+_GPT_IMAGE_2_5_MODELS: Final[frozenset[str]] = frozenset(
+    {"gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-2.6-sunburst", "gpt-image-2.6-flare"}
+)
 
 #: Models that take the legacy fixed-size matrix and allow ``input_fidelity``
 #: (only on edits).
 _LEGACY_GPT_IMAGE_MODELS: Final[frozenset[str]] = frozenset({"gpt-image-1.5", "gpt-image-1", "gpt-image-1-mini"})
 
-#: Shared by Images request validation and the dashboard API-key model picker.
+#: Known IDs: the dashboard API-key model picker and bounded telemetry labels.
 SUPPORTED_IMAGE_MODELS: Final[frozenset[str]] = _GPT_IMAGE_2_MODELS | _GPT_IMAGE_2_5_MODELS | _LEGACY_GPT_IMAGE_MODELS
 
 _GPT_IMAGE_2_QUALITY: Final[frozenset[str]] = frozenset({"low", "medium", "high", "auto"})
@@ -86,6 +94,10 @@ _GPT_IMAGE_2_RATIO_MAX: Final[float] = 3.0
 _GPT_IMAGE_2_DIM_MULTIPLE: Final[int] = 16
 
 _SIZE_PATTERN: Final[re.Pattern[str]] = re.compile(r"^(\d+)x(\d+)$")
+# Future image names are admitted by pattern; the length cap is an adapter
+# input guard (longest real ID is 33 characters), not an OpenAI limit.
+_IMAGE_MODEL_PATTERN: Final[re.Pattern[str]] = re.compile(r"gpt-image-[a-z0-9]+(?:[.-][a-z0-9]+)*")
+_IMAGE_MODEL_MAX_LENGTH: Final[int] = 64
 
 
 def _images_invalid(
@@ -101,13 +113,19 @@ def _images_invalid(
 
 
 def is_supported_image_model(model: str) -> bool:
-    return model in SUPPORTED_IMAGE_MODELS
+    return model in SUPPORTED_IMAGE_MODELS or (
+        len(model) <= _IMAGE_MODEL_MAX_LENGTH and _IMAGE_MODEL_PATTERN.fullmatch(model) is not None
+    )
+
+
+def _uses_image_2_5_profile(model: str) -> bool:
+    return model not in _GPT_IMAGE_2_MODELS and model not in _LEGACY_GPT_IMAGE_MODELS
 
 
 def validate_image_size(model: str, size: str) -> None:
     """Validate ``size`` for the requested public image model.
 
-    ``"auto"`` is always accepted. For gpt-image-2 and 2.5 the explicit
+    ``"auto"`` is always accepted. For every non-legacy model the explicit
     ``WIDTHxHEIGHT`` form is parsed and constrained; for legacy gpt-image
     models the explicit form must match one of the fixed allowed sizes.
     """
@@ -121,7 +139,7 @@ def validate_image_size(model: str, size: str) -> None:
         )
     width = int(match.group(1))
     height = int(match.group(2))
-    if model in _GPT_IMAGE_2_MODELS or model in _GPT_IMAGE_2_5_MODELS:
+    if model not in _LEGACY_GPT_IMAGE_MODELS:
         _validate_gpt_image_2_size(model, width, height)
         return
     # Legacy models: only the canonical fixed sizes are allowed.
@@ -233,7 +251,7 @@ def validate_image_request_parameters(
                 param="partial_images",
             )
 
-    if model in _GPT_IMAGE_2_5_MODELS:
+    if _uses_image_2_5_profile(model):
         if quality not in _GPT_IMAGE_2_5_QUALITY:
             raise _images_invalid(
                 f"Invalid quality '{quality}' for {model}. Expected one of: low, medium, high, xhigh, max, auto.",

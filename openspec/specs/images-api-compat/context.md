@@ -105,16 +105,19 @@ keeps `requires_openai_auth = true` does not activate the actor-authorized path.
    `/backend-api/codex/images/edits`; codex-lb handles the request through the
    existing Images compatibility pipeline.
 
-## GPT Image 2.5 variants
+## GPT Image 2.5 and newer variants
 
-The adapter accepts the exact names `gpt-image-2.5-sunburst` and
-`gpt-image-2.5-flare`. Their parameter and policy contracts are in
+The adapter knows eight IDs (the three legacy 1.x IDs, `gpt-image-2`, and the
+2.5/2.6 Sunburst and Flare variants) and also admits any name that fully
+matches `gpt-image-[a-z0-9]+(?:[.-][a-z0-9]+)*` with at most 64 characters
+(see [Image model admission](#image-model-admission-and-dashboard-default)).
+The parameter and policy contracts are in
 [spec.md](./spec.md#requirement-gpt-image-25-variants-are-accepted-by-the-images-adapter).
-The separate 2.5 profile adds `xhigh`/`max` quality and transparent PNG/WebP
-output while reusing Image 2 geometry validation. It avoids changing legacy
-model behavior or admitting arbitrary future names. The built-in default stays
-`gpt-image-2`; the existing `CODEX_LB_IMAGES_DEFAULT_MODEL` setting can select
-either variant without a new setting or migration.
+The 2.5 profile, used by every admitted name except the legacy IDs and exact
+`gpt-image-2`, adds `xhigh`/`max` quality and transparent PNG/WebP output while
+reusing Image 2 geometry validation. Legacy and Image 2 behavior is unchanged.
+The default for requests without `model` is managed from the dashboard (see
+below); `CODEX_LB_IMAGES_DEFAULT_MODEL` is the inherited fallback.
 
 API-key `enforced_model` takes precedence over a valid requested model or the
 configured default. Validation, authorization, quota, the image tool, and
@@ -162,8 +165,10 @@ are not charged as image usage; missing image-tool usage remains uncharged.
 
 Local tests use controlled upstream events and disposable databases. They prove
 adapter admission, forwarding, policy, response translation, and accounting.
-They do not prove account entitlement or which variant upstream actually runs.
-No live upstream generation was performed for this change. Upstream model or
+They do not prove account entitlement. A live probe on 2026-12-29 (one Plus
+account, four images) showed that the paid ChatGPT upstream reports
+`gpt-image-2-codex` as the tool model for 2.5, 2.6 and even invented names, so
+the public name selects codex-lb policy and accounting, not the engine. Upstream model or
 quality errors are surfaced without silently replacing the effective request.
 OpenAI's [image guide](https://developers.openai.com/api/docs/guides/image-generation)
 and [tool guide](https://developers.openai.com/api/docs/guides/tools-image-generation)
@@ -175,7 +180,9 @@ upstream property.
 Images and default account probes prefer `gpt-6-luna`, then `gpt-5.6-luna`,
 then `gpt-5.5`, using registry plan visibility and suppression. With no candidate
 available, they default to `gpt-6-luna`. The host only invokes the
-`image_generation` tool; the requested `gpt-image-*` model renders the image. For example, a stale catalog still advertising `gpt-5.5` now
+`image_generation` tool, which receives the effective public `gpt-image-*` name;
+on paid ChatGPT accounts upstream rendered with `gpt-image-2-codex` whatever
+name was sent (probe 2026-12-29). For example, a stale catalog still advertising `gpt-5.5` now
 selects a current Luna host rather than the withdrawn host reported in #2134. Visibility does
 not establish account entitlement. Existing errors are preserved; no host retry
 is performed. Public image models and explicit account-probe models are unchanged.
@@ -198,3 +205,33 @@ tokens with image usage of 7 input (2 cached) and 13 output tokens is logged as
 7/13/2 and costs $0.000419. The rewrite runs in the background with a 30-second
 retry budget; if it fails, the row keeps the host model and usage, and a warning
 is logged.
+
+## Image model admission and dashboard default
+
+Upstream publishes no image catalog (the `/codex/models` snapshot lists no image
+slugs) and ignores the requested image name, so codex-lb admits names by
+pattern instead of keeping an operator-maintained list. The pattern uses a full
+match; the 64-character cap is an input guard, not an OpenAI limit (the longest
+real ID is 33 characters). A typo that matches the grammar is admitted, because
+upstream would ignore the name anyway. Unlisted names share the `other`
+telemetry label so metric cardinality stays bounded, and price through the
+`gpt-image-*` alias as an aggregate estimate.
+
+Quota filtered to one model name does not cover other names: quota is per name,
+not per engine. To cap all image use, operators use an allowlist, an enforced
+model, or a quota without a model filter.
+
+`images_default_model` is an inheritable dashboard setting
+(`dashboard_settings.images_default_model`, NULL = inherit). It follows the
+C2-1/C2-2 precedent: the environment variable stays as a deprecated fallback
+and the tier is `T3 → dashboard`. For example, an operator saves
+`gpt-image-2.6-flare` in Settings → Advanced → Models; `POST
+/v1/images/generations {"prompt": "..."}` then sends the tool model
+`gpt-image-2.6-flare` upstream and logs that name. "Reset to inherited" returns
+to `CODEX_LB_IMAGES_DEFAULT_MODEL`, or to `gpt-image-2` when it is unset. An
+API key's enforced model still wins.
+
+During an HA rollout a GET from an older replica omits `imagesDefaultModel`,
+and the dashboard hides the row. A PUT answered by an older replica ignores the
+field; the dashboard reports that save as failed and refetches instead of
+showing "saved".

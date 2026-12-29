@@ -1004,6 +1004,9 @@ class DashboardSettings(Base):
     proxy_account_lease_token_weight: Mapped[float | None] = mapped_column(Float, nullable=True)
     proxy_account_lease_ttl_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     # end C2-2 routing/overload
+    # Public image model for Images requests that omit ``model``. NULL inherits
+    # ``CODEX_LB_IMAGES_DEFAULT_MODEL`` (or the code default ``gpt-image-2``).
+    images_default_model: Mapped[str | None] = mapped_column(String, nullable=True)
     prefer_earlier_reset_accounts: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default=true(), nullable=False
     )

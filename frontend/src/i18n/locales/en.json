@@ -2035,5 +2035,11 @@
   "dashboard.overview.apiKeys.slots.ageUnderMinute": "<1m",
   "dashboard.overview.apiKeys.slots.ageMinutes": "{{count}}m",
   "dashboard.overview.apiKeys.slots.ageHours": "{{count}}h",
-  "dashboard.overview.apiKeys.slots.ageDays": "{{count}}d"
+  "dashboard.overview.apiKeys.slots.ageDays": "{{count}}d",
+  "settings.imageDefaultModel.title": "Default image model",
+  "settings.imageDefaultModel.description": "Used by Images requests that omit model. Write gpt-image- followed by lowercase letters or digits joined by single . or - (up to 64 characters), for example gpt-image-2.6-flare. Leave empty to inherit.",
+  "settings.imageDefaultModel.label": "Default image model",
+  "settings.imageDefaultModel.save": "Save",
+  "settings.imageDefaultModel.note": "Paid ChatGPT accounts render with the same upstream engine (gpt-image-2-codex) whatever name is chosen; the name only matters for client compatibility, API-key limits and cost estimates.",
+  "settings.imageDefaultModel.notSupported": "This server does not support the default image model setting yet. Retry once the update has rolled out."
 }

@@ -69,6 +69,7 @@ async def test_settings_data_reports_provenance_for_every_inheritable_setting(
             proxy_account_inflight_penalty_pct=2.5,
             proxy_account_lease_token_weight=1.0,
             proxy_account_lease_ttl_seconds=300.0,
+            images_default_model="gpt-image-2.5-flare",
         ),
     )
     row.proxy_overload_isolation_seconds = None
@@ -76,6 +77,7 @@ async def test_settings_data_reports_provenance_for_every_inheritable_setting(
     row.proxy_account_inflight_penalty_pct = None
     row.proxy_account_lease_token_weight = None
     row.proxy_account_lease_ttl_seconds = None
+    row.images_default_model = None
 
     settings = await SettingsService(cast(SettingsRepository, _Repository())).get_settings()
 
@@ -89,6 +91,7 @@ async def test_settings_data_reports_provenance_for_every_inheritable_setting(
         "proxy_account_inflight_penalty_pct": InheritableValue(2.5, "default", 2.5, 2.5),
         "proxy_account_lease_token_weight": InheritableValue(1.0, "default", 1.0, 1.0),
         "proxy_account_lease_ttl_seconds": InheritableValue(300.0, "env", 300.0, 900.0),
+        "images_default_model": InheritableValue("gpt-image-2.5-flare", "env", "gpt-image-2.5-flare", "gpt-image-2"),
         "request_log_retention_days": InheritableValue(30, "dashboard", None, 0),
         "usage_history_retention_days": InheritableValue(0, "default", None, 0),
         # C2-3 resilience toggles: NULL columns, env double without the fields
@@ -110,6 +113,7 @@ async def test_settings_data_reports_provenance_for_every_inheritable_setting(
     }
     assert settings.proxy_account_error_rate_weighting_enabled is False
     assert settings.proxy_account_lease_ttl_seconds == 300.0
+    assert settings.images_default_model == "gpt-image-2.5-flare"
     # The flat effective fields come from the same resolution.
     assert settings.proxy_account_stream_limit == 12
     assert settings.proxy_account_stream_recovery_reserve == 3

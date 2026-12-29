@@ -46,6 +46,7 @@ class SettingsRepository:
             proxy_account_inflight_penalty_pct=None,
             proxy_account_lease_token_weight=None,
             proxy_account_lease_ttl_seconds=None,
+            images_default_model=None,
             upstream_proxy_routing_enabled=False,
             upstream_proxy_default_pool_id=None,
             prefer_earlier_reset_accounts=True,
@@ -135,6 +136,8 @@ class SettingsRepository:
         proxy_account_lease_ttl_seconds: float | None = None,
         clear_proxy_account_lease_ttl_seconds: bool = False,
         # end C2-2 routing/overload
+        images_default_model: str | None = None,
+        clear_images_default_model: bool = False,
         upstream_proxy_routing_enabled: bool | None = None,
         upstream_proxy_default_pool_id: str | None = None,
         prefer_earlier_reset_accounts: bool | None = None,
@@ -271,6 +274,10 @@ class SettingsRepository:
         elif proxy_account_lease_ttl_seconds is not None:
             settings.proxy_account_lease_ttl_seconds = proxy_account_lease_ttl_seconds
         # end C2-2 routing/overload
+        if clear_images_default_model:
+            settings.images_default_model = None
+        elif images_default_model is not None:
+            settings.images_default_model = images_default_model
         if upstream_proxy_routing_enabled is not None:
             settings.upstream_proxy_routing_enabled = upstream_proxy_routing_enabled
         settings.upstream_proxy_default_pool_id = upstream_proxy_default_pool_id or None

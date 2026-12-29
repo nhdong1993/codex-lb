@@ -243,5 +243,11 @@
   "dashboard.requestKind.realtime_live": "Phiên trực tiếp",
   "keyDashboard.title": "Bảng điều khiển API key",
   "keyDashboard.welcomeDescription": "Nhập API key để xem mức sử dụng mà không cần quyền quản trị.",
-  "keyDashboard.welcomeTitle": "Xem mức sử dụng API key"
+  "keyDashboard.welcomeTitle": "Xem mức sử dụng API key",
+  "settings.imageDefaultModel.title": "Model ảnh mặc định",
+  "settings.imageDefaultModel.description": "Dùng cho request Images không gửi model. Viết gpt-image- rồi tới chữ thường hoặc số, nối bằng một dấu . hoặc - (tối đa 64 ký tự), ví dụ gpt-image-2.6-flare. Để trống để thừa hưởng.",
+  "settings.imageDefaultModel.label": "Model ảnh mặc định",
+  "settings.imageDefaultModel.save": "Lưu",
+  "settings.imageDefaultModel.note": "Account ChatGPT trả phí luôn tạo ảnh bằng cùng một engine upstream (gpt-image-2-codex) dù chọn tên nào; tên chỉ dùng cho tương thích client, giới hạn API key và ước tính chi phí.",
+  "settings.imageDefaultModel.notSupported": "Server này chưa hỗ trợ cài đặt model ảnh mặc định. Thử lại sau khi bản cập nhật triển khai xong."
 }

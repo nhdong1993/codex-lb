@@ -20,6 +20,7 @@ import time
 from collections.abc import AsyncIterator, Mapping
 from typing import Final, cast
 
+from app.core.config.dashboard_overrides import with_dashboard_overrides
 from app.core.config.settings import get_settings
 from app.core.errors import OpenAIErrorEnvelope, openai_error
 from app.core.openai.exceptions import ClientPayloadError
@@ -292,7 +293,7 @@ def resolve_public_image_model(requested: str | None) -> str:
     omits ``model``. The returned value is always validated against the
     ``gpt-image-*`` allowlist to catch a misconfigured default early.
     """
-    settings = get_settings()
+    settings = with_dashboard_overrides(get_settings())
     resolved = requested or settings.images_default_model
     if not is_supported_image_model(resolved):
         raise ClientPayloadError(
