@@ -19,6 +19,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { describeImageModels, describeRegularModels, modelPolicies } from "@/features/api-keys/image-policy";
 import type { ApiKey, LimitRule, LimitType } from "@/features/api-keys/schemas";
 import { PaginationControls } from "@/features/dashboard/components/filters/pagination-controls";
 import { useDateDisplayFormatStore, type DateDisplayFormat } from "@/hooks/use-date-format";
@@ -131,14 +132,21 @@ export function ApiKeyTable({ keys, busy, onEdit, onDelete, onRegenerate }: ApiK
       </TableHeader>
       <TableBody>
         {paged.rows.map((apiKey) => {
-          const models = apiKey.allowedModels?.join(", ") || t("common.options.all");
+          const policies = modelPolicies(apiKey);
+          const models = describeRegularModels(policies.regularModels, t);
+          const imageModels = policies.imageModels ? describeImageModels(policies.imageModels, t) : null;
           const trafficClass = apiKey.trafficClass === "opportunistic" ? t("common.traffic.opportunistic") : t("common.traffic.foreground");
 
           return (
             <TableRow key={apiKey.id}>
               <TableCell className="pl-4 font-medium truncate">{apiKey.name}</TableCell>
               <TableCell className="truncate font-mono text-xs">{apiKey.keyPrefix}</TableCell>
-              <TableCell className="truncate">{models}</TableCell>
+              <TableCell>
+                <div className="truncate" title={models}>{models}</div>
+                {imageModels ? (
+                  <div className="truncate text-xs text-muted-foreground" title={imageModels}>{imageModels}</div>
+                ) : null}
+              </TableCell>
               <TableCell className="truncate text-xs tabular-nums">{trafficClass}</TableCell>
               <TableCell className="text-xs tabular-nums leading-tight whitespace-normal">{getUsageValue(apiKey, t)}</TableCell>
               <TableCell className="text-xs tabular-nums leading-tight whitespace-normal">{getLimitValue(apiKey, t)}</TableCell>

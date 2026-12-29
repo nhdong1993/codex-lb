@@ -32,6 +32,8 @@ export const KeyDashboardProfileSchema = z.strictObject({
   expiresAt: z.iso.datetime({ offset: true }).nullable(),
   lastUsedAt: z.iso.datetime({ offset: true }).nullable(),
   allowedModels: z.array(z.string()).nullable(),
+  // Missing when the replica that answered predates the image policy.
+  allowedImageModels: z.array(z.string()).nullable().optional(),
   enforcedModel: z.string().nullable(),
   allowedReasoningEfforts: z.array(z.string()).nullable(),
   enforcedReasoningEffort: z.string().nullable(),

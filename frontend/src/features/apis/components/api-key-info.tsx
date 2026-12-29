@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 
+import { describeImageModels, describeRegularModels, modelPolicies } from "@/features/api-keys/image-policy";
 import type { ApiKey, LimitType } from "@/features/api-keys/schemas";
 import { useDateDisplayFormatStore, type DateDisplayFormat } from "@/hooks/use-date-format";
 import { cn } from "@/lib/utils";
@@ -44,7 +45,7 @@ export function ApiKeyInfo({
 	const { t } = useTranslation();
 	const dateDisplayFormat = useDateDisplayFormatStore((state) => state.dateDisplayFormat);
 	const expired = isExpired(apiKey);
-	const models = apiKey.allowedModels?.join(", ") || t("apiKeys.modelSelect.all");
+	const { regularModels, imageModels } = modelPolicies(apiKey);
 	const enforcedModel = apiKey.enforcedModel || null;
 	const enforcedEffort = apiKey.enforcedReasoningEffort || null;
 	const allowedEfforts = apiKey.allowedReasoningEfforts
@@ -68,7 +69,11 @@ export function ApiKeyInfo({
 				</div>
 				<div className="flex items-center justify-between gap-2">
 					<dt className="text-muted-foreground">{t("apiKeys.table.models")}</dt>
-					<dd className="text-right font-medium">{models}</dd>
+					<dd className="text-right font-medium">{describeRegularModels(regularModels, t)}</dd>
+				</div>
+				<div className="flex items-center justify-between gap-2">
+					<dt className="text-muted-foreground">{t("apiKeys.form.allowedImageModels")}</dt>
+					<dd className="text-right font-medium">{describeImageModels(imageModels, t)}</dd>
 				</div>
 				<div className="flex items-center justify-between gap-2">
 					<dt className="text-muted-foreground">{t("apiKeys.form.trafficClass")}</dt>

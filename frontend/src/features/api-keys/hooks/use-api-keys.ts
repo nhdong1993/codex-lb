@@ -9,6 +9,7 @@ import {
   regenerateApiKey,
   updateApiKey,
 } from "@/features/api-keys/api";
+import { imagePolicyIgnored } from "@/features/api-keys/image-policy";
 import type {
   ApiKeyCreateRequest,
   ApiKeyUpdateRequest,
@@ -26,8 +27,12 @@ export function useApiKeys() {
 
   const createMutation = useMutation({
     mutationFn: (payload: ApiKeyCreateRequest) => createApiKey(payload),
-    onSuccess: () => {
-      toast.success(t("apiKeys.toasts.created"));
+    onSuccess: (created, payload) => {
+      if (imagePolicyIgnored(payload, created)) {
+        toast.warning(t("apiKeys.toasts.createdWithoutImagePolicy"));
+      } else {
+        toast.success(t("apiKeys.toasts.created"));
+      }
       void queryClient.invalidateQueries({ queryKey: ["api-keys", "list"] });
     },
     onError: (error: Error) => {
@@ -36,8 +41,11 @@ export function useApiKeys() {
   });
 
   const updateMutation = useMutation({
-    mutationFn: ({ keyId, payload }: { keyId: string; payload: ApiKeyUpdateRequest }) =>
-      updateApiKey(keyId, payload),
+    mutationFn: async ({ keyId, payload }: { keyId: string; payload: ApiKeyUpdateRequest }) => {
+      const saved = await updateApiKey(keyId, payload);
+      if (imagePolicyIgnored(payload, saved)) throw new Error(t("apiKeys.toasts.imagePolicyNotSaved"));
+      return saved;
+    },
     onSuccess: () => {
       toast.success(t("apiKeys.toasts.updated"));
       void queryClient.invalidateQueries({ queryKey: ["api-keys", "list"] });

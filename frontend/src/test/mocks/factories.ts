@@ -858,6 +858,7 @@ export function createApiKey(overrides: Partial<ApiKey> = {}): ApiKey {
 		name: "Default key",
 		keyPrefix: "sk-test",
 		allowedModels: ["gpt-5.1"],
+		allowedImageModels: null,
 		applyToCodexModel: false,
 		transportPolicyOverride: null,
 		expiresAt: null,

@@ -1,9 +1,11 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { toast } from "sonner";
+import { describe, expect, it, vi } from "vitest";
 
 import App from "@/App";
+import { createApiKeyCreateResponse } from "@/test/mocks/factories";
 import { server } from "@/test/mocks/server";
 import { renderWithProviders } from "@/test/utils";
 
@@ -142,8 +144,10 @@ describe("api keys flow integration", () => {
       if (!createDialog) throw new Error("Expected create API key dialog");
       const createDialogElement = createDialog as HTMLElement;
       await user.type(within(createDialogElement).getByLabelText("Name"), keyName);
-      await user.click(within(createDialogElement).getByRole("button", { name: "All models" }));
+      await user.click(within(createDialogElement).getByRole("button", { name: "All image models" }));
       const createModelMenu = await screen.findByRole("menu");
+      expect(within(createModelMenu).getByText(initialModel)).toBeInTheDocument();
+      expect(within(createModelMenu).queryByText("gpt-5.1")).not.toBeInTheDocument();
       await user.type(within(createModelMenu).getByPlaceholderText("Search"), "gpt-image");
       expect(within(createModelMenu).getByText(initialModel)).toBeInTheDocument();
       expect(within(createModelMenu).getByText("gpt-image-1.5")).toBeInTheDocument();
@@ -152,6 +156,11 @@ describe("api keys flow integration", () => {
       await user.click(
         within(createModelMenu).getByRole("menuitemcheckbox", { name: initialModel }),
       );
+      await user.keyboard("{Escape}");
+      await user.click(within(createDialogElement).getByRole("button", { name: "All models" }));
+      const regularMenu = await screen.findByRole("menu");
+      expect(within(regularMenu).getByText("gpt-5.1")).toBeInTheDocument();
+      expect(within(regularMenu).queryByText(/gpt-image/)).not.toBeInTheDocument();
       await user.keyboard("{Escape}");
       await user.click(within(createDialogElement).getByRole("button", { name: "Create" }));
 
@@ -194,6 +203,30 @@ describe("api keys flow integration", () => {
     },
     30_000,
   );
+
+  it("still hands over the new key when an older replica ignores the image policy", async () => {
+    server.use(
+      // JSON drops the undefined field, like a replica that does not know it.
+      http.post("/api/api-keys/", () => HttpResponse.json({
+        ...createApiKeyCreateResponse({ key: "sk-older-replica" }), allowedImageModels: undefined,
+      })),
+    );
+    const success = vi.spyOn(toast, "success");
+    const user = userEvent.setup({ delay: null });
+    window.history.pushState({}, "", "/settings?section=api-keys");
+    renderWithProviders(<App />);
+    const createButton = await screen.findByRole("button", { name: "Create key" });
+    await waitFor(() => expect(createButton).toBeEnabled());
+    await user.click(createButton);
+    const dialog = within(await screen.findByRole("dialog", { name: "Create API key" }));
+    await user.type(dialog.getByLabelText("Name"), "Older replica");
+    await user.click(dialog.getByLabelText("Turn off the Images API for this key"));
+    await user.click(dialog.getByRole("button", { name: "Create" }));
+
+    expect(await screen.findByRole("dialog", { name: "API key created" })).toHaveTextContent("sk-older-replica");
+    expect(await screen.findByText(/the image model setting was not applied/)).toBeInTheDocument();
+    expect(success).not.toHaveBeenCalled();
+  });
 
   it("displays the current api key list on settings", async () => {
     window.history.pushState({}, "", "/settings?section=api-keys");

@@ -70,7 +70,7 @@ describe("ApiKeyTable", () => {
     expect(screen.getByText("Opportunistic")).toBeInTheDocument();
   });
 
-  it("renders 'All' when allowedModels is missing and the configured list otherwise", () => {
+  it("summarizes regular models and any image restriction", () => {
     const restricted = createApiKey({
       id: "key_restricted",
       allowedModels: ["gpt-5.1", "gpt-4o-mini"],
@@ -81,10 +81,14 @@ describe("ApiKeyTable", () => {
       keyPrefix: "sk-open",
       allowedModels: null,
     });
+    const imagesOff = createApiKey({ id: "key_off", allowedModels: ["gpt-5.2"], allowedImageModels: [] });
+    const imageOnly = createApiKey({
+      id: "key_image", allowedModels: ["gpt-image-2"], allowedImageModels: undefined,
+    });
 
     renderWithProviders(
       <ApiKeyTable
-        keys={[restricted, unrestricted]}
+        keys={[restricted, unrestricted, imagesOff, imageOnly]}
         busy={false}
         onEdit={vi.fn()}
         onDelete={vi.fn()}
@@ -93,7 +97,11 @@ describe("ApiKeyTable", () => {
     );
 
     expect(screen.getByText("gpt-5.1, gpt-4o-mini")).toBeInTheDocument();
-    expect(screen.getByText("All")).toBeInTheDocument();
+    expect(screen.getByText("All models")).toBeInTheDocument();
+    expect(screen.queryByText("All image models")).not.toBeInTheDocument();
+    expect(screen.getByText("Images API off")).toBeInTheDocument();
+    expect(screen.getByText("No regular models")).toBeInTheDocument();
+    expect(screen.getByText("gpt-image-2")).toBeInTheDocument();
   });
 
   it("invokes onEdit / onRegenerate / onDelete with the selected key from the row menu", async () => {

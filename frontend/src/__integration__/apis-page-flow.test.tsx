@@ -1,7 +1,8 @@
 import { HttpResponse, http } from "msw";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { toast } from "sonner";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "@/App";
 import { createApiKey, createApiKeyCreateResponse, createApiKeyUsage7Day } from "@/test/mocks/factories";
@@ -117,6 +118,36 @@ describe("apis page integration", () => {
 		await waitFor(() => {
 			expect(screen.queryByText("Updated from APIs page")).not.toBeInTheDocument();
 		});
+	});
+
+	it("reports an image policy that an older replica ignored", async () => {
+		// JSON drops the undefined field, like a replica that does not know it.
+		const older = () => HttpResponse.json({
+			...createApiKeyCreateResponse({ key: "sk-older-replica" }), allowedImageModels: undefined,
+		});
+		server.use(http.post("/api/api-keys/", older), http.patch("/api/api-keys/:keyId", older));
+		const success = vi.spyOn(toast, "success");
+		const user = userEvent.setup();
+		renderWithProviders(<App />);
+
+		await user.click(await screen.findByRole("button", { name: "Create API Key" }));
+		const createDialog = within(await screen.findByRole("dialog", { name: "Create API key" }));
+		await user.type(createDialog.getByLabelText("Name"), "Older replica");
+		await user.click(createDialog.getByLabelText("Turn off the Images API for this key"));
+		await user.click(createDialog.getByRole("button", { name: "Create" }));
+		const created = await screen.findByRole("dialog", { name: "API key created" });
+		expect(created).toHaveTextContent("sk-older-replica");
+		expect(await screen.findByText(/the image model setting was not applied/)).toBeInTheDocument();
+		expect(success).not.toHaveBeenCalled();
+		await user.click(getDialogFooterClose(created));
+
+		await user.click(await screen.findByRole("button", { name: "Actions" }));
+		await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+		const editDialog = within(await screen.findByRole("dialog", { name: "Edit API key" }));
+		await user.click(editDialog.getByLabelText("Turn off the Images API for this key"));
+		await user.click(editDialog.getByRole("button", { name: "Save" }));
+		expect((await screen.findAllByText(/The image model setting was not saved/)).length).toBeGreaterThan(0);
+		expect(screen.getByRole("dialog", { name: "Edit API key" })).toBeInTheDocument();
 	});
 
 	it("shows backend errors from API mutations in the page alert", async () => {

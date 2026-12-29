@@ -1,10 +1,11 @@
 import { format } from "date-fns";
-import { CalendarClock, ChartLine, Gauge, KeyRound, ShieldCheck } from "lucide-react";
+import { Boxes, CalendarClock, ChartLine, Gauge, KeyRound, ShieldCheck } from "lucide-react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { Badge } from "@/components/ui/badge";
 import { useDateDisplayFormatStore } from "@/hooks/use-date-format";
+import { KeyModelPanels } from "@/features/key-dashboard/components/key-model-panels";
 import type {
   KeyDashboardProfile,
   KeyUsageLimit,
@@ -26,10 +27,6 @@ function formatLimitValue(limit: KeyUsageLimit, value: number): string {
   return limit.limit_type === "cost_usd"
     ? formatCurrency(value / 1_000_000)
     : formatCompactNumber(value);
-}
-
-function policyList(values: string[] | null, fallback: string): string {
-  return values && values.length > 0 ? values.join(", ") : fallback;
 }
 
 function isExpired(profile: KeyDashboardProfile): boolean {
@@ -62,8 +59,6 @@ export function KeyProfileCard({ profile, limits, usageTrend }: KeyProfileCardPr
 
   const usable = profile.isActive && !isExpired(profile);
 
-  const models = profile.enforcedModel ?? policyList(profile.allowedModels, allModels);
-
   return (
     <section className="overflow-hidden rounded-xl border bg-card" aria-labelledby="key-profile-heading">
       <div className="flex flex-col gap-4 border-b bg-muted/20 p-5 sm:flex-row sm:items-center sm:justify-between">
@@ -89,7 +84,7 @@ export function KeyProfileCard({ profile, limits, usageTrend }: KeyProfileCardPr
         </Badge>
       </div>
 
-      <div className="grid gap-6 p-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+      <div className="space-y-6 p-5">
         <div className="space-y-3">
           <div className="flex items-center gap-2 text-sm font-medium">
             <CalendarClock className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
@@ -109,10 +104,10 @@ export function KeyProfileCard({ profile, limits, usageTrend }: KeyProfileCardPr
 
         <div className="space-y-3">
           <div className="flex items-center gap-2 text-sm font-medium">
-            <ShieldCheck className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+            <Boxes className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
             {t("keyDashboard.profile.models")}
           </div>
-          <p className="rounded-lg border px-3 py-3 text-sm break-words">{models}</p>
+          <KeyModelPanels profile={profile} />
         </div>
       </div>
 

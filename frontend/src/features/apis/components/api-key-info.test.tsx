@@ -54,9 +54,17 @@ describe("ApiKeyInfo", () => {
 		);
 
 		expect(screen.getByText("All models")).toBeInTheDocument();
+		expect(screen.getByText("All image models")).toBeInTheDocument();
 		expect(screen.getByText("Never")).toBeInTheDocument();
 		expect(screen.queryByText("Enforced Model")).not.toBeInTheDocument();
 		expect(screen.queryByText("Enforced Effort")).not.toBeInTheDocument();
+	});
+
+	it("shows the image names of an older replica's list as the image models", () => {
+		render(<ApiKeyInfo apiKey={createApiKey({ allowedModels: ["gpt-image-2"], allowedImageModels: undefined })} />);
+
+		expect(screen.getByText("No regular models")).toBeInTheDocument();
+		expect(screen.getByText("gpt-image-2")).toBeInTheDocument();
 	});
 
 	it("marks expired keys clearly", () => {

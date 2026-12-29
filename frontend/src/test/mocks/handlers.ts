@@ -67,6 +67,7 @@ const OauthStartPayloadSchema = z.looseObject({
 const ApiKeyCreatePayloadSchema = z.looseObject({
   name: z.string().optional(),
   allowedModels: z.array(z.string()).optional(),
+  allowedImageModels: z.array(z.string()).nullable().optional(),
   trafficClass: z.enum(TRAFFIC_CLASSES).optional(),
   transportPolicyOverride: z.enum(["smart", "always_http", "always_websocket"]).nullable().optional(),
   assignedAccountIds: z.array(z.string()).optional(),
@@ -80,6 +81,7 @@ const FirewallIpCreatePayloadSchema = z.looseObject({
 const ApiKeyUpdatePayloadSchema = z.looseObject({
   name: z.string().optional(),
   allowedModels: z.array(z.string()).nullable().optional(),
+  allowedImageModels: z.array(z.string()).nullable().optional(),
   trafficClass: z.enum(TRAFFIC_CLASSES).optional(),
   transportPolicyOverride: z.enum(["smart", "always_http", "always_websocket"]).nullable().optional(),
   isActive: z.boolean().optional(),
@@ -2216,6 +2218,7 @@ export const handlers = [
         id: `key_${sequence}`,
         name: payload?.name ?? `API Key ${sequence}`,
         allowedModels: payload?.allowedModels ?? null,
+        allowedImageModels: payload?.allowedImageModels ?? null,
         accountAssignmentScopeEnabled:
           (payload?.assignedAccountIds?.length ?? 0) > 0,
         sourceAssignmentScopeEnabled:
@@ -2249,6 +2252,9 @@ export const handlers = [
       ...(payload.name !== undefined ? { name: payload.name } : {}),
       ...(payload.allowedModels !== undefined
         ? { allowedModels: payload.allowedModels }
+        : {}),
+      ...(payload.allowedImageModels !== undefined
+        ? { allowedImageModels: payload.allowedImageModels }
         : {}),
       ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {}),
       ...(payload.trafficClass !== undefined

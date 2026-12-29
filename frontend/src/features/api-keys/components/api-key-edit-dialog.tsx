@@ -29,10 +29,12 @@ import {
 import { ExpiryPicker } from "@/features/api-keys/components/expiry-picker";
 import { LimitRulesEditor } from "@/features/api-keys/components/limit-rules-editor";
 import { AccountMultiSelect } from "@/features/api-keys/components/account-multi-select";
+import { ImageModelPolicyField } from "@/features/api-keys/components/image-model-policy-field";
 import { ModelMultiSelect } from "@/features/api-keys/components/model-multi-select";
 import { ReasoningEffortsMultiSelect } from "@/features/api-keys/components/reasoning-efforts-multi-select";
 import { UsageSectionsMultiSelect } from "@/features/api-keys/components/usage-sections-multi-select";
 import { ModelSourceMultiSelect } from "@/features/model-sources/components/model-source-multi-select";
+import { modelPolicies } from "@/features/api-keys/image-policy";
 import type {
   ApiKey,
   ApiKeyUpdateRequest,
@@ -92,8 +94,14 @@ function hasSelectionChange(initialIds: string[], nextIds: string[]): boolean {
   return nextIds.some((accountId) => !initialIdSet.has(accountId));
 }
 
+/** `null` (every model) and `[]` (none) are different policies. */
+function hasPolicyChange(saved: string[] | null, next: string[] | null): boolean {
+  return (saved === null) !== (next === null) || hasSelectionChange(saved ?? [], next ?? []);
+}
+
 type ApiKeyEditDraft = {
-  selectedModels: string[];
+  regularModels: string[] | null;
+  allowedImageModels: string[] | null;
   selectedAccountIds: string[];
   selectedReservedAccountIds: string[];
   selectedSourceIds: string[];
@@ -113,7 +121,8 @@ type ApiKeyEditDraft = {
 
 function createApiKeyEditDraft(apiKey: ApiKey): ApiKeyEditDraft {
   return {
-    selectedModels: apiKey.allowedModels || [],
+    regularModels: modelPolicies(apiKey).regularModels,
+    allowedImageModels: modelPolicies(apiKey).imageModels,
     selectedAccountIds: apiKey.assignedAccountIds,
     selectedReservedAccountIds: apiKey.reservedAccountIds,
     selectedSourceIds: apiKey.assignedSourceIds,
@@ -156,9 +165,14 @@ function ApiKeyEditForm({ apiKey, busy, onSubmit, onClose }: ApiKeyEditFormProps
 
   const initialLimitRules = useMemo(() => limitsToCreateRules(apiKey), [apiKey]);
   const [draft, updateDraft] = useReducer(apiKeyEditDraftReducer, apiKey, createApiKeyEditDraft);
+  // An older list of image names only allows no regular model.
+  const noRegular = draft.regularModels?.length === 0;
   const hasMalformedReasoningPolicy = apiKey.allowedReasoningEfforts?.length === 0;
 
   const handleSubmit = async (values: FormValues) => {
+    const saved = modelPolicies(apiKey);
+    // A replica that predates the image policy reads it from this list. The current one keeps the latest image names itself.
+    const keptNames = apiKey.allowedImageModels === undefined ? (saved.imageModels ?? []) : [];
     const normalizedLimits = normalizeLimitRules(draft.limitRules);
     const shouldSubmitAssignedAccountIds =
       hasSelectionChange(apiKey.assignedAccountIds, draft.selectedAccountIds) ||
@@ -175,7 +189,11 @@ function ApiKeyEditForm({ apiKey, busy, onSubmit, onClose }: ApiKeyEditFormProps
       name: values.name,
       ...((draft.usageGroup.trim() || null) !== (apiKey.usageGroup ?? null)
         ? { usageGroup: draft.usageGroup.trim() || null } : {}),
-      allowedModels: draft.selectedModels.length > 0 ? draft.selectedModels : null,
+      // Each list is sent only when it changed, so an unrelated save never overwrites the shop's models.
+      ...(hasPolicyChange(saved.regularModels, draft.regularModels)
+        ? { allowedModels: draft.regularModels && [...draft.regularModels, ...keptNames] } : {}),
+      ...(hasPolicyChange(saved.imageModels, draft.allowedImageModels)
+        ? { allowedImageModels: draft.allowedImageModels } : {}),
       applyToCodexModel: draft.applyToCodexModel,
       enforcedModel: draft.enforcedModel.trim() ? draft.enforcedModel.trim() : null,
       enforcedReasoningEffort:
@@ -264,7 +282,16 @@ function ApiKeyEditForm({ apiKey, busy, onSubmit, onClose }: ApiKeyEditFormProps
 
             <div className="space-y-1">
               <div className="text-sm font-medium">{t("apiKeys.form.allowedModels")}</div>
-              <ModelMultiSelect value={draft.selectedModels} onChange={(selectedModels) => updateDraft({ selectedModels })} />
+              <ModelMultiSelect
+                kind="regular"
+                value={draft.regularModels ?? []}
+                onChange={(names) => updateDraft({ regularModels: names.length > 0 ? names : null })}
+                none={noRegular}
+                placeholder={noRegular ? t("apiKeys.imageModels.noRegular") : undefined}
+              />
+              {noRegular ? (
+                <p className="text-xs text-muted-foreground">{t("apiKeys.imageModels.imageOnlyHint")}</p>
+              ) : null}
             </div>
 
             <div className="flex items-center gap-2 rounded-md border p-2 text-sm">
@@ -277,6 +304,11 @@ function ApiKeyEditForm({ apiKey, busy, onSubmit, onClose }: ApiKeyEditFormProps
                 {t("apiKeys.form.applyToCodexModel")}
               </label>
             </div>
+
+            <ImageModelPolicyField
+              value={draft.allowedImageModels}
+              onChange={(allowedImageModels) => updateDraft({ allowedImageModels })}
+            />
 
             <div className="space-y-1">
               <div className="text-sm font-medium">{t("apiKeys.form.assignedAccounts")}</div>

@@ -13,30 +13,41 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { useModels } from "@/features/api-keys/hooks/use-models";
+import { isAdmittedImageModel } from "@/features/settings/image-models";
 
 export type ModelMultiSelectProps = {
   value: string[];
   onChange: (value: string[]) => void;
   placeholder?: string;
+  /** Offer only this kind of model; omitted, both are offered. */
+  kind?: "regular" | "image";
+  disabled?: boolean;
+  /** An empty value stands for no model, not for all of them. */
+  none?: boolean;
 };
 
 export function ModelMultiSelect({
   value,
   onChange,
   placeholder,
+  kind,
+  disabled = false,
+  none = false,
 }: ModelMultiSelectProps) {
   const { t } = useTranslation();
-  const placeholderLabel = placeholder ?? t("apiKeys.modelSelect.all");
+  const allLabel = t(kind === "image" ? "apiKeys.imageModels.all" : "apiKeys.modelSelect.all");
+  const placeholderLabel = placeholder ?? allLabel;
   const { data: models = [], isLoading } = useModels();
   const [search, setSearch] = useState("");
 
   const filtered = useMemo(() => {
-    if (!search.trim()) return models;
+    const offered = kind ? models.filter((m) => isAdmittedImageModel(m.id) === (kind === "image")) : models;
+    if (!search.trim()) return offered;
     const q = search.toLowerCase();
-    return models.filter(
+    return offered.filter(
       (m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q),
     );
-  }, [models, search]);
+  }, [kind, models, search]);
 
   const selectedSet = useMemo(() => new Set(value), [value]);
 
@@ -73,7 +84,7 @@ export function ModelMultiSelect({
             type="button"
             variant="outline"
             className="w-full justify-between font-normal"
-            disabled={isLoading}
+            disabled={disabled || isLoading}
           >
             <span className="truncate text-left">{isLoading ? t("apiKeys.modelSelect.loading") : label}</span>
             <ChevronsUpDown className="ml-1 size-4 shrink-0 opacity-50" />
@@ -92,11 +103,11 @@ export function ModelMultiSelect({
           </div>
           <DropdownMenuSeparator />
           <DropdownMenuCheckboxItem
-            checked={value.length === 0}
+            checked={value.length === 0 && !none}
             onCheckedChange={selectAll}
             onSelect={(e) => e.preventDefault()}
           >
-            {t("apiKeys.modelSelect.all")}
+            {allLabel}
           </DropdownMenuCheckboxItem>
           <DropdownMenuSeparator />
           {filtered.map((model) => (

@@ -27,6 +27,7 @@ import {
 import { AccountMultiSelect } from "@/features/api-keys/components/account-multi-select";
 import { ExpiryPicker } from "@/features/api-keys/components/expiry-picker";
 import { LimitRulesEditor } from "@/features/api-keys/components/limit-rules-editor";
+import { ImageModelPolicyField } from "@/features/api-keys/components/image-model-policy-field";
 import { ModelMultiSelect } from "@/features/api-keys/components/model-multi-select";
 import { ReasoningEffortsMultiSelect } from "@/features/api-keys/components/reasoning-efforts-multi-select";
 import { UsageSectionsMultiSelect } from "@/features/api-keys/components/usage-sections-multi-select";
@@ -66,6 +67,7 @@ type ApiKeyCreateFormProps = {
 
 type ApiKeyCreateDraft = {
   selectedModels: string[];
+  allowedImageModels: string[] | null;
   selectedAccountIds: string[];
   selectedReservedAccountIds: string[];
   selectedSourceIds: string[];
@@ -84,6 +86,7 @@ type ApiKeyCreateDraft = {
 
 const initialApiKeyCreateDraft: ApiKeyCreateDraft = {
   selectedModels: [],
+  allowedImageModels: null,
   selectedAccountIds: [],
   selectedReservedAccountIds: [],
   selectedSourceIds: [],
@@ -125,6 +128,7 @@ function ApiKeyCreateForm({ busy, onClose, onSubmit }: ApiKeyCreateFormProps) {
       name: values.name,
       ...(draft.usageGroup.trim() ? { usageGroup: draft.usageGroup.trim() } : {}),
       allowedModels: draft.selectedModels.length > 0 ? draft.selectedModels : undefined,
+      ...(draft.allowedImageModels ? { allowedImageModels: draft.allowedImageModels } : {}),
       applyToCodexModel: draft.applyToCodexModel,
       ...(draft.selectedAccountIds.length > 0 ? { assignedAccountIds: draft.selectedAccountIds } : {}),
       ...(draft.selectedReservedAccountIds.length > 0 ? { reservedAccountIds: draft.selectedReservedAccountIds } : {}),
@@ -196,7 +200,7 @@ function ApiKeyCreateForm({ busy, onClose, onSubmit }: ApiKeyCreateFormProps) {
 
             <div className="space-y-1">
               <p className="text-sm font-medium">{t("apiKeys.form.allowedModels")}</p>
-              <ModelMultiSelect value={draft.selectedModels} onChange={(selectedModels) => updateDraft({ selectedModels })} />
+              <ModelMultiSelect kind="regular" value={draft.selectedModels} onChange={(selectedModels) => updateDraft({ selectedModels })} />
             </div>
 
             <div className="flex items-center gap-2 rounded-md border p-2 text-sm">
@@ -209,6 +213,11 @@ function ApiKeyCreateForm({ busy, onClose, onSubmit }: ApiKeyCreateFormProps) {
                 {t("apiKeys.form.applyToCodexModel")}
               </label>
             </div>
+
+            <ImageModelPolicyField
+              value={draft.allowedImageModels}
+              onChange={(allowedImageModels) => updateDraft({ allowedImageModels })}
+            />
 
             <div className="space-y-1">
               <p className="text-sm font-medium">{t("apiKeys.form.assignedAccounts")}</p>

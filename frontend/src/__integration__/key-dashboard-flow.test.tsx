@@ -21,6 +21,10 @@ async function confirmKeepLoginExport(user: ReturnType<typeof userEvent.setup>) 
   await user.click(within(dialog).getByRole("button", { name: "I understand, continue" }));
 }
 
+function modelNames(panel: string) {
+  return within(screen.getByRole("region", { name: panel })).getAllByRole("listitem").map((item) => item.textContent);
+}
+
 const safeLog = {
   requestedAt: "2026-09-03T12:00:00Z",
   requestId: "req-key-dashboard-1",
@@ -171,7 +175,8 @@ describe("API key dashboard integration", () => {
     expect(screen.getByText("sk-clb-key-dash…")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("08:00:00  01/08/2026", { exact: true, normalizer: (value) => value })).toBeInTheDocument();
-    expect(screen.getByText("gpt-5.1, gpt-5.2")).toBeInTheDocument();
+    expect(modelNames("Regular models")).toEqual(["gpt-5.1", "gpt-5.2"]);
+    expect(within(screen.getByRole("region", { name: "Image models" })).getByText("All image models")).toBeInTheDocument();
     expect(screen.queryByText("Effective policies")).not.toBeInTheDocument();
     expect(screen.queryByText("Traffic class")).not.toBeInTheDocument();
     expect(screen.queryByText("Transport policy")).not.toBeInTheDocument();
@@ -385,13 +390,67 @@ describe("API key dashboard integration", () => {
     const user = userEvent.setup();
     renderWithProviders(<App />);
     await connect(user);
-    expect(screen.getByText(model ?? "All models")).toBeInTheDocument();
+    const regular = within(screen.getByRole("region", { name: "Regular models" }));
+    expect(regular.getByText(model ? `Enforced: ${model}` : "All models")).toBeInTheDocument();
+    expect(regular.queryByRole("listitem")).not.toBeInTheDocument();
+    expect(screen.getByText("All image models")).toBeInTheDocument();
     expect(screen.getByText("Never")).toBeInTheDocument();
     expect(screen.getByText("Not used yet")).toBeInTheDocument();
     screen.getByRole("tab", { name: "Overview" }).focus();
     await user.keyboard("{ArrowRight}");
     expect(screen.getByRole("tab", { name: "Group keys" })).toHaveFocus();
     expect(await screen.findByText("No key group yet")).toBeInTheDocument();
+  });
+
+  it("lists exact model names per kind, grouped by prefix", async () => {
+    mockDashboard();
+    server.use(http.get("/api/key-dashboard/profile", () => HttpResponse.json({
+      ...safeProfile,
+      allowedModels: ["vip2/gpt-6.2-sol", "http/gpt-6-sol", "gpt-6-luna", "vip2/gpt-6-luna", "codex-auto-review"],
+      allowedImageModels: ["gpt-image-2"],
+    })));
+    const user = userEvent.setup();
+    renderWithProviders(<App />);
+    await connect(user);
+    expect(modelNames("Regular models")).toEqual([
+      "codex-auto-review", "gpt-6-luna", "http/gpt-6-sol", "vip2/gpt-6-luna", "vip2/gpt-6.2-sol",
+    ]);
+    expect(within(screen.getByRole("region", { name: "Regular models" })).getAllByRole("list")).toHaveLength(3);
+    expect(screen.getByText("5 models")).toBeInTheDocument();
+    expect(modelNames("Image models")).toEqual(["gpt-image-2"]);
+    expect(screen.getByText("1 model")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["an older replica", { allowedModels: ["gpt-6-luna", "gpt-image-2", "gpt-6-luna", "gpt-image-2"], allowedImageModels: undefined }],
+    ["the current one", { allowedModels: ["gpt-6-luna", "gpt-6-luna"], allowedImageModels: ["gpt-image-2", "gpt-image-2"] }],
+  ])("shows repeated names once for a profile from %s", async (_replica, lists) => {
+    mockDashboard();
+    server.use(http.get("/api/key-dashboard/profile", () => HttpResponse.json({
+      ...safeProfile, ...lists,
+    })));
+    const user = userEvent.setup();
+    renderWithProviders(<App />);
+    await connect(user);
+    expect(modelNames("Regular models")).toEqual(["gpt-6-luna"]);
+    expect(modelNames("Image models")).toEqual(["gpt-image-2"]);
+    expect(screen.getAllByText("1 model")).toHaveLength(2);
+  });
+
+  it.each([
+    [{ allowedImageModels: [] }, "Image models", "The Images API is off for this key"],
+    [{ allowedModels: ["gpt-image-2"], allowedImageModels: ["gpt-image-2"] }, "Regular models", "No regular models"],
+    [{ enforcedModel: "gpt-image-2", allowedImageModels: ["gpt-image-2"] }, "Image models", "Enforced: gpt-image-2"],
+    [{ enforcedModel: "gpt-image-2", allowedImageModels: ["gpt-image-2"] }, "Regular models", "No regular models"],
+  ])("explains a model policy that has no list (%o)", async (policy, panel, notice) => {
+    mockDashboard();
+    server.use(http.get("/api/key-dashboard/profile", () => HttpResponse.json({ ...safeProfile, ...policy })));
+    const user = userEvent.setup();
+    renderWithProviders(<App />);
+    await connect(user);
+    const region = within(screen.getByRole("region", { name: panel }));
+    expect(region.getByText(notice)).toBeInTheDocument();
+    expect(region.queryByRole("listitem")).not.toBeInTheDocument();
   });
 
   describe("language and theme", () => {

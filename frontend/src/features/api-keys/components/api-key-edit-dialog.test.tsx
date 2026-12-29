@@ -86,6 +86,148 @@ describe("ApiKeyEditDialog", () => {
     expect(payload.applyToCodexModel).toBe(false);
     expect("assignedAccountIds" in payload).toBe(false);
     expect("limits" in payload).toBe(false);
+    expect("allowedModels" in payload).toBe(false);
+    expect("allowedImageModels" in payload).toBe(false);
+  });
+
+  it.each([
+    ["turning images off", null, [], async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(screen.getByLabelText("Turn off the Images API for this key"));
+      expect(screen.getByRole("button", { name: "Images API off" })).toBeDisabled();
+    }],
+    ["turning images back on", [], null, async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(screen.getByLabelText("Turn off the Images API for this key"));
+      expect(screen.getByRole("button", { name: "All image models" })).toBeEnabled();
+    }],
+    ["removing the last name", ["gpt-image-2"], null, async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(screen.getByText("gpt-image-2").querySelector("button")!);
+    }],
+  ])("sends only the image policy after %s", async (_action, saved, sent, act) => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    renderWithProviders(
+      <ApiKeyEditDialog
+        open
+        busy={false}
+        apiKey={createApiKey({ allowedImageModels: saved })}
+        onOpenChange={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+    await act(user);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    const payload = onSubmit.mock.calls[0][0];
+    expect(payload.allowedImageModels).toEqual(sent);
+    expect("allowedImageModels" in payload).toBe(true);
+    expect("allowedModels" in payload).toBe(false);
+  });
+
+  it("sends only the regular models when only they change", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    renderWithProviders(
+      <ApiKeyEditDialog
+        open
+        busy={false}
+        apiKey={createApiKey({ allowedModels: ["gpt-5.1", "gpt-5.2"], allowedImageModels: ["gpt-image-2"] })}
+        onOpenChange={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+    await user.click(screen.getByText("gpt-5.2").querySelector("button")!);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0].allowedModels).toEqual(["gpt-5.1"]);
+    expect("allowedImageModels" in onSubmit.mock.calls[0][0]).toBe(false);
+  });
+
+  it("keeps the image names an older replica still mixes into the regular list", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    renderWithProviders(
+      <ApiKeyEditDialog
+        open
+        busy={false}
+        apiKey={createApiKey({ allowedModels: ["gpt-5.1", "gpt-5.2", "gpt-image-2"], allowedImageModels: undefined })}
+        onOpenChange={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+    expect(screen.getAllByText("gpt-image-2")).toHaveLength(1);
+    await user.click(screen.getByText("gpt-5.2").querySelector("button")!);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0].allowedModels).toEqual(["gpt-5.1", "gpt-image-2"]);
+    expect("allowedImageModels" in onSubmit.mock.calls[0][0]).toBe(false);
+  });
+
+  it("leaves inherited image names to the server when regular models are added", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    renderWithProviders(
+      <ApiKeyEditDialog
+        open
+        busy={false}
+        apiKey={createApiKey({ allowedModels: ["gpt-image-2"], allowedImageModels: ["gpt-image-2"] })}
+        onOpenChange={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+    await user.click(await screen.findByRole("button", { name: "No regular models" }));
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: "gpt-5.1" }));
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0].allowedModels).toEqual(["gpt-5.1"]);
+    expect("allowedImageModels" in onSubmit.mock.calls[0][0]).toBe(false);
+  });
+
+  it("sends no regular models when a selection is undone in a list with repeated names", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    renderWithProviders(
+      <ApiKeyEditDialog
+        open
+        busy={false}
+        apiKey={createApiKey({ allowedModels: ["gpt-5.2", "gpt-5.2"], allowedImageModels: null })}
+        onOpenChange={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+    await user.click(await screen.findByRole("button", { name: "1 model selected" }));
+    const model = await screen.findByRole("menuitemcheckbox", { name: "gpt-5.1" });
+    await user.click(model);
+    expect(model).toBeChecked();
+    await user.click(model);
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect("allowedModels" in onSubmit.mock.calls[0][0]).toBe(false);
+  });
+
+  it("edits an older list of image names only under the image models", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    renderWithProviders(
+      <ApiKeyEditDialog
+        open
+        busy={false}
+        apiKey={createApiKey({ allowedModels: ["gpt-image-2"], allowedImageModels: ["gpt-image-2"] })}
+        onOpenChange={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+    expect(screen.getAllByText("gpt-image-2")).toHaveLength(1);
+    await user.click(await screen.findByRole("button", { name: "No regular models" }));
+    const all = await screen.findByRole("menuitemcheckbox", { name: "All models" });
+    expect(all).not.toBeChecked();
+    await user.click(all);
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0][0].allowedModels).toBeNull();
+    expect("allowedImageModels" in onSubmit.mock.calls[0][0]).toBe(false);
   });
 
   it("resets usage only after confirmation", async () => {
