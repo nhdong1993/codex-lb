@@ -82,7 +82,12 @@ async def test_replayed_output_item_resolves_owner_and_rejects_mixed_history(
         headers=pool.headers,
         json=body(previous_response_id=first.json()["id"], input=[second.json()["output"][item_index]]),
     )
-    assert mixed.status_code == 409 and len(calls) == 3
+    if item_index == 0:
+        # The anchor's owner answers; the other source's message is plain text without its ID.
+        assert mixed.status_code == 200 and calls[3:] == ["pool-0"], mixed.text
+    else:
+        # The other source's call has no result here, so only that source could continue it.
+        assert mixed.status_code == 409 and len(calls) == 3
 
 
 async def test_normalized_delta_reference_is_owned_before_completion(

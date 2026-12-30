@@ -414,7 +414,7 @@ async def test_bridge_failover_and_exhausted_pool(async_client, app_instance, mo
         monkeypatch.setattr(
             SourcePool,
             "choose",
-            lambda self, sources, *, excluded: next(
+            lambda self, sources, *, model, excluded: next(
                 (source for source in sorted(sources, key=lambda s: s.name) if source.id not in excluded), None
             ),
         )

@@ -83,6 +83,7 @@ class ModelSourceForwardingError(Exception):
         retry_after: str | None = None,
         timeout_phase: TimeoutPhase | None = None,
         connection_failed: bool = False,
+        retry_safe: bool = True,
     ) -> None:
         super().__init__(str(payload))
         self.status_code = status_code
@@ -94,6 +95,8 @@ class ModelSourceForwardingError(Exception):
         self.timeout_phase = timeout_phase
         # Only connection establishment proves the request was not submitted.
         self.connection_failed = connection_failed
+        # False once a redirect may have accepted the request, or its attempt could not be settled.
+        self.retry_safe = retry_safe
 
 
 class SourceOpenClientDisconnected(Exception):
@@ -1001,6 +1004,7 @@ def _upstream_status_error(
         payload=_redact_source_error_payload(error_payload, source, encryptor=encryptor),
         upstream_status_code=response.status,
         retry_after=_retry_after_header(response),
+        retry_safe=not response.history,
     )
 
 

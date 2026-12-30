@@ -17,15 +17,27 @@ For low-volume, policy-compliant personal use, start with **Capacity weighted** 
 
 Change the strategy live in the dashboard under **Settings → Routing** — no restart required.
 
-## Multiple keys for custom Codex models
+## Several sources for one custom model
 
-Create one **Model source** per upstream key, with the same public model/alias, endpoint and capabilities. Include all intended sources in the client's source assignments. Portable Responses requests share available sources; each attempt applies its selected source's alias and credential. Other API protocols keep their existing selection policy.
+Create one **Model source** per upstream key or provider, with the same public model/alias and capabilities. Include all intended sources in the client's source assignments. New Responses, Chat Completions, Embeddings and Audio requests share the available sources; each attempt applies its selected source's alias and credential. Embedding sources must serve the same underlying model, or their vectors do not compare.
 
-Response IDs, conversation state and encrypted reasoning stay on their recorded source. Ownership is stored in the shared database before delivery, so a follow-up can reach another backend immediately. Unknown or conflicting state in a pool returns 409 instead of guessing a key. For externally created or pre-upgrade state, temporarily assign the client key only to its known source; successful use records ownership. Fresh full context can balance only when it contains no opaque upstream-owned state.
+When a source refuses a request (401, 403, 429, 5xx or `model_not_found`), cannot be reached, or, for streaming Responses, does not start answering in time, codex-lb sends the request to another source before the client sees an error. A running conversation moves too: its earlier encrypted reasoning and item IDs are dropped, and messages, tool calls and tool results are kept. It then stays on the new source until that one fails.
 
-To move a model to another source, enable it on the new source, then disable it on the old source (or remove the old source from the key) right away. Conversations that ran on the old source continue on the new one: their earlier encrypted reasoning and item IDs are dropped, and messages, tool calls and tool results are kept. A source that can still serve the model to the key, even when saturated, cooling or skipped for one request, keeps its conversations, and response IDs from the old source (`previous_response_id`) still return 409. While both sources stay enabled, a conversation holding state from both returns 409.
+The client still receives the source's error when:
 
-Responses redirects return `502 model_source_redirect` without replay; configure the final endpoint URL. Complete the HA rollout on every backend before adding multiple keys for one model. Ownership lasts 30 days after use; load and cooldown counters remain local to each worker.
+- the conversation was compacted, or uses `previous_response_id` over HTTP, containers or vector stores;
+- the source hung on a request that declares a provider-executed tool such as `code_interpreter`, because the tool may already have run;
+- an HTTP stream already started;
+- the source's request overrides replace `input` or `generate`;
+- a Chat request uses audio output, encrypted content or a stored conversation. Such requests always use the first source by name.
+
+A source that refused is skipped for up to 10 minutes, following its `Retry-After`; when all are skipped or at their concurrency limit the answer is 503 `model_source_busy`. A source that hung or lacks the model is only tried last for 60 seconds. Both apply to that model only, and never to a model with a single source.
+
+Response IDs and stored conversation state stay on their recorded source. Ownership is stored in the shared database before delivery, so a follow-up can reach another backend immediately. Unknown state in a pool returns 409 instead of guessing a key. For externally created or pre-upgrade state, temporarily assign the client key only to its known source; successful use records ownership.
+
+To move a model to another source, enable it on the new source, then disable it on the old source (or remove the old source from the key) right away. Conversations that ran on the old source continue on the new one in the same way, and response IDs from the old source (`previous_response_id`) still return 409. While both sources stay enabled, a healthy or saturated source keeps its conversations.
+
+Responses redirects return `502 model_source_redirect` without replay; configure the final endpoint URL. Complete the HA rollout on every backend before enabling a second source for one model. Ownership lasts 30 days after use; load and failure state remain local to each worker.
 
 Owning specification and operational details: [model-source-routing](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/model-source-routing).
 

@@ -197,9 +197,9 @@ async def test_source_connection_retry_preserves_earliest_deadline(async_client,
         monkeypatch.setattr(service, "_clock", clock)
         choose, opener = SourcePool.choose, native.open_source_websocket
 
-        def prefer_first(self, sources, *, excluded):
+        def prefer_first(self, sources, *, model, excluded):
             candidates = [source for source in sources if source.id == first] if first not in excluded else sources
-            return choose(self, candidates, excluded=excluded)
+            return choose(self, candidates, model=model, excluded=excluded)
 
         async def fail_first(source, **kwargs):
             opened.append(source.id)

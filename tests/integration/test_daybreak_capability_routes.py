@@ -231,8 +231,8 @@ async def test_daybreak_capability_fails_closed_on_unsupported_routing_http_surf
     monkeypatch.setattr(ProxyService, "thread_goal_request", fail_before_routing)
     monkeypatch.setattr(ProxyService, "codex_control_request", fail_before_routing)
     monkeypatch.setattr(proxy_api_module, "_opportunistic_admission_denial", fail_before_routing)
-    monkeypatch.setattr(proxy_api_module, "_select_chat_model_source", fail_before_routing)
-    monkeypatch.setattr(proxy_api_module, "_select_embeddings_model_source", fail_before_routing)
+    monkeypatch.setattr(proxy_api_module, "_select_chat_model_sources", fail_before_routing)
+    monkeypatch.setattr(proxy_api_module, "_select_embeddings_model_sources", fail_before_routing)
     key = await _create_api_key(f"Daybreak route guard {path}")
 
     response = await _request(

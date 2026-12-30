@@ -66,7 +66,12 @@ from app.modules.proxy.source_dispatch import (
     error_code_from_payload,
 )
 from app.modules.proxy.source_ownership import SourceOwnershipError, source_revision
-from app.modules.proxy.source_pool import MAX_SOURCE_ATTEMPTS, get_source_pool, retryable_source_error
+from app.modules.proxy.source_pool import (
+    MAX_SOURCE_ATTEMPTS,
+    get_source_pool,
+    retryable_source_error,
+    unanswered_source_error,
+)
 from app.modules.proxy.websocket_input import WebSocketInputBuffer, WebSocketInputOverflow
 
 logger = logging.getLogger(__name__)
@@ -96,6 +101,8 @@ _BRIDGE_MESSAGE_TEXT_FIELDS = {
 _BRIDGE_PART_TEXT_FIELDS = {"output_text": "text", "refusal": "refusal"}
 # Pre-content failure terminals worth one more attempt; other codes are answers.
 _BRIDGE_REPLAYABLE_FAILURE_CODES = frozenset({"server_is_overloaded"})
+# Preparation found no other source for a turn whose source just failed.
+_NO_REPLACEMENT_CODES = frozenset({"model_source_busy", "model_source_requires_http_transport"})
 _BRIDGE_EMPTY_COMPLETION_CODE = "model_source_empty_completion"
 _BRIDGE_TRACE_LIMIT = 8
 _BRIDGE_TRACE_KINDS: dict[str, str] = {
@@ -126,7 +133,10 @@ class SourceSocketIdentity:
 class SourceWebSocketTurn:
     owner: SourceDispatch
     payload: dict[str, JsonValue]
-    portable: bool
+    # Whether another source may take over: this one does not rewrite the request.
+    keeps_operation: bool
+    # Whether another source may repeat it after this one took it without answering.
+    repeatable: bool
     deadline: float
     reserve: Callable[[], Awaitable[ApiKeyUsageReservationData | None]]
     upstream: SourceUpstream
@@ -318,6 +328,8 @@ class PrepareSourceTurn(Protocol):
         bound: SourceSocketIdentity | None,
         excluded: set[str],
         received_at: float,
+        repeatable_only: bool = False,
+        same_source: bool = False,
     ) -> SourceWebSocketTurn | None: ...
 
 
@@ -1006,13 +1018,19 @@ class SourceWebSocketSession:
             raise
 
     async def _bridged_replacement(
-        self, turn: SourceWebSocketTurn, error: ModelSourceForwardingError, raw: _QueuedTurn
+        self,
+        turn: SourceWebSocketTurn,
+        error: ModelSourceForwardingError,
+        raw: _QueuedTurn,
+        *,
+        attempted: set[str],
     ) -> SourceWebSocketTurn | None:
-        """Prepare the single same-source replay of a bridged attempt that failed before any delivery.
+        """Prepare the single replay of a bridged attempt that failed before any delivery.
 
-        The failed attempt is already finalized: its response closed, its
-        reservation released and its row written. ``None`` leaves the original
-        failure to the client.
+        Another source is preferred when it can repeat the request; otherwise
+        the same one gets it again. The failed attempt is already finalized: its
+        response closed, its reservation released and its row written. ``None``
+        leaves the original failure to the client.
         """
         owner = turn.owner
         if (
@@ -1029,18 +1047,34 @@ class SourceWebSocketSession:
         reason = error_code_from_payload(error.payload)
         if holder is not None and holder.terminal_error_code in _BRIDGE_REPLAYABLE_FAILURE_CODES:
             reason = holder.terminal_error_code
-        try:
-            replacement = await self.scheduler.wait_for(
-                self.prepare(raw.payload, bound=self.identity, excluded=set(), received_at=raw.received_at),
-                timeout=max(0, raw.received_at + self.request_timeout - self.clock.monotonic()),
-            )
-        except (TimeoutError, ModelSourceForwardingError):
-            replacement = None
-        if replacement is not None and replacement.payload != turn.payload:
-            # Refreshed policy changed the effective request: a transparent
-            # retry must not silently become a different generation.
-            await replacement.owner.discard()
-            replacement = None
+
+        async def prepare(*, same_source: bool) -> SourceWebSocketTurn | None:
+            try:
+                return await self.scheduler.wait_for(
+                    self.prepare(
+                        raw.payload,
+                        bound=self.identity,
+                        excluded=set() if same_source else attempted,
+                        received_at=raw.received_at,
+                        # The failed source may have executed the request, as after a hang.
+                        repeatable_only=not same_source,
+                        same_source=same_source,
+                    ),
+                    timeout=max(0, raw.received_at + self.request_timeout - self.clock.monotonic()),
+                )
+            except (TimeoutError, ModelSourceForwardingError):
+                return None
+
+        replacement = None
+        if turn.keeps_operation and turn.repeatable and len(attempted) < MAX_SOURCE_ATTEMPTS:
+            replacement = await prepare(same_source=False)
+        if replacement is None:
+            replacement = await prepare(same_source=True)
+            if replacement is not None and replacement.payload != turn.payload:
+                # Refreshed policy changed the effective request: a transparent
+                # retry must not silently become a different generation.
+                await replacement.owner.discard()
+                replacement = None
         if replacement is None:
             logger.warning("source_bridge_replay_unavailable request_id=%s reason=%s", owner.request_id, reason)
             return None
@@ -1062,6 +1096,7 @@ class SourceWebSocketSession:
             self.turn = turn
             self.deadline = turn.deadline
             attempted: set[str] = set()
+            unanswered = False
             try:
                 if turn.local_warmup:
                     await self._answer_local_warmup(turn)
@@ -1069,13 +1104,14 @@ class SourceWebSocketSession:
                     replayed = False
                     while True:
                         await self._reserve(turn)
-                        # Only an unbound portable initial turn may try another
-                        # source after a retryable open failure. Bound sessions never move.
+                        # A retryable open failure moves the turn to another
+                        # source; a bound native session never moves.
                         while True:
                             attempted.add(turn.owner.source.id)
                             try:
                                 if turn.upstream == "http":
                                     await self._open_http(turn)
+                                    get_source_pool().recovered(turn.owner.source, turn.owner.model)
                                 elif self.upstream is None:
                                     self.upstream = await open_source_websocket(
                                         turn.owner.source,
@@ -1095,10 +1131,12 @@ class SourceWebSocketSession:
                                         "Unable to finalize source usage; reconnect",
                                         status=502,
                                     ) from None
-                                get_source_pool().failed(turn.owner.source, error)
+                                get_source_pool().failed(turn.owner.source, error, model=turn.owner.model)
+                                unanswered = unanswered or unanswered_source_error(error)
                                 if (
-                                    self.identity is not None
-                                    or not turn.portable
+                                    (unanswered and not turn.repeatable)
+                                    or (self.identity is not None and turn.upstream == "websocket")
+                                    or not turn.keeps_operation
                                     or not retryable_source_error(error)
                                     or len(attempted) >= MAX_SOURCE_ATTEMPTS
                                 ):
@@ -1106,7 +1144,11 @@ class SourceWebSocketSession:
                                 try:
                                     prepared = await self.scheduler.wait_for(
                                         self.prepare(
-                                            raw.payload, bound=None, excluded=attempted, received_at=raw.received_at
+                                            raw.payload,
+                                            bound=self.identity,
+                                            excluded=attempted,
+                                            received_at=raw.received_at,
+                                            repeatable_only=unanswered,
                                         ),
                                         timeout=max(0, raw.received_at + self.request_timeout - self.clock.monotonic()),
                                     )
@@ -1118,8 +1160,8 @@ class SourceWebSocketSession:
                                     # Like the HTTP pool, report the source's own
                                     # failure when no replacement is selectable.
                                     if (
-                                        turn.upstream == "http"
-                                        and error_code_from_payload(retry_error.payload) == "model_source_busy"
+                                        retry_error.status_code == 409
+                                        or error_code_from_payload(retry_error.payload) in _NO_REPLACEMENT_CODES
                                     ):
                                         raise error from None
                                     raise
@@ -1134,10 +1176,12 @@ class SourceWebSocketSession:
                         try:
                             generated = await self._generation(turn)
                         except ModelSourceForwardingError as error:
-                            replacement = await self._bridged_replacement(turn, error, raw)
+                            replacement = await self._bridged_replacement(turn, error, raw, attempted=attempted)
                             if replacement is None:
                                 raise
                             replayed = True
+                            # The source it leaves behind opened the request and may have executed it.
+                            unanswered = True
                             turn = replacement
                             self.turn = turn
                             self.deadline = turn.deadline

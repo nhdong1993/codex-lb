@@ -15,6 +15,7 @@ from collections.abc import (
     Iterable,
     Iterator,
     Mapping,
+    Set,
 )
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
@@ -413,7 +414,12 @@ from app.modules.proxy.source_ownership import (
     SourceOwnershipRecorder,
     source_revision,
 )
-from app.modules.proxy.source_pool import MAX_SOURCE_ATTEMPTS, get_source_pool, retryable_source_error
+from app.modules.proxy.source_pool import (
+    MAX_SOURCE_ATTEMPTS,
+    get_source_pool,
+    retryable_source_error,
+    unanswered_source_error,
+)
 from app.modules.proxy.source_websocket import (
     BridgedSourceEvents,
     SourceSocketIdentity,
@@ -1489,9 +1495,18 @@ async def _try_source_responses_websocket(
         bound: SourceSocketIdentity | None,
         excluded: set[str],
         received_at: float,
+        repeatable_only: bool = False,
+        same_source: bool = False,
     ) -> SourceWebSocketTurn | None:
         with source_preparation_errors():
-            return await _prepare_source_websocket_turn(raw, bound=bound, excluded=excluded, received_at=received_at)
+            return await _prepare_source_websocket_turn(
+                raw,
+                bound=bound,
+                excluded=excluded,
+                received_at=received_at,
+                repeatable_only=repeatable_only,
+                same_source=same_source,
+            )
 
     async def _prepare_source_websocket_turn(
         raw: dict[str, JsonValue],
@@ -1499,6 +1514,8 @@ async def _try_source_responses_websocket(
         bound: SourceSocketIdentity | None,
         excluded: set[str],
         received_at: float,
+        repeatable_only: bool,
+        same_source: bool,
     ) -> SourceWebSocketTurn | None:
         if shutdown_state.is_draining():
             raise source_ws_error("server_draining", "Server is draining; reconnect", status=503)
@@ -1572,8 +1589,14 @@ async def _try_source_responses_websocket(
             resolved = await _resolve_source_response_candidates(
                 payload,
                 refreshed,
+                # A turn that already tried a source keeps the pool safeguards,
+                # however many sources are left.
+                pooled=bool(excluded),
                 websocket=True,
                 spawned_subagent=is_spawned_subagent_request(websocket.headers, raw.get("client_metadata")),
+                failed=excluded,
+                preferred_owner=bound.source_id if bound is not None else None,
+                same_source=same_source,
             )
         except (ModelSourceForwardingError, ProxyResponseError):
             raise
@@ -1588,15 +1611,36 @@ async def _try_source_responses_websocket(
         upstream: SourceUpstream
         if bound is not None:
             upstream = bound.upstream
+            current = next(
+                (
+                    source
+                    for source in resolved.permitted
+                    if source.id == bound.source_id and source_revision(source, payload.model) == bound.revision
+                ),
+                None,
+            )
+            # Only a bridged session may move, and only off a source that is failing.
+            movable = (
+                current is not None
+                and not same_source
+                and upstream == "http"
+                and resolved.keeps_operation[current.id]
+                and (current.id in excluded or get_source_pool().resting(current, payload.model))
+            )
             candidates = [
                 source
                 for source in (native if upstream == "websocket" else resolved.sources)
-                if source.id == bound.source_id and source_revision(source, payload.model) == bound.revision
+                if current is not None
+                and (source.id == current.id or (movable and resolved.keeps_operation[source.id]))
             ]
         elif native:
             upstream, candidates = "websocket", native
         else:
             upstream, candidates = "http", list(resolved.sources)
+        if bound is None and excluded:
+            candidates = [source for source in candidates if resolved.keeps_operation[source.id]]
+        if repeatable_only:
+            candidates = [source for source in candidates if resolved.portable[source.id]]
         if not candidates:
             raise source_ws_error(
                 "websocket_reconnect_required" if bound is not None else "model_source_requires_http_transport",
@@ -1618,7 +1662,11 @@ async def _try_source_responses_websocket(
         admission_excluded = set(excluded)
         deadline = received_at + request_timeout
         for _ in range(MAX_SOURCE_ATTEMPTS):
-            source = get_source_pool().choose(candidates, excluded=admission_excluded)
+            source = (
+                get_source_pool().choose(candidates, model=payload.model, excluded=admission_excluded)
+                if resolved.pooled
+                else next((source for source in candidates if source.id not in admission_excluded), None)
+            )
             if source is None:
                 raise source_ws_error("model_source_busy", "No permitted source is currently available", status=503)
             # A replacement cannot restart or extend the original turn budget.
@@ -1662,8 +1710,6 @@ async def _try_source_responses_websocket(
             claims = try_claim_source_admission(source)
             if claims is not None:
                 break
-            if bound is not None or not resolved.portable[source.id]:
-                raise source_ws_error("model_source_busy", "The selected source is busy", status=503)
             admission_excluded.add(source.id)
         else:
             raise source_ws_error("model_source_busy", "No permitted source is currently available", status=503)
@@ -1716,11 +1762,14 @@ async def _try_source_responses_websocket(
         return SourceWebSocketTurn(
             owner,
             effective,
-            resolved.portable[source.id],
+            resolved.keeps_operation[source.id],
+            resolved.repeatable[source.id],
             deadline,
             reserve,
             upstream,
-            client_input=raw.get("input"),
+            # What the chosen source received of it: later turns must not bring back
+            # another source's state.
+            client_input=resolved.projected_inputs.get(source.id, raw.get("input")),
         )
 
     received_at = input_buffer.received_at
@@ -3192,16 +3241,32 @@ async def v1_audio_transcriptions(
     multipart = await _parse_transcription_multipart(request, require_model=True)
     assert multipart.model is not None
     model = multipart.model
-    source = await _select_audio_transcriptions_model_source(model, api_key)
-    if source is not None:
+    sources = await _select_audio_transcriptions_model_sources(model, api_key)
+    if sources:
         validate_model_access(api_key, model)
         rate_limit_headers = await _rate_limit_headers_for_request(context, api_key)
-        return await _source_audio_transcription_response(
-            request=request,
+
+        async def attempt(source: ModelSource, reservation: ApiKeyUsageReservationData | None) -> Response:
+            return await _source_audio_transcription_response(
+                request=request,
+                model=model,
+                multipart=multipart,
+                source=source,
+                api_key=api_key,
+                reservation=reservation,
+                rate_limit_headers=rate_limit_headers,
+                cleanup_scheduler=_responses_cleanup_scheduler(context.service),
+            )
+
+        return await _balanced_source_response(
+            request,
+            context,
+            api_key,
             model=model,
-            multipart=multipart,
-            source=source,
-            api_key=api_key,
+            sources=sources,
+            reselect=partial(_select_audio_transcriptions_model_sources, model, api_key),
+            reserve=partial(_enforce_request_limits, api_key, request_model=model, request_service_tier=None),
+            attempt=attempt,
             rate_limit_headers=rate_limit_headers,
         )
     if model != _TRANSCRIPTION_MODEL:
@@ -3244,8 +3309,8 @@ async def v1_embeddings(
         return capability_transport_denial
     model = payload.model
     rate_limit_headers = await _rate_limit_headers_for_request(context, api_key)
-    source = await _select_embeddings_model_source(model, api_key)
-    if source is None:
+    sources = await _select_embeddings_model_sources(model, api_key)
+    if not sources:
         # Embeddings have no subscription-backed fallback: only configured
         # model sources can serve them.
         return _logged_error_json_response(
@@ -3259,12 +3324,28 @@ async def v1_embeddings(
             headers=rate_limit_headers,
         )
     validate_model_access(api_key, model)
-    return await _source_embeddings_response(
-        request=request,
+
+    async def attempt(source: ModelSource, reservation: ApiKeyUsageReservationData | None) -> Response:
+        return await _source_embeddings_response(
+            request=request,
+            model=model,
+            payload=payload,
+            source=source,
+            api_key=api_key,
+            reservation=reservation,
+            rate_limit_headers=rate_limit_headers,
+            cleanup_scheduler=_responses_cleanup_scheduler(context.service),
+        )
+
+    return await _balanced_source_response(
+        request,
+        context,
+        api_key,
         model=model,
-        payload=payload,
-        source=source,
-        api_key=api_key,
+        sources=sources,
+        reselect=partial(_select_embeddings_model_sources, model, api_key),
+        reserve=partial(_enforce_request_limits, api_key, request_model=model, request_service_tier=None),
+        attempt=attempt,
         rate_limit_headers=rate_limit_headers,
     )
 
@@ -4936,7 +5017,7 @@ async def v1_chat_completions(
     validate_model_access(api_key, responses_payload.model)
     source_route_attempted = not responses_shaped_payload and payload.messages is not None
     source_selection = (
-        await _select_chat_model_source(
+        await _select_chat_model_sources(
             responses_payload.model,
             api_key,
             raw_model=effective_model,
@@ -4945,9 +5026,8 @@ async def v1_chat_completions(
         if source_route_attempted
         else None
     )
-    source = source_selection[0] if source_selection is not None else None
     request_model = source_selection[1] if source_selection is not None else responses_payload.model
-    if source is None and source_route_attempted:
+    if source_selection is None and source_route_attempted:
         # Before any reservation is taken, so a refusal strands nothing.
         disabled_denial = await _disabled_model_source_denial(
             request,
@@ -4960,7 +5040,7 @@ async def v1_chat_completions(
         )
         if disabled_denial is not None:
             return disabled_denial
-    if source is None:
+    if source_selection is None:
         apply_enforced_service_tier_model_fallback(
             responses_payload,
             service_tier_was_enforced=service_tier_was_enforced,
@@ -4975,29 +5055,54 @@ async def v1_chat_completions(
         if admission_denial is not None:
             return admission_denial
     admission_budget = estimate_api_key_request_usage(responses_payload)
-    reservation = await _enforce_request_limits(
+
+    reserve = partial(
+        _enforce_request_limits,
         api_key,
         request_model=request_model,
         request_service_tier=responses_payload.service_tier,
         request_usage_budget=admission_budget,
     )
-    if source is not None:
-        return await _source_chat_completion_response(
+
+    if source_selection is not None:
+
+        async def attempt(source: ModelSource, reservation: ApiKeyUsageReservationData | None) -> Response:
+            return await _source_chat_completion_response(
+                request,
+                payload,
+                source=source,
+                model=request_model,
+                api_key=api_key,
+                allowed_reasoning_effort=(
+                    responses_payload._codex_lb_client_reasoning_effort
+                    if api_key is not None and api_key.allowed_reasoning_efforts is not None
+                    else None
+                ),
+                reservation=reservation,
+                admission_budget=admission_budget,
+                rate_limit_headers=rate_limit_headers,
+                prohibit_fast_mode=prohibit_fast_mode,
+                cleanup_scheduler=_responses_cleanup_scheduler(context.service),
+            )
+
+        async def reselect() -> list[ModelSource]:
+            selection = await _select_chat_model_sources(
+                request_model, api_key, require_streaming=payload.stream is True
+            )
+            return selection[0] if selection is not None else []
+
+        return await _balanced_source_response(
             request,
-            payload,
-            source=source,
+            context,
+            api_key,
             model=request_model,
-            api_key=api_key,
-            allowed_reasoning_effort=(
-                responses_payload._codex_lb_client_reasoning_effort
-                if api_key is not None and api_key.allowed_reasoning_efforts is not None
-                else None
-            ),
-            reservation=reservation,
-            admission_budget=admission_budget,
+            sources=source_selection[0][:1] if _chat_uses_provider_state(payload) else source_selection[0],
+            reselect=reselect,
+            reserve=reserve,
+            attempt=attempt,
             rate_limit_headers=rate_limit_headers,
-            prohibit_fast_mode=prohibit_fast_mode,
         )
+    reservation = await reserve()
     responses_payload.stream = True
     stream = context.service.stream_responses(
         responses_payload,
@@ -5097,15 +5202,15 @@ async def v1_chat_completions(
     )
 
 
-async def _select_chat_model_source(
+async def _select_chat_model_sources(
     model: str,
     api_key: ApiKeyData | None,
     *,
     raw_model: str | None = None,
     require_streaming: bool = False,
     only_disabled: bool = False,
-) -> tuple[ModelSource, str] | None:
-    """Resolve ``model`` to a Chat Completions-capable model source, if any.
+) -> tuple[list[ModelSource], str] | None:
+    """Resolve ``model`` to the Chat Completions-capable model sources serving it, if any.
 
     ``only_disabled`` mirrors :func:`select_responses_model_source`: every rule
     stays the same except the enabled-state filter, which is inverted, so the
@@ -5127,21 +5232,22 @@ async def _select_chat_model_source(
             subscription_model = registry_models.get(candidate)
             if assigned_source_ids is None and subscription_model is not None:
                 continue
-            source = await repository.find_chat_source_for_model(
+            sources = await repository.list_sources_for_model(
                 candidate,
+                capability=ModelSource.supports_chat_completions,
                 allowed_source_ids=assigned_source_ids,
                 require_streaming=require_streaming,
                 only_disabled=only_disabled,
             )
-            if source is not None:
+            if sources:
                 break
         else:
-            source = None
+            return None
         # ``close_session`` rolls back the read transaction, which would
-        # expire the loaded row; detach it so the forwarding path can read
-        # its attributes after this session boundary.
+        # expire the loaded rows; detach them so the forwarding path can read
+        # their attributes after this session boundary.
         detach_session_objects(session)
-        return (source, candidate) if source is not None else None
+        return sources, candidate
 
 
 async def _select_responses_model_source(
@@ -5245,23 +5351,24 @@ async def _disabled_model_source_denial(
             # ordinary subscription hot path, where this helper runs on every
             # request whose model no source claims.
             return None
-    selection = (
-        await _select_responses_model_source(
+    selection: tuple[ModelSource, str] | None
+    if route == "responses":
+        selection = await _select_responses_model_source(
             model,
             api_key,
             raw_model=raw_model,
             require_streaming=require_streaming,
             only_disabled=True,
         )
-        if route == "responses"
-        else await _select_chat_model_source(
+    else:
+        chat_selection = await _select_chat_model_sources(
             model,
             api_key,
             raw_model=raw_model,
             require_streaming=require_streaming,
             only_disabled=True,
         )
-    )
+        selection = (chat_selection[0][0], chat_selection[1]) if chat_selection is not None else None
     if selection is None:
         return None
     source, matched_model = selection
@@ -5350,34 +5457,36 @@ async def _source_ownership_miss_error(
     )
 
 
-async def _select_embeddings_model_source(model: str, api_key: ApiKeyData | None) -> ModelSource | None:
+async def _select_embeddings_model_sources(model: str, api_key: ApiKeyData | None) -> list[ModelSource]:
     assigned_source_ids = _allowed_source_ids_for_api_key(api_key)
     exact_allowed_models = _exact_source_allowed_models_for_api_key(api_key)
     if exact_allowed_models is not None and model not in exact_allowed_models:
-        return None
+        return []
     async with get_background_session() as session:
-        source = await ModelSourcesRepository(session).find_embeddings_source_for_model(
+        sources = await ModelSourcesRepository(session).list_sources_for_model(
             model,
+            capability=ModelSource.supports_embeddings,
             allowed_source_ids=assigned_source_ids,
         )
         detach_session_objects(session)
-        return source
+        return sources
 
 
-async def _select_audio_transcriptions_model_source(model: str, api_key: ApiKeyData | None) -> ModelSource | None:
+async def _select_audio_transcriptions_model_sources(model: str, api_key: ApiKeyData | None) -> list[ModelSource]:
     assigned_source_ids = _allowed_source_ids_for_api_key(api_key)
     exact_allowed_models = _exact_source_allowed_models_for_api_key(api_key)
     if exact_allowed_models is not None and model not in exact_allowed_models:
-        return None
+        return []
     if assigned_source_ids is None and model == _TRANSCRIPTION_MODEL:
-        return None
+        return []
     async with get_background_session() as session:
-        source = await ModelSourcesRepository(session).find_audio_transcriptions_source_for_model(
+        sources = await ModelSourcesRepository(session).list_sources_for_model(
             model,
+            capability=ModelSource.supports_audio_transcriptions,
             allowed_source_ids=assigned_source_ids,
         )
         detach_session_objects(session)
-        return source
+        return sources
 
 
 def _allowed_source_ids_for_api_key(api_key: ApiKeyData | None) -> set[str] | None:
@@ -5409,6 +5518,237 @@ async def _parse_transcription_multipart(
         )
 
 
+def _chat_uses_provider_state(payload: ChatCompletionsRequest) -> bool:
+    """Whether the conversation refers to, or asks for, state only one provider account can read."""
+    extra = payload.model_extra or {}
+    if payload.input is not None or any(
+        extra.get(field) is not None for field in ("previous_response_id", "conversation", "audio")
+    ):
+        return True
+    return any(
+        message.get("encrypted_content") is not None or message.get("audio") is not None
+        for message in payload.messages or []
+    )
+
+
+async def _finish_source_attempt(
+    request: Request,
+    *,
+    source: ModelSource,
+    api_key: ApiKeyData | None,
+    model: str,
+    reservation: ApiKeyUsageReservationData | None,
+    cleanup_scheduler: _ResponsesCleanupScheduler | None,
+    error: ModelSourceForwardingError | None = None,
+    cancelled_during: str = "source request",
+    reasoning_effort: str | None = None,
+) -> None:
+    """Release and log one Chat, Embeddings or Audio attempt that failed with ``error`` or was cancelled."""
+    released, left_early = await _await_result_deferring_cancellation(
+        _release_reservation_best_effort(
+            reservation,
+            action="source attempt cleanup",
+            scheduler=cleanup_scheduler,
+            request_id=ensure_request_id(),
+        )
+    )
+    if error is not None and not released:
+        # Another attempt would hold a second reservation beside the stuck one.
+        error.retry_safe = False
+    _, left_late = await _await_result_deferring_cancellation(
+        _log_source_chat_completion(
+            request,
+            source=source,
+            api_key=api_key,
+            model=model,
+            reasoning_effort=reasoning_effort,
+            status="error" if error is not None else "cancelled",
+            error_code=_source_error_code(error.payload) if error is not None else "client_disconnected",
+            error_message=(
+                _source_error_message(error.payload)
+                if error is not None
+                else f"client disconnected during {cancelled_during}"
+            ),
+            upstream_status_code=error.upstream_status_code if error is not None else None,
+        )
+    )
+    if left_early or left_late:
+        raise asyncio.CancelledError
+
+
+async def _balanced_source_response(
+    request: Request,
+    context: ProxyContext,
+    api_key: ApiKeyData | None,
+    *,
+    model: str,
+    sources: list[ModelSource],
+    reselect: Callable[[], Awaitable[list[ModelSource]]],
+    reserve: Callable[[], Awaitable[ApiKeyUsageReservationData | None]],
+    attempt: Callable[[ModelSource, ApiKeyUsageReservationData | None], Awaitable[Response]],
+    rate_limit_headers: Mapping[str, str],
+) -> Response:
+    """Serve a Chat, Embeddings or Audio request from one of ``sources``, moving on when one fails.
+
+    ``attempt`` settles its reservation and writes its log row; it raises
+    ``ModelSourceForwardingError`` only after both.
+    """
+    pool = get_source_pool()
+    pooled = len(sources) > 1
+    clock = clock_for(context.service)
+    deadline = clock.monotonic() + SOURCE_FAILOVER_BUDGET_SECONDS
+    attempted: set[str] = set()
+    last_error: ModelSourceForwardingError | None = None
+    for _ in range(MAX_SOURCE_ATTEMPTS):
+        if last_error is not None:
+            if clock.monotonic() >= deadline:
+                break
+            try:
+                if not await _key_policy_unchanged(context, api_key):
+                    break
+                sources = await reselect()
+            except AppError:
+                raise
+            except Exception:
+                logger.warning("model_source_pool_lookup_failed", exc_info=True)
+                last_error = _model_source_lookup_failed()
+                break
+        source = pool.choose(sources, model=model, excluded=attempted) if pooled else sources[0]
+        if source is None:
+            break
+        attempted.add(source.id)
+        reservation = await reserve()
+        if last_error is not None and not await _replacement_may_start(
+            request, context, reservation, clock=clock, deadline=deadline
+        ):
+            break
+        try:
+            response = await attempt(source, reservation)
+        except ModelSourceForwardingError as exc:
+            last_error = exc
+            if not pooled or not retryable_source_error(exc):
+                break
+            pool.failed(source, exc, model=model)
+            continue
+        if pooled:
+            pool.recovered(source, model)
+        return response
+    if last_error is None:
+        return _no_available_source_response(request, sources, model=model, rate_limit_headers=rate_limit_headers)
+    return _logged_error_json_response(
+        request,
+        last_error.status_code,
+        last_error.payload,
+        headers=_source_error_response_headers(rate_limit_headers, last_error),
+    )
+
+
+def _no_available_source_response(
+    request: Request, sources: list[ModelSource], *, model: str, rate_limit_headers: Mapping[str, str]
+) -> Response:
+    return _logged_error_json_response(
+        request,
+        503,
+        openai_error(
+            "model_source_busy",
+            "No permitted model source is currently available; sources may be busy or temporarily cooling down",
+            error_type="upstream_error",
+        ),
+        headers={**rate_limit_headers, "Retry-After": get_source_pool().retry_after(sources, model=model)},
+    )
+
+
+async def _settle_source_result(
+    request: Request,
+    *,
+    source: ModelSource,
+    api_key: ApiKeyData | None,
+    model: str,
+    reservation: ApiKeyUsageReservationData | None,
+    cleanup_scheduler: _ResponsesCleanupScheduler | None,
+    rate_limit_headers: Mapping[str, str],
+    usage: SourceUsage | None,
+    missing_usage: str,
+    upstream_status_code: int | None,
+    timings: SourceTimings | None = None,
+    cost_usd_override: float | None = None,
+) -> Response | None:
+    """Settle and log an Embeddings or Audio result; returns the refusal when it cannot be billed."""
+    if usage is None and _reservation_requires_usage(reservation):
+        return await _refuse_unbilled_source_result(
+            request,
+            missing_usage,
+            source=source,
+            api_key=api_key,
+            model=model,
+            reservation=reservation,
+            cleanup_scheduler=cleanup_scheduler,
+            rate_limit_headers=rate_limit_headers,
+            upstream_status_code=upstream_status_code,
+        )
+
+    async def settle_and_log() -> bool:
+        settled = await _settle_source_reservation(
+            reservation, source=source, model=model, usage=usage, cost_usd_override=cost_usd_override
+        )
+        await _log_source_chat_completion(
+            request,
+            source=source,
+            api_key=api_key,
+            model=model,
+            status="success" if settled else "error",
+            usage=usage if settled else None,
+            timings=timings if settled else None,
+            cost_usd_override=cost_usd_override if settled else None,
+            error_code=None if settled else "usage_settlement_failed",
+            error_message=None if settled else "source usage settlement failed",
+            upstream_status_code=upstream_status_code,
+        )
+        return settled
+
+    # The source has done the work: a client that leaves now does not undo it.
+    settled, client_left = await _await_result_deferring_cancellation(settle_and_log())
+    if client_left:
+        raise asyncio.CancelledError
+    if settled:
+        return None
+    return _logged_error_json_response(
+        request, 502, _source_usage_settlement_failed_error(), headers=rate_limit_headers
+    )
+
+
+async def _refuse_unbilled_source_result(
+    request: Request,
+    message: str,
+    *,
+    source: ModelSource,
+    api_key: ApiKeyData | None,
+    model: str,
+    reservation: ApiKeyUsageReservationData | None,
+    cleanup_scheduler: _ResponsesCleanupScheduler | None,
+    rate_limit_headers: Mapping[str, str],
+    upstream_status_code: int | None,
+    reasoning_effort: str | None = None,
+) -> Response:
+    """Refuse a result without the usage a limited key needs; it was executed, so it is never retried."""
+    payload = openai_error("usage_unavailable", message, error_type="server_error")
+    await _finish_source_attempt(
+        request,
+        source=source,
+        api_key=api_key,
+        model=model,
+        reservation=reservation,
+        cleanup_scheduler=cleanup_scheduler,
+        error=ModelSourceForwardingError(
+            status_code=502,
+            payload=cast(dict[str, JsonValue], payload),
+            upstream_status_code=upstream_status_code,
+        ),
+        reasoning_effort=reasoning_effort,
+    )
+    return _logged_error_json_response(request, 502, payload, headers=rate_limit_headers)
+
+
 async def _source_embeddings_response(
     *,
     request: Request,
@@ -5416,97 +5756,51 @@ async def _source_embeddings_response(
     payload: "V1EmbeddingsRequest",
     source: ModelSource,
     api_key: ApiKeyData | None,
+    reservation: ApiKeyUsageReservationData | None,
     rate_limit_headers: Mapping[str, str],
+    cleanup_scheduler: _ResponsesCleanupScheduler | None = None,
 ) -> Response:
-    reservation = await _enforce_request_limits(
-        api_key,
-        request_model=model,
-        request_service_tier=None,
-    )
     outbound = payload.model_dump(exclude_unset=True)
     outbound["model"] = model
     try:
         result = await forward_source_embeddings(source, outbound)
     except asyncio.CancelledError:
-        release_exc: BaseException | None = None
-        if reservation is not None:
-            try:
-                await _release_reservation_deferring_cancellation(reservation)
-            except BaseException as exc:
-                release_exc = exc
-        if release_exc is not None:
-            logger.warning(
-                "Failed to release source embeddings reservation after request cancellation source_id=%s model=%s",
-                source.id,
-                model,
-                exc_info=release_exc,
-            )
+        await _finish_source_attempt(
+            request,
+            source=source,
+            api_key=api_key,
+            model=model,
+            reservation=reservation,
+            cleanup_scheduler=cleanup_scheduler,
+        )
         raise
     except ModelSourceForwardingError as exc:
-        await _release_reservation(reservation)
-        await _log_source_chat_completion(
+        await _finish_source_attempt(
             request,
             source=source,
             api_key=api_key,
             model=model,
-            status="error",
-            error_code=_source_error_code(exc.payload),
-            error_message=_source_error_message(exc.payload),
-            upstream_status_code=exc.upstream_status_code,
+            reservation=reservation,
+            cleanup_scheduler=cleanup_scheduler,
+            error=exc,
         )
-        return _logged_error_json_response(
-            request, exc.status_code, exc.payload, headers=_source_error_response_headers(rate_limit_headers, exc)
-        )
-    if result.usage is None and _reservation_requires_usage(reservation):
-        await _release_reservation(reservation)
-        error = openai_error(
-            "usage_unavailable",
-            "OpenAI-compatible model source embeddings response did not include token usage for a limited API key",
-            error_type="server_error",
-        )
-        await _log_source_chat_completion(
-            request,
-            source=source,
-            api_key=api_key,
-            model=model,
-            status="error",
-            error_code="usage_unavailable",
-            error_message="source embeddings response missing token usage",
-            upstream_status_code=result.upstream_status_code,
-        )
-        return _logged_error_json_response(request, 502, error, headers=rate_limit_headers)
-    settled = await _settle_source_reservation(
-        reservation,
-        source=source,
-        model=model,
-        usage=result.usage,
-    )
-    if not settled:
-        await _log_source_chat_completion(
-            request,
-            source=source,
-            api_key=api_key,
-            model=model,
-            status="error",
-            error_code="usage_settlement_failed",
-            error_message="source usage settlement failed",
-            upstream_status_code=result.upstream_status_code,
-        )
-        return _logged_error_json_response(
-            request,
-            502,
-            _source_usage_settlement_failed_error(),
-            headers=rate_limit_headers,
-        )
-    await _log_source_chat_completion(
+        raise
+    failure = await _settle_source_result(
         request,
         source=source,
         api_key=api_key,
         model=model,
-        status="success",
+        reservation=reservation,
+        cleanup_scheduler=cleanup_scheduler,
+        rate_limit_headers=rate_limit_headers,
         usage=result.usage,
+        missing_usage=(
+            "OpenAI-compatible model source embeddings response did not include token usage for a limited API key"
+        ),
         upstream_status_code=result.upstream_status_code,
     )
+    if failure is not None:
+        return failure
     return JSONResponse(content=result.payload, headers=dict(rate_limit_headers))
 
 
@@ -5517,13 +5811,10 @@ async def _source_audio_transcription_response(
     multipart: _ParsedTranscriptionMultipart,
     source: ModelSource,
     api_key: ApiKeyData | None,
+    reservation: ApiKeyUsageReservationData | None,
     rate_limit_headers: Mapping[str, str],
+    cleanup_scheduler: _ResponsesCleanupScheduler | None = None,
 ) -> Response:
-    reservation = await _enforce_request_limits(
-        api_key,
-        request_model=model,
-        request_service_tier=None,
-    )
     try:
         result = await forward_source_audio_transcription(
             source,
@@ -5533,36 +5824,26 @@ async def _source_audio_transcription_response(
             fields=list(multipart.ordered_text_fields),
         )
     except asyncio.CancelledError:
-        release_exc: BaseException | None = None
-        if reservation is not None:
-            try:
-                await _release_reservation_deferring_cancellation(reservation)
-            except BaseException as exc:
-                release_exc = exc
-        if release_exc is not None:
-            logger.warning(
-                "Failed to release source audio transcription reservation after request cancellation "
-                "source_id=%s model=%s",
-                source.id,
-                model,
-                exc_info=release_exc,
-            )
-        raise
-    except ModelSourceForwardingError as exc:
-        await _release_reservation(reservation)
-        await _log_source_chat_completion(
+        await _finish_source_attempt(
             request,
             source=source,
             api_key=api_key,
             model=model,
-            status="error",
-            error_code=_source_error_code(exc.payload),
-            error_message=_source_error_message(exc.payload),
-            upstream_status_code=exc.upstream_status_code,
+            reservation=reservation,
+            cleanup_scheduler=cleanup_scheduler,
         )
-        return _logged_error_json_response(
-            request, exc.status_code, exc.payload, headers=_source_error_response_headers(rate_limit_headers, exc)
+        raise
+    except ModelSourceForwardingError as exc:
+        await _finish_source_attempt(
+            request,
+            source=source,
+            api_key=api_key,
+            model=model,
+            reservation=reservation,
+            cleanup_scheduler=cleanup_scheduler,
+            error=exc,
         )
+        raise
 
     # ASR billing prefers audio duration: when the source model has a
     # per-minute rate and the response carries a duration, settle cost from
@@ -5572,67 +5853,25 @@ async def _source_audio_transcription_response(
     audio_cost_usd = (
         source_model_audio_cost_usd(source, model, result.audio_seconds) if result.audio_seconds is not None else None
     )
-    if audio_cost_usd is not None:
-        settle_usage: SourceUsage | None = SourceUsage(input_tokens=0, output_tokens=0)
-        cost_override: float | None = audio_cost_usd
-    else:
-        settle_usage = result.usage
-        cost_override = None
-        if result.usage is None and _reservation_requires_usage(reservation):
-            await _release_reservation(reservation)
-            error = openai_error(
-                "usage_unavailable",
-                "OpenAI-compatible model source transcription response did not include token usage "
-                "or a usable duration for a limited API key",
-                error_type="server_error",
-            )
-            await _log_source_chat_completion(
-                request,
-                source=source,
-                api_key=api_key,
-                model=model,
-                status="error",
-                error_code="usage_unavailable",
-                error_message="source transcription response missing token usage and duration cost",
-                upstream_status_code=result.upstream_status_code,
-            )
-            return _logged_error_json_response(request, 502, error, headers=rate_limit_headers)
-
-    settled = await _settle_source_reservation(
-        reservation,
-        source=source,
-        model=model,
-        usage=settle_usage,
-        cost_usd_override=cost_override,
-    )
-    if not settled:
-        await _log_source_chat_completion(
-            request,
-            source=source,
-            api_key=api_key,
-            model=model,
-            status="error",
-            error_code="usage_settlement_failed",
-            error_message="source usage settlement failed",
-            upstream_status_code=result.upstream_status_code,
-        )
-        return _logged_error_json_response(
-            request,
-            502,
-            _source_usage_settlement_failed_error(),
-            headers=rate_limit_headers,
-        )
-    await _log_source_chat_completion(
+    failure = await _settle_source_result(
         request,
         source=source,
         api_key=api_key,
         model=model,
-        status="success",
-        usage=settle_usage,
-        timings=result.timings,
-        cost_usd_override=cost_override,
+        reservation=reservation,
+        cleanup_scheduler=cleanup_scheduler,
+        rate_limit_headers=rate_limit_headers,
+        usage=result.usage if audio_cost_usd is None else SourceUsage(input_tokens=0, output_tokens=0),
+        missing_usage=(
+            "OpenAI-compatible model source transcription response did not include token usage "
+            "or a usable duration for a limited API key"
+        ),
         upstream_status_code=result.upstream_status_code,
+        timings=result.timings,
+        cost_usd_override=audio_cost_usd,
     )
+    if failure is not None:
+        return failure
     headers = dict(rate_limit_headers)
     if result.content_type is not None:
         headers["content-type"] = result.content_type
@@ -5645,6 +5884,14 @@ class _SourceResponseCandidates:
     payloads: dict[str, dict[str, JsonValue]]
     request_keys: dict[str, set[str]]
     portable: dict[str, bool]
+    # False when a source's overrides turn the client's request into another one:
+    # such a source neither replaces nor is replaced by another.
+    keeps_operation: dict[str, bool]
+    # False when a source that never answered may still run a provider-side tool,
+    # so no other source may repeat the request.
+    repeatable: dict[str, bool]
+    # Every source the request may use, before conversation ownership.
+    permitted: list[ModelSource]
     pooled: bool
     # Client input to forward instead of the original, for candidates whose
     # stale same-source state was projected away (HTTP re-shapes from it).
@@ -5682,8 +5929,16 @@ async def _resolve_source_response_candidates(
     pooled: bool = False,
     websocket: bool = False,
     spawned_subagent: bool = False,
+    failed: Set[str] = frozenset(),
+    preferred_owner: str | None = None,
+    same_source: bool = False,
 ) -> _SourceResponseCandidates:
-    """Shared HTTP/WS effective-body and durable ownership resolution, before admission."""
+    """Shared HTTP/WS effective-body and durable ownership resolution, before admission.
+
+    ``failed`` holds the sources this request already tried; ``preferred_owner``
+    is the source a bridged session is bound to, which keeps the conversation
+    even while it rests when ``same_source`` is set.
+    """
     scope = OwnershipScope(api_key.id if api_key is not None else None, payload.model)
     request_keys = scope.request_keys(payload.model_dump_for_forwarding())
     try:
@@ -5781,6 +6036,38 @@ async def _resolve_source_response_candidates(
     input_item_owners: tuple[set[str], _SourceOwners] | None = None
     candidate_ids = {candidate.id for candidate in candidates}
     live_ids: frozenset[str] | None = None
+    pool = get_source_pool()
+    unavailable = failed | {
+        candidate.id
+        for candidate in candidates
+        if pool.resting(candidate, payload.model) and not (same_source and candidate.id == preferred_owner)
+    }
+
+    client_item_keys = _input_item_keys(scope, payload.model_dump_for_forwarding().get("input"))
+
+    async def load_input_item_owners() -> tuple[set[str], _SourceOwners]:
+        # Overrides may add input items, so their references are loaded too.
+        return await _load_input_item_owners(
+            scope,
+            [
+                payload.model_dump_for_forwarding().get("input"),
+                *(candidate_payload.get("input") for candidate_payload in effective_payloads.values()),
+            ],
+        )
+
+    def source_free(source: ModelSource, body: Mapping[str, JsonValue]) -> bool:
+        return transcript_is_source_free(
+            PortabilityView(
+                {
+                    key: value
+                    for key, value in body.items()
+                    if not (websocket and key == "generate" and isinstance(value, bool))
+                }
+            ),
+            supported_tool_types=source_model_supported_tool_types(source, payload.model),
+            allow_direct_source_tools=True,
+        )
+
     for candidate in candidates:
         if (
             candidate.id in invalid_override_ids
@@ -5793,62 +6080,58 @@ async def _resolve_source_response_candidates(
         candidate_keys = request_keys | effective_keys_by_source[candidate.id]
         owner_revisions = [owner for key in candidate_keys for owner in owners_by_reference.get(key, [])]
         missing = candidate_keys - owners_by_reference.keys()
-        portable = not candidate_keys and (
-            not pooled
-            or transcript_is_source_free(
-                PortabilityView(
-                    {
-                        key: value
-                        for key, value in effective_payloads[candidate.id].items()
-                        if not (websocket and key == "generate" and isinstance(value, bool))
-                    }
-                ),
-                supported_tool_types=source_model_supported_tool_types(candidate, payload.model),
-                allow_direct_source_tools=True,
-            )
-        )
+        portable = not candidate_keys and (not pooled or source_free(candidate, effective_payloads[candidate.id]))
         portable_by_source[candidate.id] = portable
         revision = source_revision(candidate, payload.model)
+        # The IDs of complete call/result pairs do not bind the conversation, but
+        # only the source that made them may receive them.
+        moved_items = False
+        if pooled:
+            input_item_owners = input_item_owners or await load_input_item_owners()
+            moved_items = any(
+                owner_id != candidate.id
+                for key in client_item_keys | _input_item_keys(scope, effective_payloads[candidate.id].get("input"))
+                for owner_id, _ in input_item_owners[1].get(key, [])
+            )
         if (
-            any(owner_id != candidate.id or owner_revision != revision for owner_id, owner_revision in owner_revisions)
+            moved_items
+            or any(
+                owner_id != candidate.id or owner_revision != revision for owner_id, owner_revision in owner_revisions
+            )
             or bool(missing & (candidate_keys - request_keys))
             or (not portable and pooled and (missing or not owner_revisions))
         ):
-            # Only this source's own earlier revision, or an owner that no
-            # longer serves this model to the key, conflicts: that opaque state
-            # is unusable here, but the plain transcript may continue. A live
-            # owner keeps its conversation.
-            if not owner_revisions or any(
-                owner_id != candidate.id and owner_id in candidate_ids for owner_id, _ in owner_revisions
-            ):
+            # Another source produced this state. It stays there while that source
+            # can serve the conversation; otherwise the opaque state is unusable
+            # here, but the plain transcript may continue.
+            if not owner_revisions and not moved_items:
                 continue
-            if any(owner_id != candidate.id for owner_id, _ in owner_revisions):
-                if live_ids is None:
+            foreign_owner_ids = {owner_id for owner_id, _ in owner_revisions if owner_id != candidate.id}
+            if foreign_owner_ids:
+                if live_ids is None and not foreign_owner_ids <= candidate_ids:
                     try:
                         live_ids = await _live_source_ids(payload.model, api_key)
                     except Exception:
                         logger.warning("model_source_pool_lookup_failed", exc_info=True)
                         raise _model_source_lookup_failed() from None
-                if any(owner_id != candidate.id and owner_id in live_ids for owner_id, _ in owner_revisions):
-                    continue
-            elif all(owner_revision == revision for _, owner_revision in owner_revisions):
-                continue
-            if input_item_owners is None:
-                # Overrides may add input items, so their references are loaded too.
-                input_item_owners = await _load_input_item_owners(
+                keeper = _conversation_keeper(
+                    payload,
                     scope,
-                    [
-                        payload.model_dump_for_forwarding().get("input"),
-                        *(candidate_payload.get("input") for candidate_payload in effective_payloads.values()),
-                    ],
+                    owners_by_reference,
+                    available=(candidate_ids | (live_ids or frozenset())) - unavailable,
+                    preferred=preferred_owner,
                 )
+                if keeper not in (None, candidate.id):
+                    continue
+            elif not moved_items and all(owner_revision == revision for _, owner_revision in owner_revisions):
+                continue
+            input_item_owners = input_item_owners or await load_input_item_owners()
             projection = _project_stale_source_input(
                 payload,
                 candidate,
                 api_key=api_key,
                 scope=scope,
                 revision=revision,
-                live_ids=live_ids,
                 owners=owners_by_reference,
                 input_item_owners=input_item_owners[1],
                 loaded_keys=effective_request_keys | input_item_owners[0],
@@ -5859,13 +6142,12 @@ async def _resolve_source_response_candidates(
             effective_payloads[candidate.id] = projection.effective_payload
             effective_keys_by_source[candidate.id] = projection.effective_keys
             projected_inputs[candidate.id] = projection.input
-            # A projected request is pinned to this source and never fails over.
-            portable_by_source[candidate.id] = False
+            portable_by_source[candidate.id] = source_free(candidate, projection.effective_payload)
             logger.info(
                 "source_stale_state_projected source_id=%s model=%s reason=%s projected_items=%d dropped_items=%d",
                 candidate.id,
                 payload.model,
-                "retired" if any(owner_id != candidate.id for owner_id, _ in owner_revisions) else "revision",
+                "moved" if foreign_owner_ids or moved_items else "revision",
                 projection.prefix_items,
                 projection.dropped_items,
             )
@@ -5920,14 +6202,96 @@ async def _resolve_source_response_candidates(
             ),
         )
     return _SourceResponseCandidates(
-        eligible_candidates, effective_payloads, effective_keys_by_source, portable_by_source, pooled, projected_inputs
+        eligible_candidates,
+        effective_payloads,
+        effective_keys_by_source,
+        portable_by_source,
+        {
+            candidate.id: _source_keeps_operation(payload, candidate, effective_payloads[candidate.id])
+            for candidate in candidates
+        },
+        {
+            candidate.id: source_free(candidate, _without_transcript(effective_payloads[candidate.id]))
+            for candidate in candidates
+        },
+        candidates,
+        pooled,
+        projected_inputs,
     )
+
+
+# Stands in for the transcript when only the rest of a body is classified.
+_PLAIN_USER_MESSAGE: Final[dict[str, JsonValue]] = {
+    "type": "message",
+    "role": "user",
+    "content": [{"type": "input_text", "text": "-"}],
+}
+
+
+def _without_transcript(body: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+    """The body with only the input items that declare tools, to classify what the source may run."""
+    items = body.get("input")
+    declarations = [
+        item
+        for item in (items if isinstance(items, list) else [])
+        if isinstance(item, dict) and item.get("type") == "additional_tools"
+    ]
+    return {**body, "input": [*declarations, _PLAIN_USER_MESSAGE]}
+
+
+def _source_keeps_operation(
+    payload: ResponsesRequest, source: ModelSource, effective_payload: Mapping[str, JsonValue]
+) -> bool:
+    overrides = source_model_request_overrides(source, payload.model)
+    # A compaction turn ignores input overrides.
+    same_input = "input" not in overrides or strip_terminal_compaction_trigger_input(payload) is not None
+    generates = (payload.model_extra or {}).get("generate") is not False
+    return same_input and generates == (effective_payload.get("generate") is not False)
+
+
+def _conversation_keeper(
+    payload: ResponsesRequest,
+    scope: OwnershipScope,
+    owners: _SourceOwners,
+    *,
+    available: Set[str],
+    preferred: str | None,
+) -> str | None:
+    """The source this conversation must stay on, or ``None`` when any candidate may continue it.
+
+    State outside the input cannot be projected away, so its owner decides even
+    while it is failing. Otherwise the bound source, then the producer of the
+    latest owned item, keeps the conversation as long as it is available.
+    """
+    body = payload.model_dump_for_forwarding()
+    items = body.pop("input", None)
+    for key in scope.request_keys(body):
+        for owner_id, _ in owners.get(key, []):
+            return owner_id
+    if preferred in available:
+        return preferred
+    for item in reversed(items if isinstance(items, list) else []):
+        if isinstance(item, dict):
+            for key in scope.item_keys(item):
+                for owner_id, _ in owners.get(key, []):
+                    if owner_id in available:
+                        return owner_id
+    return None
 
 
 def _projected_input_update(resolved: _SourceResponseCandidates, source: ModelSource) -> dict[str, JsonValue]:
     projected_input = resolved.projected_inputs.get(source.id)
     # Resolution reruns per attempt, so the projected list is never shared.
     return {} if projected_input is None else {"input": projected_input}
+
+
+def _input_item_keys(scope: OwnershipScope, items: JsonValue | None) -> set[str]:
+    return {
+        key
+        for item in (items if isinstance(items, list) else [])
+        if isinstance(item, dict)
+        for key in scope.item_keys(item)
+    }
 
 
 async def _load_input_item_owners(
@@ -5938,14 +6302,7 @@ async def _load_input_item_owners(
     Ownership enforcement skips the bookkeeping IDs of complete pairs, so only
     this wider view can tell which items an earlier source revision produced.
     """
-    keys = {
-        key
-        for items in inputs
-        if isinstance(items, list)
-        for item in items
-        if isinstance(item, dict)
-        for key in scope.item_keys(item)
-    }
+    keys = {key for items in inputs for key in _input_item_keys(scope, items)}
     if not keys:
         return keys, {}
     try:
@@ -5967,15 +6324,9 @@ async def _live_source_ids(model: str, api_key: ApiKeyData | None) -> frozenset[
         return frozenset(source.id for source in sources)
 
 
-def _owned_by_replaced_owner(
-    keys: Iterable[str], owners: _SourceOwners, source_id: str, revision: str, live_ids: frozenset[str] | None
-) -> bool:
-    """Whether an owner is this source's earlier revision or, when known, a source no longer live."""
-    return any(
-        (owner_id == source_id and owner_revision != revision) or (live_ids is not None and owner_id not in live_ids)
-        for key in keys
-        for owner_id, owner_revision in owners.get(key, [])
-    )
+def _owned_by_replaced_owner(keys: Iterable[str], owners: _SourceOwners, source_id: str, revision: str) -> bool:
+    """Whether another source, or this source's earlier revision, recorded any of ``keys``."""
+    return any(owner != (source_id, revision) for key in keys for owner in owners.get(key, []))
 
 
 def _item_state_keys(scope: OwnershipScope, item: Mapping[str, JsonValue]) -> set[str]:
@@ -6002,18 +6353,17 @@ def _project_stale_source_input(
     api_key: ApiKeyData | None,
     scope: OwnershipScope,
     revision: str,
-    live_ids: frozenset[str] | None,
     owners: _SourceOwners,
     input_item_owners: _SourceOwners,
     loaded_keys: set[str],
     pooled: bool,
 ) -> _StaleSourceProjection | None:
-    """Make input produced by this source's earlier revision or a retired source portable, or return None.
+    """Make input produced by another source or this source's earlier revision portable, or return None.
 
-    A source is retired when it is not in ``live_ids``. The prefix ending at the
-    last item carrying such references loses its reasoning items and item IDs;
-    later items came from this source's current revision and are kept. Anchors
-    are not input items, so they survive and fail the re-check below.
+    The prefix ending at the last item carrying such references loses its
+    reasoning items and item IDs; later items came from this source's current
+    revision and are kept. Anchors are not input items, so they survive and
+    fail the re-check below.
     """
     items = payload.model_dump_for_forwarding().get("input")
     if not isinstance(items, list):
@@ -6023,7 +6373,7 @@ def _project_stale_source_input(
             index
             for index, item in enumerate(items)
             if isinstance(item, dict)
-            and _owned_by_replaced_owner(scope.item_keys(item), input_item_owners, source.id, revision, live_ids)
+            and _owned_by_replaced_owner(scope.item_keys(item), input_item_owners, source.id, revision)
         ),
         default=None,
     )
@@ -6045,12 +6395,12 @@ def _project_stale_source_input(
     ):
         return None
     # Call IDs stay so pairs remain complete, but no item ID or encrypted
-    # content from the earlier revision or a retired source may reach the
+    # content from the earlier revision or another source may reach the
     # source, including one that an input override reintroduces.
     effective_input = effective_payload.get("input")
     if isinstance(effective_input, list) and any(
         isinstance(item, dict)
-        and _owned_by_replaced_owner(_item_state_keys(scope, item), input_item_owners, source.id, revision, live_ids)
+        and _owned_by_replaced_owner(_item_state_keys(scope, item), input_item_owners, source.id, revision)
         for item in effective_input
     ):
         return None
@@ -6084,6 +6434,69 @@ def _project_stale_source_input(
     )
 
 
+# Failover has to answer before the edge gives up on a response without a first
+# byte (Cloudflare: 120-125 seconds).
+SOURCE_FAILOVER_BUDGET_SECONDS = 115.0
+
+
+class _ReplacementAbandoned(Exception):
+    """The budget ran out or the client left while a replacement was prepared; no source was contacted."""
+
+
+async def _key_policy_unchanged(context: ProxyContext | None, api_key: ApiKeyData | None) -> bool:
+    """Whether the key still grants what this request was prepared under; raises once it is revoked.
+
+    The request was checked and shaped under the policy read at its start. After
+    a change the client's retry is checked in full, instead of only in part here.
+    """
+    if context is None or api_key is None:
+        return True
+
+    def policy(key: ApiKeyData) -> tuple[object, ...]:
+        # Only what admits, shapes or routes a request; names, counters and list order do not.
+        return (
+            frozenset(key.allowed_models or ()),
+            key.enforced_model,
+            key.enforced_reasoning_effort,
+            key.enforced_service_tier,
+            None if key.allowed_reasoning_efforts is None else frozenset(key.allowed_reasoning_efforts),
+            key.apply_to_codex_model,
+            key.traffic_class,
+            key.transport_policy_override,
+            key.account_assignment_scope_enabled,
+            key.source_assignment_scope_enabled,
+            frozenset(key.assigned_account_ids),
+            frozenset(key.assigned_source_ids),
+            frozenset((rule.limit_type, rule.limit_window, rule.max_value, rule.model_filter) for rule in key.limits),
+        )
+
+    current = await context.service._refresh_websocket_api_key_policy(api_key)
+    return current is not None and policy(current) == policy(api_key)
+
+
+async def _replacement_may_start(
+    request: Request,
+    context: ProxyContext | None,
+    reservation: ApiKeyUsageReservationData | None,
+    *,
+    clock: Clock,
+    deadline: float,
+) -> bool:
+    """Last check before a replacement source is contacted; releases its reservation when it is too late."""
+    may_start = False
+    try:
+        may_start = not await request.is_disconnected() and clock.monotonic() < deadline
+    finally:
+        if not may_start:
+            await _release_reservation_best_effort(
+                reservation,
+                action="source replacement abandoned",
+                scheduler=_responses_cleanup_scheduler(context.service) if context is not None else None,
+                request_id=ensure_request_id(),
+            )
+    return may_start
+
+
 async def _balanced_source_responses_response(
     request: Request,
     payload: ResponsesRequest,
@@ -6108,38 +6521,57 @@ async def _balanced_source_responses_response(
         if original_owner_denial is not None:
             return original_owner_denial
     pool = get_source_pool()
+    clock = clock_for(context.service) if context is not None else REAL_CLOCK
+    deadline = clock.monotonic() + SOURCE_FAILOVER_BUDGET_SECONDS
     attempted: set[str] = set()
     last_error: ModelSourceForwardingError | None = None
+    unanswered = False
     pooled = False
     for _ in range(MAX_SOURCE_ATTEMPTS):
+        if last_error is not None:
+            if clock.monotonic() >= deadline:
+                break
+            try:
+                if not await _key_policy_unchanged(context, api_key):
+                    break
+            except AppError:
+                raise
+            except Exception:
+                logger.warning("model_source_pool_lookup_failed", exc_info=True)
+                last_error = _model_source_lookup_failed()
+                break
         try:
             resolved = await _resolve_source_response_candidates(
                 payload,
                 api_key,
                 pooled=pooled,
+                failed=attempted,
                 spawned_subagent=is_spawned_subagent_request(
                     request.headers, (payload.model_extra or {}).get("client_metadata")
                 ),
             )
         except ModelSourceForwardingError as exc:
+            if last_error is not None and exc.status_code == 409:
+                break
             return _logged_error_json_response(request, exc.status_code, exc.payload, headers=rate_limit_headers)
         candidates = resolved.sources
         pooled = resolved.pooled
+        if last_error is not None:
+            candidates = [
+                candidate
+                for candidate in candidates
+                if resolved.keeps_operation[candidate.id] and (not unanswered or resolved.portable[candidate.id])
+            ]
         if pooled and await request.is_disconnected():
             return Response()
-        selected = pool.choose(candidates, excluded=attempted) if pooled else next(iter(candidates), None)
+        selected = (
+            pool.choose(candidates, model=payload.model, excluded=attempted) if pooled else next(iter(candidates), None)
+        )
         if selected is None:
             if last_error is not None:
                 break
-            return _logged_error_json_response(
-                request,
-                503,
-                openai_error(
-                    "model_source_busy",
-                    "No permitted model source is currently available; sources may be busy or temporarily cooling down",
-                    error_type="upstream_error",
-                ),
-                headers={**rate_limit_headers, "Retry-After": pool.retry_after(candidates)},
+            return _no_available_source_response(
+                request, candidates, model=payload.model, rate_limit_headers=rate_limit_headers
             )
         source = selected
         attempted.add(source.id)
@@ -6157,16 +6589,24 @@ async def _balanced_source_responses_response(
                 compact_json=compact_json,
                 propagate_forwarding_errors=pooled,
                 ownership_request_keys=resolved.request_keys[source.id],
+                # Only a replacement: the first attempt keeps its own deadlines.
+                replacement_deadline=deadline if last_error is not None else None,
             )
+        except _ReplacementAbandoned:
+            break
         except ModelSourceForwardingError as exc:
             # The attempt has finished its transport, reservation and admission.
             if (task := asyncio.current_task()) is not None and task.cancelling():
                 raise asyncio.CancelledError
             if await request.is_disconnected():
                 return Response()
-            pool.failed(source, exc)
+            pool.failed(source, exc, model=payload.model)
             last_error = exc
-            if not resolved.portable[source.id] or not retryable_source_error(exc):
+            if unanswered_source_error(exc):
+                unanswered = True
+                if not resolved.repeatable[source.id]:
+                    break
+            if not pooled or not retryable_source_error(exc) or not resolved.keeps_operation[source.id]:
                 break
     assert last_error is not None
     return _logged_error_json_response(
@@ -6191,6 +6631,7 @@ async def _source_responses_response(
     compact_json: bool = False,
     propagate_forwarding_errors: bool = False,
     ownership_request_keys: set[str] | None = None,
+    replacement_deadline: float | None = None,
 ) -> Response:
     """Serve a Responses request from an OpenAI-compatible model source.
 
@@ -6294,15 +6735,23 @@ async def _source_responses_response(
         owner.ownership = SourceOwnershipRecorder(
             scope=scope, source=source, input_keys=scope.request_keys(source_payload), scheduler=owner.scheduler
         )
+        if replacement_deadline is not None and not await _replacement_may_start(
+            request, context, reservation, clock=owner.clock, deadline=replacement_deadline
+        ):
+            # Nothing was attempted: the reservation is released and no row is written.
+            await owner.discard()
+            raise _ReplacementAbandoned
         if compact_json:
             result = await open_with_disconnect_watch(
-                request, owner, _collect_owned_source_compact(owner, source_payload)
+                request, owner, _collect_owned_source_compact(owner, source_payload, deadline=replacement_deadline)
             )
             return await _finish_non_stream_source_dispatch(
                 request, owner, result, rate_limit_headers=rate_limit_headers
             )
         if payload.stream:
-            await open_with_disconnect_watch(request, owner, _open_owned_source_stream(owner, source_payload))
+            await open_with_disconnect_watch(
+                request, owner, _open_owned_source_stream(owner, source_payload, deadline=replacement_deadline)
+            )
             stream = owner.stream
             if stream is None:
                 raise RuntimeError("model source open completed without assigning the stream")
@@ -6325,6 +6774,7 @@ async def _source_responses_response(
                 },
             )
         result = await open_with_disconnect_watch(request, owner, forward_source_responses(source, source_payload))
+        get_source_pool().recovered(source, payload.model)
         return await _finish_non_stream_source_dispatch(request, owner, result, rate_limit_headers=rate_limit_headers)
     except ModelSourceForwardingError as exc:
         await owner.finish_with_forwarding_error(exc)
@@ -6345,10 +6795,10 @@ async def _source_responses_response(
 
 
 async def _collect_owned_source_compact(
-    owner: SourceDispatch, source_payload: dict[str, JsonValue]
+    owner: SourceDispatch, source_payload: dict[str, JsonValue], *, deadline: float | None = None
 ) -> SourceResponsesCompletion:
     async def collect() -> SourceResponsesCompletion:
-        await _open_owned_source_stream(owner, source_payload)
+        await _open_owned_source_stream(owner, source_payload, deadline=deadline)
         stream = owner.stream
         assert stream is not None
         events = _iter_source_sse_event_blocks(stream.body)
@@ -6395,22 +6845,42 @@ async def _collect_owned_source_compact(
         ) from None
 
 
-async def _open_owned_source_stream(owner: SourceDispatch, source_payload: dict[str, JsonValue]) -> None:
+async def _open_owned_source_stream(
+    owner: SourceDispatch, source_payload: dict[str, JsonValue], *, deadline: float | None = None
+) -> None:
     """Open the source stream for ``owner``; assigning ``owner.stream`` is the coroutine's last statement."""
 
-    stream = await stream_source_responses(
+    opening = stream_source_responses(
         owner.source,
         source_payload,
         on_first_content=owner.on_first_content if owner.pin_intent is not None else None,
         scheduler=owner.scheduler,
         clock=owner.clock,
     )
+    try:
+        if deadline is None:
+            stream = await opening
+        else:
+            stream = await owner.scheduler.wait_for(opening, timeout=max(0.0, deadline - owner.clock.monotonic()))
+    except TimeoutError:
+        raise ModelSourceForwardingError(
+            status_code=504,
+            payload=cast(
+                dict[str, JsonValue],
+                openai_error(
+                    "model_source_timeout",
+                    "The replacement model source did not answer in time",
+                    error_type="upstream_error",
+                ),
+            ),
+        ) from None
     upstream_model = source_model_upstream_id(owner.source, owner.model)
     if upstream_model != owner.model:
         stream = replace(
             stream,
             body=_source_alias_stream_body(stream.body, model=owner.model, upstream_model=upstream_model),
         )
+    get_source_pool().recovered(owner.source, owner.model)
     owner.stream = stream
 
 
@@ -6976,6 +7446,7 @@ async def _source_chat_completion_response(
     rate_limit_headers: Mapping[str, str],
     admission_budget: ApiKeyRequestUsageBudget | None = None,
     prohibit_fast_mode: bool = False,
+    cleanup_scheduler: _ResponsesCleanupScheduler | None = None,
 ) -> Response:
     source_payload = payload.model_dump(mode="json", exclude_none=True)
     source_payload["model"] = model
@@ -7004,47 +7475,28 @@ async def _source_chat_completion_response(
                 source, source_payload, is_disconnected=request.is_disconnected
             )
         except ModelSourceForwardingError as exc:
-            await _release_reservation(reservation)
-            await _log_source_chat_completion(
+            await _finish_source_attempt(
                 request,
                 source=source,
                 api_key=api_key,
                 model=model,
+                reservation=reservation,
+                cleanup_scheduler=cleanup_scheduler,
+                error=exc,
                 reasoning_effort=reasoning_effort,
-                status="error",
-                error_code=_source_error_code(exc.payload),
-                error_message=_source_error_message(exc.payload),
-                upstream_status_code=exc.upstream_status_code,
             )
-            return _logged_error_json_response(
-                request, exc.status_code, exc.payload, headers=_source_error_response_headers(rate_limit_headers, exc)
-            )
+            raise
         except (asyncio.CancelledError, SourceOpenClientDisconnected) as left:
-            release_exc: BaseException | None = None
-            if reservation is not None:
-                try:
-                    await _release_reservation_deferring_cancellation(reservation)
-                except BaseException as exc:
-                    release_exc = exc
-            await _await_cleanup_deferring_cancellation(
-                _log_source_chat_completion(
-                    request,
-                    source=source,
-                    api_key=api_key,
-                    model=model,
-                    reasoning_effort=reasoning_effort,
-                    status="cancelled",
-                    error_code="client_disconnected",
-                    error_message="client disconnected during source stream setup",
-                )
+            await _finish_source_attempt(
+                request,
+                source=source,
+                api_key=api_key,
+                model=model,
+                reservation=reservation,
+                cleanup_scheduler=cleanup_scheduler,
+                cancelled_during="source stream setup",
+                reasoning_effort=reasoning_effort,
             )
-            if release_exc is not None:
-                logger.warning(
-                    "Failed to release source stream setup reservation after client disconnect source_id=%s model=%s",
-                    source.id,
-                    model,
-                    exc_info=release_exc,
-                )
             if isinstance(left, SourceOpenClientDisconnected):
                 return Response()
             raise
@@ -7097,47 +7549,28 @@ async def _source_chat_completion_response(
     try:
         result = await forward_chat_completion(source, source_payload)
     except ModelSourceForwardingError as exc:
-        await _release_reservation(reservation)
-        await _log_source_chat_completion(
+        await _finish_source_attempt(
             request,
             source=source,
             api_key=api_key,
             model=model,
+            reservation=reservation,
+            cleanup_scheduler=cleanup_scheduler,
+            error=exc,
             reasoning_effort=reasoning_effort,
-            status="error",
-            error_code=_source_error_code(exc.payload),
-            error_message=_source_error_message(exc.payload),
-            upstream_status_code=exc.upstream_status_code,
         )
-        return _logged_error_json_response(
-            request, exc.status_code, exc.payload, headers=_source_error_response_headers(rate_limit_headers, exc)
-        )
+        raise
     except asyncio.CancelledError:
-        release_exc: BaseException | None = None
-        if reservation is not None:
-            try:
-                await _release_reservation_deferring_cancellation(reservation)
-            except BaseException as exc:
-                release_exc = exc
-        await _await_cleanup_deferring_cancellation(
-            _log_source_chat_completion(
-                request,
-                source=source,
-                api_key=api_key,
-                model=model,
-                reasoning_effort=reasoning_effort,
-                status="cancelled",
-                error_code="client_disconnected",
-                error_message="client disconnected during source request setup",
-            )
+        await _finish_source_attempt(
+            request,
+            source=source,
+            api_key=api_key,
+            model=model,
+            reservation=reservation,
+            cleanup_scheduler=cleanup_scheduler,
+            cancelled_during="source request setup",
+            reasoning_effort=reasoning_effort,
         )
-        if release_exc is not None:
-            logger.warning(
-                "Failed to release source request setup reservation after client disconnect source_id=%s model=%s",
-                source.id,
-                model,
-                exc_info=release_exc,
-            )
         raise
     except BaseException:
         if reservation is not None:
@@ -7145,24 +7578,18 @@ async def _source_chat_completion_response(
         raise
 
     if result.usage is None and _reservation_requires_usage(reservation):
-        await _release_reservation(reservation)
-        error = openai_error(
-            "usage_unavailable",
-            "OpenAI-compatible model source response did not include usage for a limited API key",
-            error_type="server_error",
-        )
-        await _log_source_chat_completion(
+        return await _refuse_unbilled_source_result(
             request,
+            "OpenAI-compatible model source response did not include usage for a limited API key",
             source=source,
             api_key=api_key,
             model=model,
-            reasoning_effort=reasoning_effort,
-            status="error",
-            error_code="usage_unavailable",
-            error_message="source response missing usage",
+            reservation=reservation,
+            cleanup_scheduler=cleanup_scheduler,
+            rate_limit_headers=rate_limit_headers,
             upstream_status_code=result.upstream_status_code,
+            reasoning_effort=reasoning_effort,
         )
-        return _logged_error_json_response(request, 502, error, headers=rate_limit_headers)
 
     settled, settlement_deferred_cancellation = await _await_result_deferring_cancellation(
         _settle_source_reservation(reservation, source=source, model=model, usage=result.usage)
@@ -10423,20 +10850,22 @@ async def _release_reservation_best_effort(
     action: str,
     scheduler: _ResponsesCleanupScheduler | None,
     request_id: str,
-) -> None:
+) -> bool:
+    """Release now, or schedule a retry and return ``False``."""
     if reservation is None:
-        return
+        return True
     try:
         await _release_reservation_deferring_cancellation(reservation)
     except Exception:
         logger.warning("Failed to release API key reservation during %s", action, exc_info=True)
-        if scheduler is None:
-            return
-        scheduler._schedule_cancel_safe_cleanup(
-            _release_reservation_deferring_cancellation(reservation),
-            action=f"{action.replace(' ', '_')}_retry",
-            request_id=request_id,
-        )
+        if scheduler is not None:
+            scheduler._schedule_cancel_safe_cleanup(
+                _release_reservation_deferring_cancellation(reservation),
+                action=f"{action.replace(' ', '_')}_retry",
+                request_id=request_id,
+            )
+        return False
+    return True
 
 
 async def _record_image_usage(

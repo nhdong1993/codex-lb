@@ -1196,6 +1196,7 @@ async def test_responses_model_is_source_owned_prefers_the_raw_alias(async_clien
 
 @pytest.mark.asyncio
 async def test_chat_source_selector_can_require_streaming(async_client):
+    from app.db.models import ModelSource
     from app.modules.model_sources.repository import ModelSourcesRepository
 
     model = "chat-non-streaming-model"
@@ -1209,11 +1210,12 @@ async def test_chat_source_selector_can_require_streaming(async_client):
 
     async with SessionLocal() as session:
         repo = ModelSourcesRepository(session)
-        non_streaming = await repo.find_chat_source_for_model(model)
-        streaming = await repo.find_chat_source_for_model(model, require_streaming=True)
+        chat = ModelSource.supports_chat_completions
+        non_streaming = await repo.list_sources_for_model(model, capability=chat)
+        streaming = await repo.list_sources_for_model(model, capability=chat, require_streaming=True)
 
-    assert non_streaming is not None
-    assert streaming is None
+    assert len(non_streaming) == 1
+    assert streaming == []
 
 
 @pytest.mark.asyncio
@@ -1787,6 +1789,7 @@ async def test_source_stream_setup_cancellation_logs_visible_error_even_if_relea
             "reasoning_effort": None,
             "error_code": "client_disconnected",
             "error_message": "client disconnected during source stream setup",
+            "upstream_status_code": None,
         }
     ]
 
@@ -1871,6 +1874,7 @@ async def test_source_request_setup_cancellation_logs_disconnect_even_if_release
             "reasoning_effort": None,
             "error_code": "client_disconnected",
             "error_message": "client disconnected during source request setup",
+            "upstream_status_code": None,
         }
     ]
 
@@ -2684,12 +2688,12 @@ async def test_source_chat_raw_alias_lookup_requires_exact_allowlist(async_clien
         last_used_at=None,
     )
 
-    canonical_selection = await proxy_api._select_chat_model_source(
+    canonical_selection = await proxy_api._select_chat_model_sources(
         "gpt-5",
         canonical_only_key,
         raw_model=model,
     )
-    exact_selection = await proxy_api._select_chat_model_source(
+    exact_selection = await proxy_api._select_chat_model_sources(
         "gpt-5",
         exact_key,
         raw_model=model,
@@ -2697,7 +2701,7 @@ async def test_source_chat_raw_alias_lookup_requires_exact_allowlist(async_clien
 
     assert canonical_selection is None
     assert exact_selection is not None
-    source, selected_model = exact_selection
+    (source,), selected_model = exact_selection
     assert source.name == "alias-like-allowlist-source"
     assert selected_model == model
 

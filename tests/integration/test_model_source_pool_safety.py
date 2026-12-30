@@ -169,7 +169,8 @@ async def test_encrypted_history_survives_backend_change_and_rejects_mixed_owner
     mixed = await async_client.post(
         "/v1/responses", headers=pool.headers, json=body(input=[encrypted_item, other_item])
     )
-    assert mixed.status_code == 409 and len(calls) == 3
+    # The conversation follows its latest owner, which never sees the other ciphertext.
+    assert mixed.status_code == 200 and calls[3:] == ["pool-1"], mixed.text
     # Ownership is scoped to both client-key identity and public model.
     key = await async_client.post(
         "/api/api-keys/", json={"name": "other-scope", "assignedSourceIds": pool.ids, "allowedModels": [MODEL]}
@@ -177,11 +178,11 @@ async def test_encrypted_history_survives_backend_change_and_rejects_mixed_owner
     cross_key = await async_client.post(
         "/v1/responses", headers={"Authorization": "Bearer " + key.json()["key"]}, json=body(input=[encrypted_item])
     )
-    assert cross_key.status_code == 409 and len(calls) == 3
+    assert cross_key.status_code == 409 and len(calls) == 4
     changed = await async_client.patch(f"/api/model-sources/{pool.ids[0]}", json={"apiKey": "token-replacement"})
     assert changed.status_code == 200
     replaced = await async_client.post("/v1/responses", headers=pool.headers, json=body(input=[encrypted_item]))
-    assert replaced.status_code == 409 and len(calls) == 3
+    assert replaced.status_code == 409 and len(calls) == 4
 
 
 @pytest.mark.parametrize("stream", [False, True])

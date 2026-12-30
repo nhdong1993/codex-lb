@@ -612,9 +612,9 @@ async def test_source_reselects_after_admission_race_without_bypassing_policy(
             )
         choose, route = SourcePool.choose, CapabilityRouter.route
 
-        def observed_choose(self, sources, *, excluded):
+        def observed_choose(self, sources, *, model, excluded):
             preferred = [source for source in sources if source.id == first]
-            result = choose(self, preferred if first not in excluded else sources, excluded=excluded)
+            result = choose(self, preferred if first not in excluded else sources, model=model, excluded=excluded)
             if result is not None and not selected:
                 selected.append(result.id)
             return result

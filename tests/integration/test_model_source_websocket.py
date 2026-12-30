@@ -571,7 +571,7 @@ async def test_source_websocket_retry_only_handshake_failure(
                 if release_calls == 1:
                     raise RuntimeError("release acknowledgement lost")
 
-            def forbid_cooldown(*args):
+            def forbid_cooldown(*args, **kwargs):
                 raise AssertionError("Failed cleanup must stop before cooldown or retry")
 
             monkeypatch.setattr(api, "_release_reservation", fail_first_release)
@@ -579,7 +579,7 @@ async def test_source_websocket_retry_only_handshake_failure(
         monkeypatch.setattr(
             SourcePool,
             "choose",
-            lambda self, sources, *, excluded: next(
+            lambda self, sources, *, model, excluded: next(
                 (source for source in sorted(sources, key=lambda s: s.name) if source.id not in excluded), None
             ),
         )

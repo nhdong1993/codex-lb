@@ -19,7 +19,7 @@ from app.modules.proxy import api as proxy_api
 from app.modules.proxy.source_admission import get_source_bulkhead
 from app.modules.proxy.source_ownership import OwnershipScope
 from tests.integration import test_model_source_pool as pool_fixtures
-from tests.integration.model_source_helpers import _create_model_source, stub_source_upstreams
+from tests.integration.model_source_helpers import stub_source_upstreams
 from tests.integration.test_model_source_pool import MODEL, body
 from tests.integration.test_model_source_websocket import create_key, create_source, websocket_client
 from tests.integration.test_source_reference_scope_gaps import _set_model
@@ -194,7 +194,6 @@ async def _seed(pool: Any, kind: str, value: str, *, source_id: str, revision: s
         "compaction",
         "item-reference",
         "reasoning-only",
-        "foreign-owner",
         "unresolved-call",
         "override-restores-stale-id",
     ],
@@ -222,17 +221,6 @@ async def test_state_projection_cannot_remove_still_fails_closed(
         payload["input"] = [user("u0"), reasoning(1), {"type": "item_reference", "id": "msg_1"}, user("u1")]
     elif guard == "reasoning-only":
         payload["input"] = [reasoning(1)]
-    elif guard == "foreign-owner":
-        # The other owner must stay live: a retired owner's inline state is projected instead.
-        other_id = await _create_model_source(
-            async_client, name="live-other", model=MODEL, base_url="http://127.0.0.1:1/v1", supports_responses=True
-        )
-        assigned = await async_client.patch(
-            f"/api/api-keys/{pool.key_id}", json={"assignedSourceIds": [pool.ids[0], other_id]}
-        )
-        assert assigned.status_code == 200, assigned.text
-        await _seed(pool, "item", "rs_foreign", source_id=other_id, revision="other-revision")
-        payload["input"] = [*transcript, {**reasoning(9), "id": "rs_foreign"}, user("u2")]
     elif guard == "unresolved-call":
         payload["input"] = [user("u0"), call_output(1), user("u1")]
     before = len(upstream.calls)
@@ -274,7 +262,7 @@ async def test_override_removing_a_current_reference_keeps_the_dispatch_guard(
     assert await _revisions(pool, "prompt", "pmpt_current") == {current_revision}
 
 
-async def test_pool_projection_stays_on_the_owner_without_failover(async_client: Any, make_pool: Any) -> None:
+async def test_pool_projection_stays_on_the_owner_until_it_fails(async_client: Any, make_pool: Any) -> None:
     upstream = Upstream(outputs=[[reasoning(1), call(1)]])
     pool = await make_pool(2, upstream.handler)
     assigned = await async_client.patch(f"/api/api-keys/{pool.key_id}", json={"assignedSourceIds": pool.ids[:1]})
@@ -294,7 +282,7 @@ async def test_pool_projection_stays_on_the_owner_without_failover(async_client:
     upstream.status = 503
     failed = await async_client.post("/v1/responses", headers=pool.headers, json=body(input=transcript))
     assert failed.status_code != 200, failed.text
-    assert [token for token, _ in upstream.calls[before:]] == ["pool-0"]
+    assert [token for token, _ in upstream.calls[before:]] == ["pool-0", "pool-1"]
 
 
 async def test_websocket_reconnect_projects_while_the_bound_socket_must_reconnect(async_client, app_instance):
@@ -444,7 +432,7 @@ async def _owned_by_pool_zero(async_client: Any, make_pool: Any) -> tuple[Any, U
     return pool, upstream, [user("u0"), *first["output"], user("u1")]
 
 
-@pytest.mark.parametrize("owner_state", ["saturated", "cooling", "http-only", "blocks-subagents"])
+@pytest.mark.parametrize("owner_state", ["saturated", "http-only", "blocks-subagents"])
 async def test_a_live_owner_is_never_switched_away(async_client: Any, make_pool: Any, owner_state: str) -> None:
     pool, upstream, transcript = await _owned_by_pool_zero(async_client, make_pool)
     payload = body(input=transcript)
@@ -454,8 +442,6 @@ async def test_a_live_owner_is_never_switched_away(async_client: Any, make_pool:
         assert limited.status_code == 200, limited.text
         slot = get_source_bulkhead().try_acquire(pool.ids[0], 1)
         assert slot is not None
-    elif owner_state == "cooling":
-        upstream.status = 503
     elif owner_state == "http-only":
         changed = await async_client.patch(
             f"/api/model-sources/{pool.ids[0]}", json={"models": [_model_row(0, supportsStreaming=False)]}

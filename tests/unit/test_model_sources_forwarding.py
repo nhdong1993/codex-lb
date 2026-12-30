@@ -430,6 +430,8 @@ class _FakeContent:
 
 
 class _FakeResponse:
+    history: tuple[()] = ()
+
     def __init__(
         self,
         *,

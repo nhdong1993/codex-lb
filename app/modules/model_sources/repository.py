@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from sqlalchemy import ColumnElement, and_, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import InstrumentedAttribute, selectinload
 
 from app.db.models import ModelSource, ModelSourceModel
 
@@ -47,34 +47,6 @@ class ModelSourcesRepository:
         )
         return result.scalar_one_or_none()
 
-    async def find_chat_source_for_model(
-        self,
-        model: str,
-        *,
-        allowed_source_ids: set[str] | None = None,
-        require_streaming: bool = False,
-        only_disabled: bool = False,
-    ) -> ModelSource | None:
-        stmt = (
-            select(ModelSource)
-            .options(selectinload(ModelSource.models))
-            .join(ModelSourceModel, ModelSourceModel.source_id == ModelSource.id)
-            .where(ModelSource.kind == "openai_compatible")
-            .where(ModelSource.supports_chat_completions.is_(True))
-            .where(ModelSourceModel.model == model)
-            .where(_enablement_filter(only_disabled))
-            .order_by(ModelSource.name, ModelSource.id)
-            .limit(1)
-        )
-        if require_streaming:
-            stmt = stmt.where(ModelSourceModel.supports_streaming.is_(True))
-        if allowed_source_ids is not None:
-            if not allowed_source_ids:
-                return None
-            stmt = stmt.where(ModelSource.id.in_(allowed_source_ids))
-        result = await self._session.execute(stmt)
-        return result.scalar_one_or_none()
-
     async def find_responses_source_for_model(
         self,
         model: str,
@@ -101,12 +73,31 @@ class ModelSourcesRepository:
         only_disabled: bool = False,
         limit: int | None = None,
     ) -> list[ModelSource]:
+        return await self.list_sources_for_model(
+            model,
+            capability=ModelSource.supports_responses,
+            allowed_source_ids=allowed_source_ids,
+            require_streaming=require_streaming,
+            only_disabled=only_disabled,
+            limit=limit,
+        )
+
+    async def list_sources_for_model(
+        self,
+        model: str,
+        *,
+        capability: InstrumentedAttribute[bool],
+        allowed_source_ids: set[str] | None = None,
+        require_streaming: bool = False,
+        only_disabled: bool = False,
+        limit: int | None = None,
+    ) -> list[ModelSource]:
         stmt = (
             select(ModelSource)
             .options(selectinload(ModelSource.models))
             .join(ModelSourceModel, ModelSourceModel.source_id == ModelSource.id)
             .where(ModelSource.kind == "openai_compatible")
-            .where(ModelSource.supports_responses.is_(True))
+            .where(capability.is_(True))
             .where(ModelSourceModel.model == model)
             .where(_enablement_filter(only_disabled))
             .order_by(ModelSource.name, ModelSource.id)
@@ -121,56 +112,6 @@ class ModelSourcesRepository:
             stmt = stmt.where(ModelSource.id.in_(allowed_source_ids))
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
-
-    async def find_audio_transcriptions_source_for_model(
-        self,
-        model: str,
-        *,
-        allowed_source_ids: set[str] | None = None,
-    ) -> ModelSource | None:
-        stmt = (
-            select(ModelSource)
-            .options(selectinload(ModelSource.models))
-            .join(ModelSourceModel, ModelSourceModel.source_id == ModelSource.id)
-            .where(ModelSource.kind == "openai_compatible")
-            .where(ModelSource.is_enabled.is_(True))
-            .where(ModelSource.supports_audio_transcriptions.is_(True))
-            .where(ModelSourceModel.model == model)
-            .where(ModelSourceModel.is_enabled.is_(True))
-            .order_by(ModelSource.name, ModelSource.id)
-            .limit(1)
-        )
-        if allowed_source_ids is not None:
-            if not allowed_source_ids:
-                return None
-            stmt = stmt.where(ModelSource.id.in_(allowed_source_ids))
-        result = await self._session.execute(stmt)
-        return result.scalar_one_or_none()
-
-    async def find_embeddings_source_for_model(
-        self,
-        model: str,
-        *,
-        allowed_source_ids: set[str] | None = None,
-    ) -> ModelSource | None:
-        stmt = (
-            select(ModelSource)
-            .options(selectinload(ModelSource.models))
-            .join(ModelSourceModel, ModelSourceModel.source_id == ModelSource.id)
-            .where(ModelSource.kind == "openai_compatible")
-            .where(ModelSource.is_enabled.is_(True))
-            .where(ModelSource.supports_embeddings.is_(True))
-            .where(ModelSourceModel.model == model)
-            .where(ModelSourceModel.is_enabled.is_(True))
-            .order_by(ModelSource.name, ModelSource.id)
-            .limit(1)
-        )
-        if allowed_source_ids is not None:
-            if not allowed_source_ids:
-                return None
-            stmt = stmt.where(ModelSource.id.in_(allowed_source_ids))
-        result = await self._session.execute(stmt)
-        return result.scalar_one_or_none()
 
     async def create(self, row: ModelSource, *, commit: bool = True) -> ModelSource:
         self._session.add(row)

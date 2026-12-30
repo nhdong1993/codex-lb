@@ -365,7 +365,7 @@ async def test_transcription_file_limit_rejects_before_selection_reservation_or_
         calls.append("unexpected")
         raise AssertionError("oversized upload must not invoke route side effects")
 
-    monkeypatch.setattr(proxy_api, "_select_audio_transcriptions_model_source", unexpected_call)
+    monkeypatch.setattr(proxy_api, "_select_audio_transcriptions_model_sources", unexpected_call)
     monkeypatch.setattr(proxy_api, "_enforce_request_limits", unexpected_call)
     monkeypatch.setattr(proxy_module.ProxyService, "transcribe", unexpected_call)
     payload = b"x" * (TRANSCRIPTION_MULTIPART_POLICY.max_file_bytes + 1)
@@ -401,7 +401,7 @@ async def test_transcription_invalid_file_shape_has_no_route_side_effects(
         calls.append("unexpected")
         raise AssertionError("invalid multipart shape must not invoke route side effects")
 
-    monkeypatch.setattr(proxy_api, "_select_audio_transcriptions_model_source", unexpected_call)
+    monkeypatch.setattr(proxy_api, "_select_audio_transcriptions_model_sources", unexpected_call)
     monkeypatch.setattr(proxy_api, "_enforce_request_limits", unexpected_call)
     monkeypatch.setattr(proxy_module.ProxyService, "transcribe", unexpected_call)
     fields = [("model", (None, "gpt-4o-transcribe"))] if endpoint.startswith("/v1/") else []
